@@ -1,0 +1,72 @@
+usage: |
+  访问地址：https://{{ .S.AppDomain }}
+  dhtrawl 是高性能 Rust DHT 爬虫与原始数据核心：DHT 爬取、BEP 9 元数据抓取、PostgreSQL 原始数据存储与基础查询 API。
+  Web UI 与 API 网关由独立 web 服务提供；插件为可选服务。
+  首次启动会自动初始化 PostgreSQL 并开始抓取，数据保存在 /lzcapp/var/postgres。
+application:
+  subdomain: dhtrawl
+  background_task: true
+  oidc_redirect_path: /auth/oidc/callback
+  routes:
+    - /=http://web:80/
+services:
+  web:
+    image: docker.io/erfu81856/dhtrawl-web:0.2.12
+    depends_on:
+      - core
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:80/healthz
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+  core:
+    image: docker.io/erfu81856/dhtrawl:0.2.12
+    environment:
+      - DATABASE_URL=postgres://postgres:postgres@postgres:5432/bitmagnet?sslmode=disable
+      - RUST_LOG=info
+      - PLUGINS_DIR=/plugins
+      - OIDC_REDIRECT_PATH=/auth/oidc/callback
+      - OIDC_CLIENT_ID=${LAZYCAT_AUTH_OIDC_CLIENT_ID}
+      - OIDC_CLIENT_SECRET=${LAZYCAT_AUTH_OIDC_CLIENT_SECRET}
+      - OIDC_ISSUER_URI=${LAZYCAT_AUTH_OIDC_ISSUER_URI}
+      - OIDC_AUTH_URI=${LAZYCAT_AUTH_OIDC_AUTH_URI}
+      - OIDC_TOKEN_URI=${LAZYCAT_AUTH_OIDC_TOKEN_URI}
+      - OIDC_USERINFO_URI=${LAZYCAT_AUTH_OIDC_USERINFO_URI}
+    command: worker run --all
+    depends_on:
+      - postgres
+    binds:
+      - /lzcapp/var/dhtrawl:/home/dhtrawl/.config/dhtrawl
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/dhtrawl
+        - healthcheck
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=bitmagnet
+      - PGUSER=postgres
+    shm_size: 1g
+    binds:
+      - /lzcapp/var/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U postgres -d bitmagnet
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s

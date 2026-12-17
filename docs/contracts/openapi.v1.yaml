@@ -1,0 +1,665 @@
+openapi: 3.1.0
+info:
+  title: dhtrawl Core API
+  version: 1.0.0
+  description: |
+    REST API contract for dhtrawl-core (v1).
+    Raw crawler data only: no content classification or scraping fields.
+    See docs/contracts/core-api.md and docs/contracts/architecture.md.
+servers:
+  - url: /
+    description: Default same-origin entry (via dhtrawl-web gateway or core directly)
+tags:
+  - name: operational
+  - name: crawler
+  - name: torrents
+  - name: plugins
+  - name: auth
+paths:
+  /healthz:
+    get:
+      tags: [operational]
+      summary: Liveness/readiness probe
+      security: []
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Degraded or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /status:
+    get:
+      tags: [operational]
+      summary: Deployment-compatible status summary
+      security: []
+      responses:
+        "200":
+          description: Status summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+        "503":
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /metrics:
+    get:
+      tags: [operational]
+      summary: Prometheus text metrics
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Prometheus metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/crawler/stats:
+    get:
+      tags: [crawler]
+      summary: Current crawler statistics snapshot
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Crawler stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrawlerStatsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/crawler/config:
+    get:
+      tags: [crawler]
+      summary: Read-only non-sensitive crawler configuration
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Crawler config view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrawlerConfigResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/torrents:
+    get:
+      tags: [torrents]
+      summary: Search and list raw torrents
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Text matched against torrent name or file paths
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [created_at, updated_at, size, seeders, leechers]
+            default: created_at
+        - name: desc
+          in: query
+          schema:
+            type: boolean
+            default: true
+      responses:
+        "200":
+          description: Torrent list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TorrentList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/torrents/{infoHash}:
+    get:
+      tags: [torrents]
+      summary: Raw torrent detail
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: infoHash
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9a-fA-F]{40}$"
+          description: 20-byte torrent info hash as 40 hex characters
+      responses:
+        "200":
+          description: Torrent detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TorrentDetail"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/plugins:
+    get:
+      tags: [plugins]
+      summary: Discovered optional plugins
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Plugin list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PluginList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /auth/providers:
+    get:
+      tags: [auth]
+      summary: Available authentication providers
+      security: []
+      responses:
+        "200":
+          description: Provider capabilities
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthProviders"
+  /auth/oidc/login:
+    get:
+      tags: [auth]
+      summary: Start OIDC login redirect
+      security: []
+      responses:
+        "302":
+          description: Redirect to OIDC provider
+          headers:
+            Location:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /auth/oidc/callback:
+    get:
+      tags: [auth]
+      summary: Complete OIDC login and redirect to frontend
+      security: []
+      parameters:
+        - name: code
+          in: query
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            type: string
+        - name: error
+          in: query
+          schema:
+            type: string
+        - name: error_description
+          in: query
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Login complete; session cookie set and redirected
+          headers:
+            Location:
+              schema:
+                type: string
+            Set-Cookie:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/setup-initial-admin:
+    post:
+      tags: [auth]
+      summary: Create the initial local administrator
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetupAdminRequest"
+      responses:
+        "200":
+          description: Initial admin created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: Initial admin already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Local username/password login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Session created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      summary: Current session status
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Current auth status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthMe"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Logout and clear session cookie
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "204":
+          description: Logged out
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque-session-token
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: bm_session
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Unauthenticated
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient permission or disallowed origin
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/Error"
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+    StatusResponse:
+      type: object
+      required: [version, status, health, torrents]
+      properties:
+        version:
+          type: string
+        status:
+          type: string
+          enum: [ok, degraded]
+        health:
+          type: object
+          required: [status]
+          properties:
+            status:
+              type: string
+              enum: [up, down]
+        torrents:
+          type: integer
+          format: int64
+        torrentsUpdatedAt:
+          type: [string, "null"]
+          format: date-time
+    CrawlerStatsResponse:
+      type: object
+      required: [timestamp, counters, ktableNodes, ktableHashes]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        counters:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        ktableNodes:
+          type: integer
+          format: int64
+        ktableHashes:
+          type: integer
+          format: int64
+    CrawlerConfigResponse:
+      type: object
+      additionalProperties: true
+      properties:
+        scalingFactor:
+          type: integer
+        allowIpv6:
+          type: boolean
+        dhtListen:
+          type: string
+        metadataTimeoutMs:
+          type: integer
+        metaInfoTimeoutMs:
+          type: integer
+        dhtQueryTimeoutMs:
+          type: integer
+    TorrentSource:
+      type: object
+      required: [key, name]
+      properties:
+        key:
+          type: string
+        name:
+          type: string
+        seeders:
+          type: [integer, "null"]
+        leechers:
+          type: [integer, "null"]
+    TorrentSummary:
+      type: object
+      required:
+        - infoHash
+        - name
+        - size
+        - private
+        - filesStatus
+        - createdAt
+        - updatedAt
+        - sources
+      properties:
+        infoHash:
+          type: string
+          pattern: "^[0-9a-f]{40}$"
+        name:
+          type: string
+        size:
+          type: integer
+          format: int64
+        private:
+          type: boolean
+        filesStatus:
+          type: string
+          enum: [no_info, single, multi, over_threshold]
+        filesCount:
+          type: [integer, "null"]
+        extension:
+          type: [string, "null"]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        seeders:
+          type: [integer, "null"]
+        leechers:
+          type: [integer, "null"]
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/TorrentSource"
+    TorrentFile:
+      type: object
+      required: [index, path, size, createdAt, updatedAt]
+      properties:
+        index:
+          type: integer
+        path:
+          type: string
+        extension:
+          type: [string, "null"]
+        size:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TorrentDetail:
+      allOf:
+        - $ref: "#/components/schemas/TorrentSummary"
+        - type: object
+          required: [files, piecesAvailable]
+          properties:
+            files:
+              type: array
+              items:
+                $ref: "#/components/schemas/TorrentFile"
+            piecesAvailable:
+              type: boolean
+    TorrentList:
+      type: object
+      required: [items, totalCount, hasNextPage]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TorrentSummary"
+        totalCount:
+          type: integer
+          format: int64
+        hasNextPage:
+          type: boolean
+    PluginInfo:
+      type: object
+      required:
+        - id
+        - name
+        - version
+        - apiVersion
+        - routePrefix
+        - capabilities
+        - enabled
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]*$"
+        name:
+          type: string
+        version:
+          type: string
+        apiVersion:
+          type: integer
+          const: 1
+        routePrefix:
+          type: string
+          pattern: "^/plugins/[a-z0-9][a-z0-9-]*$"
+        healthPath:
+          type: string
+          default: /healthz
+        capabilities:
+          type: array
+          items:
+            type: string
+        enabled:
+          type: boolean
+        health:
+          type: string
+          enum: [unknown, healthy, unhealthy]
+          default: unknown
+    PluginList:
+      type: object
+      required: [plugins]
+      properties:
+        plugins:
+          type: array
+          items:
+            $ref: "#/components/schemas/PluginInfo"
+    AuthProviders:
+      type: object
+      required: [authEnabled, oidcEnabled, localEnabled]
+      properties:
+        authEnabled:
+          type: boolean
+        oidcEnabled:
+          type: boolean
+        localEnabled:
+          type: boolean
+    AuthUser:
+      type: object
+      required: [username, role]
+      properties:
+        id:
+          type: [string, "null"]
+        username:
+          type: string
+        role:
+          type: string
+        enabled:
+          type: boolean
+    AuthSession:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+        user:
+          $ref: "#/components/schemas/AuthUser"
+    AuthMe:
+      type: object
+      required: [authenticated, username, role, authMethod]
+      properties:
+        authenticated:
+          type: boolean
+        username:
+          type: string
+        role:
+          type: string
+        authMethod:
+          type: string
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+    SetupAdminRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+          minLength: 8

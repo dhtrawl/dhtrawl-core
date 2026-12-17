@@ -1,0 +1,199 @@
+# Optimization History and Benchmark Scripts
+
+[English](./optimization-history.en.md) | [简体中文](./optimization-history.md)
+
+This document records the 11 optimization milestones of the `bitmagnet-rs` DHT crawler, ineffective/rollback directions, and benchmark/observation script usage. See [benchmark.en.md](./benchmark.en.md) for test conditions, standard commands, and full results.
+
+## Optimization milestones
+
+Real public-DHT results on the same remote host (`scaling_factor=10`):
+
+| Stage | Main change | Duration | Rate (torrents/s) | Notes |
+|---|---|---:|---:|---|
+| Baseline | Initial real baseline before full-app work | 120s | 2.16 | Starting baseline |
+| 1 | Metadata concurrency, get_peers fallback, non-blocking hash dispatch | 90s | 5.74 | First optimization round |
+| 2 | Dedicated sampling semaphore, KTable node dedup, pre-ping capacity check | 90s | 6.18 | Found node-pool/scheduling bottleneck |
+| 3 | End-to-end concurrency scaling and higher metadata concurrency | 90s | 13.44 | Large throughput jump |
+| 4 | Concurrency raised to the 850 level, cache/queue expansion | 90s | 17.00 | Approaching 1,000 torrents/min |
+| 5 | Private/invalid/IPv6 peer filtering and stage counters | 90s | 17.45 | Continued stable gains |
+| 6 | Cache pruning fix, sampling interval and node-pool tuning | 120s | 19.61 | First 120s run over 1,000 torrents/min |
+| 7 | 800ms peer connect timeout, metadata retry, dedup tracking | 90s | 23.87 | Peer connection failure management |
+| 8 | UDP `SO_RCVBUF=8MB` to eliminate receive-buffer drops, faster warm-up | 90s | 28.13 | Found and fixed `RcvbufErrors` packet loss |
+| 9 | KTable `NODES_K=640`, larger sampling pool, adjusted intervals | 90s | 31.25 | Reduced redundant resampling |
+| 10 | Final 120s acceptance run | **120s** | **32.95** | **3,954 torrents / 120s ≈ 1,977 torrents/min, CPU 63%, RSS 113 MB** |
+
+Key resources for the final 120s run: about 63% CPU on 1 vCPU, peak process RSS about 113 MB, host network receive about 2.7 MiB/s; `unique_torrents=3954` (no duplicate counting).
+
+## Long-running steady-state fix (660s)
+
+The full application experienced a throughput drop after roughly 8–10 minutes of running; this was reproduced on the same 1C/512M remote host with `bitmagnet-bench crawl --duration-secs 660 --report-interval-secs 60 --json`.
+
+- **Before fix (baseline, 660s)**: 12,023 torrents, average **18.22 torrents/s (1,093 torrents/min)**, falling to **7 torrents/s** in the final buckets. Root cause: `sample_hashes_new` dropped 316/s→75/s, `sample_hashes_ignored` rose 17/s→200–296/s, and the KTable node pool declined 9,344→8,838 with new nodes rejected.
+- **Fix (commit `115b125`)**:
+  - Sampling node scheduling: track `last_sampled_at` / `last_new_hash_at` / `no_new_samples`; exponentially back off nodes with no new hashes 300s→6h; obey the node-returned interval (60s–6h); prioritize the least-recently sampled nodes.
+  - KTable `NODES_K` 640→1280, growing the node pool from about 9k to about 13.9k.
+  - Discovery flow checks whether KTable can accept a node before writing to the seen cache.
+  - Sampling backpressure: batch drops 60→10 when queues become shallow.
+- **After fix (660s)**: 18,748 unique torrents, average **28.41 torrents/s (1,704 torrents/min)**, sustaining 22–28 torrents/s within the 660s window; CPU 57.7%, RSS 118 MB, peak 127.8 MB, no OOM/panic. This result only covers the 660s window; a follow-up 30-minute validation dropped again at about t≈671s (29.7 → 7.8 torrents/s).
+
+See [benchmark.en.md](./benchmark.en.md#long-running-steady-state-test--660-seconds) for the full before/after per-minute buckets and comparison with public data.
+
+<style>
+.chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
+.chart-card{background:#0b1220;border:1px solid #26344a;border-radius:12px;padding:14px 14px 10px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
+.chart-card.wide{grid-column:1/-1}
+.chart-card h3{margin:0 0 10px;color:#e2e8f0;font-size:15px;font-weight:600}
+.chart-box{position:relative;height:320px;width:100%}
+.chart-box.tall{height:360px}
+.chart-note{color:#94a3b8;font-size:12px;margin:8px 0 0}
+@media(max-width:640px){.chart-box{height:260px}.chart-box.tall{height:320px}}
+</style>
+
+## 5-hour long run and follow-up fixes
+
+The 660s result does not represent long-term steady state. A follow-up 30-minute validation (bench2) dropped again at about t≈671s and was addressed in sequence:
+
+- `3665fa0`: cap sampling interval/backoff, add sample claim leases, low-water fallback, and evict stale unproductive nodes.
+- `b57dc31`: fallback fills the full batch and adds per-tick sampling diagnostics.
+- `f3fd18e`: node-pool refresh (10-minute stale TTL eviction, high-water gating, dedicated `find_node` semaphore with 40/s random-target discovery, bootstrap reseed every 5 minutes); the follow-up bench4 30-minute validation regressed to **14.48 torrents/s** average (dropping to 3–6 torrents/s at t≈489s; bench3/`b57dc31` was **22.12 torrents/s**), so it has been **reverted**; the current baseline remains `b57dc31`.
+
+5-hour run (bench3 built from `b57dc31`, 18000s, 30s buckets):
+
+- **210,421 unique torrents** (duplicate 0), average **11.69 torrents/s = 701 torrents/min**, average CPU 32.6%, peak RSS 198.85 MB, network rx 16.26 GB (average 903 KB/s).
+- Hourly: 0–60min 17.95/s, 60–120min 11.74/s, 120–180min 10.44/s, 180–240min 9.58/s, 240–300min 8.71/s (523 torrents/min).
+- First 10 minutes peaked near 35.4 torrents/s and then slowly decayed; `sample_ok` stayed stable at 36–39/s (not sampling starvation), while `sample_hashes_new` fell 164→79/s and `ignored` rose 208→291/s, indicating dedup saturation limits new-hash output; KTable nodes declined 13.4k→9.8k.
+
+See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curve, internal counters, and public-data comparison.
+
+## Optimization milestone chart
+
+<div class="chart-grid" markdown="0">
+  <div class="chart-card wide">
+    <h3>Optimization milestones: throughput trend (torrents/s)</h3>
+    <div class="chart-box"><canvas id="milestoneChart"></canvas></div>
+    <p class="chart-note">11 optimization milestones matching the table above; see <a href="./benchmark.en.md">benchmark.en.md</a> for the long-run comparison.</p>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+(function () {
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  new Chart(document.getElementById('milestoneChart'), {
+    type: 'line',
+    data: {
+      labels: [
+    '2.16 Original version',
+    '5.74 Non-blocking send_hash + concurrency scaling',
+    '6.18 Dedicated sample semaphore + node IP dedup',
+    '13.44 End-to-end concurrency scaling',
+    '17.00 Concurrency 850',
+    '17.45 Peer filtering + counters',
+    '19.61 Cache pruning / sample interval / NODES_K 320',
+    '23.87 Metadata retry / dedup + fallback depth',
+    '28.13 UDP receive buffer 8 MB',
+    '31.25 NODES_K 640',
+    '32.95 Tighter sample interval, 120s run'
+      ],
+      datasets: [{
+        label: 'torrents/s',
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95],
+        borderColor: '#38bdf8',
+        backgroundColor: 'rgba(56,189,248,0.18)',
+        pointBackgroundColor: '#38bdf8',
+        pointRadius: 4,
+        pointHoverRadius: 6,
+        tension: 0.25,
+        fill: false
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: text } },
+        tooltip: {
+          callbacks: { label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; } }
+        }
+      },
+      scales: {
+        x: { ticks: { color: text, maxRotation: 45, minRotation: 0 }, grid: { color: grid } },
+        y: {
+          beginAtZero: true,
+          title: { display: true, text: 'torrents/s', color: text },
+          ticks: { color: text },
+          grid: { color: grid }
+        }
+      }
+    }
+  });
+})();
+</script>
+
+## Ineffective and rollback directions
+
+The following directions were verified during iteration to have limited benefit or negative returns; avoid reverting to them:
+
+- **Blindly raising concurrency before fixing underlying bottlenecks**: while UDP receive buffers, caches, node pools, and scheduling bottlenecks remain, increasing `scaling_factor` or metadata concurrency yields little and can amplify packet loss and queueing.
+- **Stacking concurrency without enlarging the UDP receive buffer**: before `SO_RCVBUF=8MB`, receive-buffer overflow caused `RcvbufErrors` packet loss; more concurrency only added ineffective sends.
+- **Reverting node dedup / peer filtering**: KTable node dedup, sampling node dedup, and private/invalid/IPv6 peer filtering reduce redundant sampling and useless peer requests; reverting them clearly lowers throughput.
+- **Using 90s runs as acceptance results**: 90s runs are heavily affected by the first 15–30s warm-up ramp and short-term variance; do not mix or compare them with 120s results.
+- **Disabling metadata retries and connect timeout management**: this reduces recovery after peer connection failures and lowers useful metadata output.
+- **Extrapolating end-to-end performance from pure-crawl numbers**: the full application also includes PostgreSQL writes, HTTP/API, WebUI, and classifier processing, so end-to-end throughput is clearly lower than pure crawl; track them separately.
+
+## Test and observation scripts
+
+Both scripts live in `scripts/` and are executable.
+
+### `scripts/dht-bench.sh`
+
+Runs a real-DHT crawl benchmark with standard defaults:
+
+```text
+--duration-secs 120 --scaling-factor 10 --report-interval-secs 20 --json
+```
+
+It prints JSON to stdout and saves it (default: `bench-results/dht-bench-<timestamp>.json`):
+
+```bash
+# Standard 120s run
+scripts/dht-bench.sh
+
+# Override defaults with extra arguments
+scripts/dht-bench.sh --duration-secs 90 --scaling-factor 10
+scripts/dht-bench.sh --duration-secs 120 --metadata-timeout-ms 6000 --dht-query-timeout-ms 4000
+
+# Custom output file or binary
+OUT_FILE=bench-results/run.json scripts/dht-bench.sh
+BITMAGNET_BENCH=/path/to/bitmagnet-bench scripts/dht-bench.sh
+```
+
+### `scripts/dht-bench-observe.sh`
+
+Samples CPU, RSS, fd count, and network bytes for the target process from `/proc` every N seconds and writes a CSV time series:
+
+```bash
+# Observe a specific PID every 5s for 130s
+scripts/dht-bench-observe.sh --pid <pid> --interval 5 --duration 130
+
+# Auto-detect a running bitmagnet-bench crawl / bitmagnet process
+scripts/dht-bench-observe.sh --interval 5 --duration 130
+
+# Run bench in the background while observing it
+./dist/bitmagnet-bench-linux-amd64 crawl \
+  --duration-secs 120 --scaling-factor 10 --report-interval-secs 20 --json \
+  > /tmp/dht-bench.json &
+BENCH_PID=$!
+scripts/dht-bench-observe.sh --pid "$BENCH_PID" --interval 5 --duration 130
+wait "$BENCH_PID"
+```
+
+CSV columns:
+
+```text
+timestamp,elapsed_s,rss_kb,cpu_percent,fd_count,net_rx_bytes,net_tx_bytes,net_rx_bps,net_tx_bps
+```
+
+Notes: CPU uses utime+stime deltas from `/proc/<pid>/stat`; RSS comes from `VmRSS` in `/proc/<pid>/status`; fd count counts entries in `/proc/<pid>/fd`; network bytes are summed over non-loopback interfaces in `/proc/<pid>/net/dev` (network-namespace totals, not strictly per-process traffic).

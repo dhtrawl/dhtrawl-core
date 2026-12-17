@@ -1,0 +1,81 @@
+use crate::protocol::dht::server::ServerConfig;
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub struct CrawlerConfig {
+    pub scaling_factor: usize,
+    pub bootstrap_nodes: Vec<String>,
+    pub reseed_bootstrap_nodes_interval: Duration,
+    pub save_files_threshold: usize,
+    pub save_pieces: bool,
+    pub rescrape_threshold: Duration,
+    pub allow_ipv6: bool,
+    pub dht_server: ServerConfig,
+    pub meta_info_timeout: Duration,
+    pub old_peer_threshold: Duration,
+    pub get_oldest_nodes_interval: Duration,
+    pub metadata_requester_timeout: Duration,
+}
+
+impl Default for CrawlerConfig {
+    fn default() -> Self {
+        Self {
+            scaling_factor: 10,
+            bootstrap_nodes: default_bootstrap_nodes(),
+            reseed_bootstrap_nodes_interval: Duration::from_secs(10 * 60),
+            save_files_threshold: 100,
+            save_pieces: false,
+            rescrape_threshold: Duration::from_secs(24 * 30 * 60 * 60),
+            allow_ipv6: false,
+            dht_server: ServerConfig::default(),
+            meta_info_timeout: Duration::from_secs(15),
+            old_peer_threshold: Duration::from_secs(15 * 60),
+            get_oldest_nodes_interval: Duration::from_secs(10),
+            metadata_requester_timeout: Duration::from_secs(6),
+        }
+    }
+}
+
+pub fn default_bootstrap_nodes() -> Vec<String> {
+    [
+        "router.utorrent.com:6881",
+        "router.bittorrent.com:6881",
+        "dht.transmissionbt.com:6881",
+        "dht.aelitis.com:6881",
+        "router.silotis.us:6881",
+        "dht.libtorrent.org:25401",
+        "dht.anacrolix.link:42069",
+        "router.bittorrent.cloud:42069",
+        "router.bitcomet.com:6881",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+    use std::str::FromStr;
+
+    #[test]
+    fn default_bootstrap_nodes_are_valid_and_unique() {
+        let nodes = CrawlerConfig::default().bootstrap_nodes;
+        assert!(!nodes.is_empty());
+        let mut seen = std::collections::HashSet::new();
+        for node in nodes {
+            let host_port = node.rsplit_once(':').unwrap();
+            assert!(!host_port.0.is_empty());
+            let port: u16 = host_port.1.parse().unwrap();
+            assert!(port > 0);
+            if let Ok(addr) = SocketAddr::from_str(&node) {
+                assert!(addr.port() > 0);
+            }
+            assert!(
+                seen.insert(node.clone()),
+                "duplicate bootstrap node: {node}"
+            );
+        }
+    }
+}

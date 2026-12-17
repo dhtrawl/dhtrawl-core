@@ -1,0 +1,563 @@
+# 性能测试
+
+[简体中文](./benchmark.md) | [English](./benchmark.en.md)
+
+本文记录 `bitmagnet-rs` 的真实 DHT 抓取性能测试条件、方法、结果与注意事项。优化历程见 [optimization-history.md](./optimization-history.md)。
+
+## 测试记录（Benchmark history）
+
+| 日期 | commit | 时长 | 条件 | 结果（条/s） | 结论 |
+|---|---|---|---|---:|---|
+| 2026-12-16 | `3dd4670` | 120s | bench-host 1C/512M 纯 crawl，scaling_factor=10 | **32.95**（3,954 条） | kept |
+| 2026-12-16 | `115b125` | 660s | 同上 | 修复前 18.22 → 修复后 **28.41**（18,748 unique） | kept（仅 660s 窗口） |
+| 2026-12-17 | `3665fa0` | 30min | 同上 | **18.33**（32,992 条；t≈671s 后掉速） | kept（中间修复，后续由 `b57dc31` 补全） |
+| 2026-12-17 | `b57dc31` | 30min | 同上 | **22.12**（39,821 条） | **kept（当前最佳基准）** |
+| 2026-12-17 | `f3fd18e` | 30min | 同上（bench4） | **14.48**（26,058 条；t≈489s 掉到 3–6 条/s） | **reverted** |
+| 2026-12-17 | `b57dc31` | 5h | 同上（bench3） | **11.69**（210,421 unique；701 条/分） | kept（长期记录） |
+
+> 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
+
+## 测试条件
+
+除特别说明外，DHT 纯爬虫基准均在该环境执行：
+
+- 远端测试机：`<bench-host>`（Proxmox 虚拟机）
+- 规格：1 vCPU / 512 MiB 内存 / Debian 12
+- 无数据库、无 HTTP/WebUI、无分类器，纯 DHT crawl
+- 真实公网 DHT 网络
+- `scaling_factor=10`
+- 标准时长：**120s**
+
+关于 90s 与 120s 的差别：迭代过程中为了快速反馈大量使用了 90s 测试；90s 结果受启动爬升、短时网络波动影响更大，同一个配置下 90s 与 120s 的条/s 可能明显不同，不能直接混用。验收和横向比较统一使用新的 120s 实测；即使是 120s，单次结果也会随 DHT 节点、peer 可达性和网络状况波动，比较时应保持相同命令、相同主机和相同配置。
+
+## 标准命令
+
+```bash
+./dist/bitmagnet-bench-linux-amd64 crawl \
+  --duration-secs 120 \
+  --scaling-factor 10 \
+  --report-interval-secs 20 \
+  --json
+```
+
+常用参数：
+
+| 参数 | 默认值 | 说明 |
+|---|---:|---|
+| `--duration-secs` | `120` | 抓取测试时长（秒） |
+| `--scaling-factor` | `10` | 爬虫并发扩展系数 |
+| `--report-interval-secs` | `10` | 时间序列采样间隔（秒） |
+| `--listen` | `0.0.0.0:3334` | DHT UDP 监听地址 |
+| `--allow-ipv6` | 关闭 | 是否启用 IPv6 节点/peer |
+| `--bootstrap` | 内置节点 | 逗号分隔的 bootstrap 节点，覆盖默认列表 |
+| `--metadata-timeout-ms` | `6000` | 元数据 peer 请求超时 |
+| `--meta-info-timeout-ms` | `15000` | 单个 info_hash 元数据总预算 |
+| `--dht-query-timeout-ms` | `4000` | DHT 查询超时 |
+| `--json` | 关闭 | 输出完整 JSON（包含计数器、样本和时间序列） |
+
+`bitmagnet-bench` 不内嵌 Web 前端资源，不会请求 `/webui/assets`，因此测到的是核心爬虫吞吐，不包含浏览器/前端开销。
+
+## 优化历程里程碑
+
+以下是同一台远端测试机上的真实 DHT 抓取结果（`scaling_factor=10`）：
+
+| 阶段 | 主要改动 | 时长 | 速率（条/s） | 备注 |
+|---|---|---:|---:|---|
+| 基线 | 完整应用前的初始真实基线 | 120s | 2.16 | 起始基线 |
+| 1 | metadata 并发、get_peers 回退、非阻塞 hash 投递 | 90s | 5.74 | 首批优化 |
+| 2 | 独立采样信号量、KTable 节点去重、满表前置检查 | 90s | 6.18 | 发现节点池/调度瓶颈 |
+| 3 | 全链路并发扩展与 metadata 并发提升 | 90s | 13.44 | 吞吐大幅提升 |
+| 4 | 并发提升到 850 级、缓存/队列扩容 | 90s | 17.00 | 接近 1,000 条/分 |
+| 5 | 私有/非法/IPv6 peer 过滤与阶段计数器 | 90s | 17.45 | 继续稳定提升 |
+| 6 | 缓存排序修复、采样间隔与节点池调整 | 120s | 19.61 | 首次 120s 超过 1,000 条/分 |
+| 7 | peer connect timeout 800ms、metadata 重试、去重统计 | 90s | 23.87 | peer 连接失败管理 |
+| 8 | UDP `SO_RCVBUF=8MB` 消除接收缓冲丢包、启动爬升优化 | 90s | 28.13 | 发现并修复 RcvbufErrors |
+| 9 | KTable `NODES_K=640`、采样节点池扩大、间隔调整 | 90s | 31.25 | 减少重复采样 |
+| 10 | 最终 120s 验收 | **120s** | **32.95** | **3,954 条 / 120s ≈ 1,977 条/分，CPU 63%，RSS 113 MB** |
+
+最终 120s 实测的关键资源：1 vCPU 上 CPU 约 63%，进程峰值 RSS 约 113 MB，主机网络接收约 2.7 MiB/s；结果中 `unique_torrents=3954`，没有重复计数。
+
+详细优化说明与无效/回退方向见 [optimization-history.md](./optimization-history.md)。
+
+## 长跑（steady state）测试 —— 660 秒
+
+测试条件：`<bench-host>`（1 vCPU / 512 MiB / Debian 12），无数据库、无 HTTP/WebUI，真实 DHT，`scaling_factor=10`。
+
+标准命令：
+
+```bash
+./dist/bitmagnet-bench-linux-amd64 crawl \
+  --duration-secs 660 \
+  --scaling-factor 10 \
+  --report-interval-secs 60 \
+  --json
+```
+
+### 修复前（baseline，660s）
+
+- 总量：**12,023 torrents**
+- 均速：**18.22 条/s（1,093 条/分）**
+- 末段跌到 **7 条/s**
+
+| 时间桶 | 60s | 120s | 180s | 240s | 300s | 360s | 420s | 480s | 540s | 600s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 速率（条/s） | 31.5 | 33.1 | 32.0 | 22.1 | 19.9 | 13.2 | 11.9 | 11.0 | 10.0 | 7.4 |
+
+根因：`sample_hashes_new` 从 **316/s → 75/s**，`sample_hashes_ignored` 从 **17/s → 200–296/s**；KTable 节点池在 **9,344 → 8,838** 之间回落，且新节点被拒（`k_rej` 600+/s）。重复采样旧节点和节点池枯竭导致新 hash 供给衰减。
+
+### 修复后（commit `115b125`，660s 窗口）
+
+- 总量：**18,748 unique torrents**
+- 均速：**28.41 条/s（1,704 条/分）**
+- 在 **660s 窗口内**末段保持 **22–28 条/s**；但后续 30 分钟验证在约 t≈671s 再次出现断崖（29.7 → 7.8 条/s），随后由 `3665fa0`（采样 claim、低水位 fallback、旧节点淘汰）与 `b57dc31`（fallback 补满 batch）修复。不要把这 660s 结果理解为可无限持续的稳态；更长期结果见下方「5 小时超长测试」。
+- 资源：CPU **57.7%**，RSS **118 MB**，峰值 **127.8 MB**，无 OOM、无 panic
+
+| 时间桶 | 60s | 120s | 180s | 240s | 300s | 360s | 420s | 480s | 540s | 600s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 修复前速率（条/s） | 31.5 | 33.1 | 32.0 | 22.1 | 19.9 | 13.2 | 11.9 | 11.0 | 10.0 | 7.4 |
+| 修复后速率（条/s） | 29.8 | 31.7 | 38.7 | 30.6 | 29.4 | 27.4 | 27.3 | 22.7 | 23.2 | 27.7 |
+| 修复后 new/s | 289 | 294 | 309 | 272 | 244 | 254 | 242 | 194 | 219 | 241 |
+| 修复后 ignored/s | 20 | 37 | 66 | 58 | 67 | 71 | 67 | 87 | 82 | 90 |
+| 修复后 KTable 节点 | 8,083 | 11,511 | 12,868 | 13,310 | 13,507 | 13,628 | 13,688 | 13,760 | 13,836 | 13,891 |
+
+修复内容要点：
+
+- 采样节点调度：记录 `last_sampled_at` / `last_new_hash_at` / `no_new_samples`；无新 hash 节点指数退避 **300s → 6h**；遵守节点返回的 `interval`（**60s–6h**）；优先最久未采样节点。
+- KTable：`NODES_K` 从 **640 → 1280**，节点池从约 **9k → 约 13.9k**。
+- 发现流程：先判断 KTable 是否可接收，再写入 seen 缓存，避免被拒绝节点污染去重集合。
+- 采样背压：队列变浅时采样批次从 **60 → 10**。
+
+## 5 小时超长测试（18000s）
+
+测试条件：`bench-host`（1 vCPU / 512 MiB / Debian 12，Proxmox 虚拟机），无数据库、无 HTTP/WebUI，真实 DHT，`scaling_factor=10`；30s 分桶共 **588 个 samples**。使用 `b57dc31` 构建的 bench3。
+
+命令：
+
+```bash
+./dist/bitmagnet-bench-linux-amd64 crawl \
+  --duration-secs 18000 \
+  --scaling-factor 10 \
+  --report-interval-secs 30 \
+  --json
+```
+
+### 整体指标
+
+- 总量：**210,421 torrents**（unique 210,421，duplicate 0）
+- 均速：**11.69 条/s = 701 条/分**
+- CPU 平均：**32.6%**
+- 峰值 RSS：**198.85 MB**（起始约 130 MB → 结束约 196 MB）
+- 网络：rx 总 **16.26 GB**（平均约 **903 KB/s**）
+- 采样未饿死：`sample_ok` 稳定 **36–39/s**
+- 去重饱和：`sample_hashes_new` **164 → 79/s**，`sample_hashes_ignored` **208 → 291/s**
+- 下游：`get_peers_ok` **333 → 154/s**，`metadata_success` **18 → 8.7/s**
+- KTable 节点：**13.4k → 9.8k**（末尾 **9,903**）
+
+### 每小时数据
+
+| 时段 | torrents | 速率（条/s） | 速率（条/分） |
+|---|---:|---:|---:|
+| 0–60 min | 64,635 | 17.95 | 1,077 |
+| 60–120 min | 42,280 | 11.74 | 704 |
+| 120–180 min | 37,592 | 10.44 | 626 |
+| 180–240 min | 34,485 | 9.58 | 575 |
+| 240–300 min | 31,359 | 8.71 | 523 |
+
+### 趋势与原因
+
+- 前 10 分钟峰值约 **35.4 条/s**，随后缓慢递减；末段在 **7.9–8.8 条/s**，第 5 小时平均 **8.7 条/s（523 条/分）**。
+- 递减**不是采样调度饿死**：`sample_ok` 始终稳定在 36–39/s，采样任务一直在运行。
+- 原因是**重复 hash 占比升高（去重饱和）**：`sample_hashes_new` 从 164/s 降到 79/s，`ignored` 从 208/s 升到 291/s，导致 `get_peers`/`metadata` 有效产出下降；节点池也随淘汰从 13.4k 降到 9.8k。
+- 后续针对节点池换血的 `f3fd18e`（stale TTL 淘汰、高水位门控、`find_node` 独立信号量）在 bench4 30 分钟验证中回归（**14.48 条/s**，t≈489s 掉到 3–6 条/s；bench3/`b57dc31` 为 22.12 条/s），已 **revert**；当前基准仍为 `b57dc31`。
+
+<style>
+.chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
+.chart-card{background:#0b1220;border:1px solid #26344a;border-radius:12px;padding:14px 14px 10px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
+.chart-card.wide{grid-column:1/-1}
+.chart-card h3{margin:0 0 10px;color:#e2e8f0;font-size:15px;font-weight:600}
+.chart-box{position:relative;height:320px;width:100%}
+.chart-box.tall{height:360px}
+.chart-note{color:#94a3b8;font-size:12px;margin:8px 0 0}
+@media(max-width:640px){.chart-box{height:260px}.chart-box.tall{height:320px}}
+</style>
+
+## 性能图表
+
+<div class="chart-grid" markdown="0">
+  <div class="chart-card wide">
+    <h3>优化里程碑：吞吐趋势（torrents/s）</h3>
+    <div class="chart-box"><canvas id="milestoneChart"></canvas></div>
+    <p class="chart-note">数据来自同一台 1C/512M 远端机的真实 DHT 抓取；里程碑标签与数值对应上方表格。</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>660 秒长跑修复前后对比（torrents/s）</h3>
+    <div class="chart-box"><canvas id="longrunChart"></canvas></div>
+    <p class="chart-note">修复前末段掉到 7.4 条/s；修复后末段保持 22–28 条/s。</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>5 小时超长测试：每 5 分钟平均吞吐（torrents/s）</h3>
+    <div class="chart-box tall"><canvas id="long5hChart"></canvas></div>
+    <p class="chart-note">x 轴 0–300 分钟，60 个点（每 5 分钟均值）；前段峰值后随去重饱和缓慢衰减。</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>公开数据对比（torrents/s，对数刻度）</h3>
+    <div class="chart-box tall"><canvas id="publicCompareChart"></canvas></div>
+    <p class="chart-note">不同来源的硬件、网络与统计口径不同，仅作量级参考。</p>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+(function () {
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  new Chart(document.getElementById('milestoneChart'), {
+    type: 'line',
+    data: {
+      labels: [
+    '2.16 原始版本',
+    '5.74 send_hash 非阻塞+并发扩容',
+    '6.18 采样独立信号量+节点IP去重',
+    '13.44 全链路并发扩展',
+    '17.00 并发850',
+    '17.45 peer过滤+计数',
+    '19.61 缓存排序/采样间隔/NODES_K320',
+    '23.87 metadata重试/去重+回退深度',
+    '28.13 UDP 接收缓冲8MB',
+    '31.25 NODES_K 640',
+    '32.95 采样间隔收紧，120s 实测'
+      ],
+      datasets: [{
+        label: 'torrents/s',
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95],
+        borderColor: '#38bdf8',
+        backgroundColor: 'rgba(56,189,248,0.18)',
+        pointBackgroundColor: '#38bdf8',
+        pointRadius: 4,
+        pointHoverRadius: 6,
+        tension: 0.25,
+        fill: false
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: text } },
+        tooltip: {
+          callbacks: { label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; } }
+        }
+      },
+      scales: {
+        x: { ticks: { color: text, maxRotation: 45, minRotation: 0 }, grid: { color: grid } },
+        y: {
+          beginAtZero: true,
+          title: { display: true, text: 'torrents/s', color: text },
+          ticks: { color: text },
+          grid: { color: grid }
+        }
+      }
+    }
+  });
+})();
+</script>
+<script>
+(function () {
+  if (typeof Chart === 'undefined') return;
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  new Chart(document.getElementById('longrunChart'), {
+    type: 'line',
+    data: {
+      labels: ['60s', '120s', '180s', '240s', '300s', '360s', '420s', '480s', '540s', '600s'],
+      datasets: [
+        {
+          label: 'Before fix (baseline)',
+          data: [31.5, 33.1, 32.0, 22.1, 19.9, 13.2, 11.9, 11.0, 10.0, 7.4],
+          borderColor: '#f87171',
+          backgroundColor: 'rgba(248,113,113,0.15)',
+          pointBackgroundColor: '#f87171',
+          pointRadius: 3,
+          tension: 0.25,
+          fill: false
+        },
+        {
+          label: 'After fix (115b125)',
+          data: [29.8, 31.7, 38.7, 30.6, 29.4, 27.4, 27.3, 22.7, 23.2, 27.7],
+          borderColor: '#34d399',
+          backgroundColor: 'rgba(52,211,153,0.15)',
+          pointBackgroundColor: '#34d399',
+          pointRadius: 3,
+          tension: 0.25,
+          fill: false
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: text } },
+        tooltip: {
+          callbacks: { label: function (ctx) { return ctx.dataset.label + ': ' + ctx.parsed.y.toFixed(1) + ' torrents/s'; } }
+        }
+      },
+      scales: {
+        x: { title: { display: true, text: '时间桶', color: text }, ticks: { color: text }, grid: { color: grid } },
+        y: {
+          beginAtZero: true,
+          title: { display: true, text: 'torrents/s', color: text },
+          ticks: { color: text },
+          grid: { color: grid }
+        }
+      }
+    }
+  });
+})();
+</script>
+<script>
+(function () {
+  if (typeof Chart === 'undefined') return;
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  const values = [34.3,36.5,18.4,18.0,14.7,11.7,14.5,15.6,15.1,12.2,11.2,13.4,13.2,12.1,12.7,11.1,12.5,12.1,11.1,12.0,10.9,10.8,10.8,11.5,10.8,10.2,11.8,11.0,10.6,10.7,10.1,11.0,10.5,9.8,9.8,9.2,9.6,9.5,11.1,9.9,10.4,8.8,9.8,9.2,10.5,9.5,9.1,7.6,9.7,10.1,8.2,9.5,7.3,9.1,8.7,8.6,8.9,8.7,8.7,7.0];
+  new Chart(document.getElementById('long5hChart'), {
+    type: 'line',
+    data: {
+      datasets: [{
+        label: 'torrents/s（5 分钟均值）',
+        data: values.map(function (v, i) { return { x: (i + 1) * 5, y: v }; }),
+        borderColor: '#fbbf24',
+        backgroundColor: 'rgba(251,191,36,0.15)',
+        pointBackgroundColor: '#fbbf24',
+        pointRadius: 1.5,
+        borderWidth: 2,
+        tension: 0.2,
+        fill: false
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: text } },
+        tooltip: {
+          callbacks: {
+            title: function (items) { return '第 ' + items[0].parsed.x + ' 分钟'; },
+            label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; }
+          }
+        }
+      },
+      scales: {
+        x: {
+          type: 'linear',
+          min: 0,
+          max: 300,
+          title: { display: true, text: '时间（分钟）', color: text },
+          ticks: { color: text, stepSize: 30 },
+          grid: { color: grid }
+        },
+        y: {
+          beginAtZero: true,
+          title: { display: true, text: 'torrents/s', color: text },
+          ticks: { color: text },
+          grid: { color: grid }
+        }
+      }
+    }
+  });
+})();
+</script>
+<script>
+(function () {
+  if (typeof Chart === 'undefined') return;
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  const colors = ['#38bdf8', '#60a5fa', '#93c5fd', '#818cf8', '#a78bfa', '#f472b6', '#34d399', '#2dd4bf', '#facc15'];
+  new Chart(document.getElementById('publicCompareChart'), {
+    type: 'bar',
+    data: {
+      labels: [
+      'bitmagnet FAQ 上限 (1,000 条/分)',
+      'bitmagnet 作者 (5k/hour)',
+      'HN 社区 (1–2/s，中值)',
+      'Reddit r/homelab (200万/周)',
+      'MagnetDB (5.75年)',
+      'IEEE Sybil (32,768节点)',
+      '本机 120s 实测 (32.95)',
+      '本机 5h 均速 (11.69)',
+      '本机 5h 末小时 (8.72)'
+      ],
+      datasets: [{
+        label: 'torrents/s（对数刻度）',
+        data: [16.7, 1.4, 1.5, 3.3, 0.16, 13.5, 32.95, 11.69, 8.72],
+        backgroundColor: colors,
+        borderRadius: 5
+      }]
+    },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: text } },
+        tooltip: {
+          callbacks: { label: function (ctx) { return ctx.parsed.x + ' torrents/s'; } }
+        }
+      },
+      scales: {
+        x: {
+          type: 'logarithmic',
+          title: { display: true, text: 'torrents/s (log scale)', color: text },
+          ticks: { color: text },
+          grid: { color: grid }
+        },
+        y: { ticks: { color: text }, grid: { color: grid } }
+      }
+    }
+  });
+})();
+</script>
+
+## 与公开数据对比（含口径差异）
+
+| 来源 / 方案 | 公开数据 | 换算速率 | 口径与说明 | 链接 |
+|---|---|---:|---|---|
+| bitmagnet 官方 FAQ | 典型 **100–1,000 条/分** | 1.7–16.7 条/s | 官方说明索引越大越慢；不同部署差异大 | https://bitmagnet.io/faq.html |
+| bitmagnet 作者 | **5k torrents/hour**，M2 Mac Mini 2–10% CPU | ≈1.4 条/s | 作者自述数据 | — |
+| Hacker News 用户 | **30–60 分钟 4,000 条**，<100 KB/s，6% CPU | ≈1–2 条/s | 社区单机实测 | https://news.ycombinator.com/item?id=37777347 |
+| Reddit r/homelab | 一周约 **200 万条** | ≈3.3 条/s | 社区长期运行数据 | — |
+| MagnetDB（arXiv 2501.09275） | magnetico **5.75 年 28,606,694 条** | ≈0.16 条/s（约 1.36 万条/天） | 长期平均，包含索引增长和运行波动 | https://arxiv.org/abs/2501.09275 |
+| IEEE DSC 2016《A Measurement Study on Mainline DHT and Magnet Link》 | **10 天 10,149,649 magnet link** | ≈13.5 条/s | 使用 **32,768 个 Sybil 节点被动接收 get_peers**（Sybil attack，非采样 crawler） | https://ieeexplore.ieee.org/document/7866102 |
+| 本项目 120s 实测（纯 crawl） | **3,954 条 / 120s** | **32.95 条/s（1,977 条/分）** | 1 vCPU / 512 MiB 单机，短时口径 | — |
+| 本项目 5h 超长实测（bench3, `b57dc31`） | **210,421 unique / 5h** | **11.69 条/s（701 条/分）**；末小时 **523 条/分（≈8.72 条/s）** | 同一 1 vCPU / 512 MiB 单机，去重饱和导致逐步衰减 | — |
+
+结论：本项目 **120s** 实测 **32.95 条/s（1,977 条/分）** 高于 bitmagnet FAQ 的 1,000 条/分上限；而 **5 小时超长实测**均速 **11.69 条/s（701 条/分）** 落在 FAQ 典型区间 **100–1,000 条/分**内，末小时为 **523 条/分**，5h 均速约 **42k/h**，高于作者自述约 5k/h。长期看新 hash 产出仍随去重饱和下降，尚不能达到 MagnetDB 那种 5.75 年长期平均（~0.16/s）的稳态量级；不同来源的硬件、网络、是否包含数据库/HTTP、节点策略和统计口径不同，不能直接当作严格基准复现。
+
+## 注意事项
+
+- 90s 与 120s 结果不可直接比较：90s 更容易受到前 15–30s 冷启动爬升和短时 DHT 波动影响。
+- 单次结果存在明显波动，同一配置在不同时间可能相差数条/s；至少连续两次 120s 才有较好的稳定性参考。
+- 上述数字是**纯 crawl**结果，不包含 PostgreSQL 写入、HTTP/GraphQL/Torznab 服务、内嵌 WebUI、分类器和队列处理的端到端成本。
+- 真实 DHT 结果取决于公网连通性、上游节点响应、peer 存活率、运营商 NAT/限流；不同主机、IP、时段差异会很大。
+
+## 完整应用端到端实测（1C/512M）
+
+在同一台 `<bench-host>`（1 vCPU / 512 MiB / Debian 12）上，不用 Docker，使用原生方式测试完整应用：
+
+- PostgreSQL 15（apt 安装，调低 `shared_buffers` 等参数以适配 512 MiB）
+- `bitmagnet worker run --keys=http_server,dht_crawler`
+- 内嵌 WebUI + HTTP API + DHT crawler
+
+结果为：
+
+- 启动约 **5.1 秒**（含 30 个 migration 和 HTTP 监听就绪）
+- `/webui/`、`/status`、`/metrics`、`/graphql`（POST health）、`/torznab/api?t=caps` 全部返回 **HTTP 200**
+- 约 **4 分钟**入库 **3,963 torrents**（同时写入 tens of thousands torrent files）
+- 1 vCPU 基本跑满，包含 PostgreSQL/autovacuum 后 CPU 饱和
+- 应用 RSS 约 **74 MB → 196 MB**，主机可用内存最低约 190–230 MB，未发生 OOM
+- 出现 PostgreSQL 慢语句告警（1–2.7s），端到端吞吐明显低于纯 crawl 基准
+
+### 完整实例长跑稳定性观察
+
+- **2026-12-16 21:57 重启（修复前版本）**：前 7 分钟 **500–1,470 条/分**；14:05 UTC 后掉到 **50–134 条/分**（均值约 **75 条/分**）——与长跑掉速同因。
+- **修复后（commit `115b125`，23:10 重启）**：重启后前 5 分钟从 **17,138 → 23,173 条**（约 **1,150 条/分**）。
+
+## 性能测试脚本
+
+两个脚本都在 `scripts/`，并已加可执行权限。更多用法见 [optimization-history.md](./optimization-history.md#测试与观测脚本)。
+
+### `scripts/dht-bench.sh`
+
+按标准参数运行真实 DHT crawl 基准，默认：
+
+```text
+--duration-secs 120 --scaling-factor 10 --report-interval-secs 20 --json
+```
+
+结果同时打印到 stdout 并保存为 JSON（默认 `bench-results/dht-bench-<timestamp>.json`）：
+
+```bash
+# 标准 120s
+scripts/dht-bench.sh
+
+# 传参覆盖默认值
+scripts/dht-bench.sh --duration-secs 90 --scaling-factor 10
+scripts/dht-bench.sh --duration-secs 120 --metadata-timeout-ms 6000 --dht-query-timeout-ms 4000
+
+# 指定输出文件或二进制
+OUT_FILE=bench-results/run.json scripts/dht-bench.sh
+BITMAGNET_BENCH=/path/to/bitmagnet-bench scripts/dht-bench.sh
+```
+
+### `scripts/dht-bench-observe.sh`
+
+在 bench 运行期间从 `/proc` 每 N 秒采样目标进程的 CPU、RSS、fd 数和网络收发，输出 CSV 时间序列：
+
+```bash
+# 观察指定 PID，每 5 秒采样，持续 130 秒
+scripts/dht-bench-observe.sh --pid <pid> --interval 5 --duration 130
+
+# 自动探测正在运行的 bitmagnet-bench crawl / bitmagnet 进程
+scripts/dht-bench-observe.sh --interval 5 --duration 130
+
+# 后台运行 bench 并同时观测
+./dist/bitmagnet-bench-linux-amd64 crawl \
+  --duration-secs 120 --scaling-factor 10 --report-interval-secs 20 --json \
+  > /tmp/dht-bench.json &
+BENCH_PID=$!
+scripts/dht-bench-observe.sh --pid "$BENCH_PID" --interval 5 --duration 130
+wait "$BENCH_PID"
+```
+
+CSV 列：
+
+```text
+timestamp,elapsed_s,rss_kb,cpu_percent,fd_count,net_rx_bytes,net_tx_bytes,net_rx_bps,net_tx_bps
+```
+
+说明：CPU 来自 `/proc/<pid>/stat` 的 utime+stime 差值；RSS 来自 `/proc/<pid>/status` 的 `VmRSS`；fd 数统计 `/proc/<pid>/fd`；网络收发来自 `/proc/<pid>/net/dev` 非 loopback 接口汇总（属于网络命名空间总量，不是严格单进程网络流量）。
+
+## 离线核心微基准与 HTTP 可观测性压测
+
+`bitmagnet-bench` 还提供不访问公网 DHT 的离线协议微基准，以及不加载前端资源的 HTTP 可观测性/API 压测。
+
+离线核心微基准：
+
+```bash
+./dist/bitmagnet-bench-linux-amd64 protocol --iterations 2000
+./dist/bitmagnet-bench-linux-amd64 protocol --iterations 2000 --json
+```
+
+HTTP 可观测性/API 压测（仅请求 `/status`、`/metrics`、`/torznab/api?t=caps`、`/graphql`，不请求 `/webui/`）：
+
+```bash
+./dist/bitmagnet-bench-linux-amd64 api --url http://127.0.0.1:3333 --requests 200 --concurrency 16
+# 可附带目标进程 PID 采集 RSS 峰值，或输出 JSON
+./dist/bitmagnet-bench-linux-amd64 api --url http://127.0.0.1:3333 --pid <bitmagnet_pid> --json
+# 需要登录态时
+./dist/bitmagnet-bench-linux-amd64 api --url http://127.0.0.1:3333 --token <session-token>
+```
+
+构建 `bitmagnet-bench`：
+
+```bash
+cargo build --release --bin bitmagnet-bench
+cp target/release/bitmagnet-bench dist/bitmagnet-bench-linux-amd64
+```
+
+## 参考链接
+
+- [bitmagnet FAQ](https://bitmagnet.io/faq.html)
+- [upstream bitmagnet repository](https://github.com/bitmagnet-io/bitmagnet)
+- [GitHub issue #433: node deduplication (+80%)](https://github.com/bitmagnet-io/bitmagnet/issues/433)
+- [Hacker News discussion](https://news.ycombinator.com/item?id=37777347)
+- [MagnetDB: arXiv 2501.09275](https://arxiv.org/abs/2501.09275)
+- [IEEE DSC 2016: A Measurement Study on Mainline DHT and Magnet Link](https://ieeexplore.ieee.org/document/7866102)

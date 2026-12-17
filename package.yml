@@ -1,0 +1,20 @@
+package: cloud.lazycat.app.dhtrawl
+version: 0.2.12
+name: dhtrawl
+description: 高性能 Rust DHT 爬虫与原始数据核心，提供 DHT 爬取、BEP 9 元数据抓取、PostgreSQL 存储与基础搜索 API。
+min_os_version: "1.5.0"
+homepage: https://github.com/zerokaze420/dhtrawl
+author: zerokaze420
+license: MIT
+permissions:
+  required:
+    - net.internet
+  optional:
+    - net.lan
+locales:
+  zh-CN:
+    name: dhtrawl
+    description: 高性能 Rust DHT 爬虫与原始数据核心，支持插件扩展与独立 Web UI。
+  en-US:
+    name: dhtrawl
+    description: High-performance Rust DHT crawler and raw data core with plugin extensibility and standalone Web UI.

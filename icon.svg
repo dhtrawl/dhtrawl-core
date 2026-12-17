@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="64" y1="48" x2="448" y2="464" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2c2927"/>
+      <stop offset="55%" stop-color="#1b1918"/>
+      <stop offset="100%" stop-color="#100f0e"/>
+    </linearGradient>
+    <linearGradient id="rust" x1="150" y1="110" x2="370" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d98b3a"/>
+      <stop offset="28%" stop-color="#b85a22"/>
+      <stop offset="58%" stop-color="#8f3f1f"/>
+      <stop offset="82%" stop-color="#6f2f1b"/>
+      <stop offset="100%" stop-color="#4b2117"/>
+    </linearGradient>
+    <linearGradient id="steel" x1="160" y1="92" x2="360" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5f1ea"/>
+      <stop offset="45%" stop-color="#c9c3b8"/>
+      <stop offset="100%" stop-color="#8b857a"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="170" y1="150" x2="220" y2="370" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffd18a" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ffd18a" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="magnetClip">
+      <path d="M190 126V268C190 350 216 388 256 388C296 388 322 350 322 268V126" stroke="#000" stroke-width="78" fill="none" stroke-linecap="butt"/>
+      <rect x="148" y="86" width="84" height="72" rx="10"/>
+      <rect x="280" y="86" width="84" height="72" rx="10"/>
+    </clipPath>
+  </defs>
+
+  <rect x="20" y="20" width="472" height="472" rx="110" fill="url(#bg)"/>
+  <rect x="20" y="20" width="472" height="472" rx="110" fill="none" stroke="#45403b" stroke-width="6"/>
+
+  <path d="M190 126V268C190 350 216 388 256 388C296 388 322 350 322 268V126" stroke="#23140e" stroke-width="86" fill="none" stroke-linecap="butt"/>
+  <path d="M190 126V268C190 350 216 388 256 388C296 388 322 350 322 268V126" stroke="url(#rust)" stroke-width="78" fill="none" stroke-linecap="butt"/>
+  <path d="M190 126V268C190 350 216 388 256 388C296 388 322 350 322 268V126" stroke="url(#shine)" stroke-width="18" fill="none" stroke-linecap="round" opacity="0.5"/>
+
+  <g clip-path="url(#magnetClip)">
+    <ellipse cx="177" cy="218" rx="21" ry="15" fill="#e7a24f" opacity="0.75"/>
+    <ellipse cx="199" cy="302" rx="16" ry="24" fill="#7f3318" opacity="0.8"/>
+    <ellipse cx="220" cy="360" rx="24" ry="16" fill="#df8f42" opacity="0.55"/>
+    <ellipse cx="256" cy="384" rx="34" ry="13" fill="#4b1e13" opacity="0.8"/>
+    <ellipse cx="304" cy="332" rx="19" ry="26" fill="#a94d24" opacity="0.75"/>
+    <ellipse cx="333" cy="242" rx="18" ry="16" fill="#5b2416" opacity="0.85"/>
+    <ellipse cx="318" cy="176" rx="14" ry="20" fill="#e6a055" opacity="0.65"/>
+    <circle cx="168" cy="258" r="5" fill="#3a1710"/>
+    <circle cx="186" cy="336" r="4" fill="#3a1710"/>
+    <circle cx="241" cy="368" r="6" fill="#38150f"/>
+    <circle cx="287" cy="369" r="4" fill="#3a1710"/>
+    <circle cx="327" cy="286" r="5" fill="#2d120d"/>
+    <circle cx="313" cy="224" r="4" fill="#3a1710"/>
+    <circle cx="338" cy="202" r="3" fill="#2d120d"/>
+    <circle cx="207" cy="278" r="3.5" fill="#5a2416"/>
+    <path d="M163 190c10-8 22-10 33-4" stroke="#ffd699" stroke-width="5" stroke-linecap="round" opacity="0.35" fill="none"/>
+    <path d="M294 294c10 4 20 2 28-5" stroke="#ffd699" stroke-width="4" stroke-linecap="round" opacity="0.25" fill="none"/>
+  </g>
+
+  <rect x="148" y="86" width="84" height="72" rx="10" fill="url(#steel)" stroke="#5d574f" stroke-width="5"/>
+  <rect x="280" y="86" width="84" height="72" rx="10" fill="url(#steel)" stroke="#5d574f" stroke-width="5"/>
+  <path d="M160 104h60" stroke="#ffffff" stroke-width="8" stroke-linecap="round" opacity="0.45"/>
+  <path d="M292 104h60" stroke="#ffffff" stroke-width="8" stroke-linecap="round" opacity="0.45"/>
+  <circle cx="169" cy="140" r="5" fill="#a24a22" opacity="0.75"/>
+  <circle cx="208" cy="126" r="4" fill="#7d381c" opacity="0.7"/>
+  <circle cx="328" cy="132" r="5" fill="#9b4520" opacity="0.7"/>
+  <circle cx="348" cy="146" r="3" fill="#6f311a" opacity="0.7"/>
+</svg>

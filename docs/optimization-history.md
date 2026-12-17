@@ -1,0 +1,199 @@
+# 优化历程与测试脚本
+
+[简体中文](./optimization-history.md) | [English](./optimization-history.en.md)
+
+本文记录 `bitmagnet-rs` DHT 爬虫的 11 个优化里程碑、无效/回退方向，以及测试与观测脚本用法。测试环境、标准命令与完整数据见 [benchmark.md](./benchmark.md)。
+
+## 优化里程碑
+
+以下均为同一台远端测试机上的真实 DHT 抓取结果（`scaling_factor=10`）：
+
+| 阶段 | 主要改动 | 时长 | 速率（条/s） | 备注 |
+|---|---|---:|---:|---|
+| 基线 | 完整应用前的初始真实基线 | 120s | 2.16 | 起始基线 |
+| 1 | metadata 并发、get_peers 回退、非阻塞 hash 投递 | 90s | 5.74 | 首批优化 |
+| 2 | 独立采样信号量、KTable 节点去重、满表前置检查 | 90s | 6.18 | 发现节点池/调度瓶颈 |
+| 3 | 全链路并发扩展与 metadata 并发提升 | 90s | 13.44 | 吞吐大幅提升 |
+| 4 | 并发提升到 850 级、缓存/队列扩容 | 90s | 17.00 | 接近 1,000 条/分 |
+| 5 | 私有/非法/IPv6 peer 过滤与阶段计数器 | 90s | 17.45 | 继续稳定提升 |
+| 6 | 缓存排序修复、采样间隔与节点池调整 | 120s | 19.61 | 首次 120s 超过 1,000 条/分 |
+| 7 | peer connect timeout 800ms、metadata 重试、去重统计 | 90s | 23.87 | peer 连接失败管理 |
+| 8 | UDP `SO_RCVBUF=8MB` 消除接收缓冲丢包、启动爬升优化 | 90s | 28.13 | 发现并修复 RcvbufErrors |
+| 9 | KTable `NODES_K=640`、采样节点池扩大、间隔调整 | 90s | 31.25 | 减少重复采样 |
+| 10 | 最终 120s 验收 | **120s** | **32.95** | **3,954 条 / 120s ≈ 1,977 条/分，CPU 63%，RSS 113 MB** |
+
+最终 120s 实测关键资源：1 vCPU 上 CPU 约 63%，进程峰值 RSS 约 113 MB，主机网络接收约 2.7 MiB/s；`unique_torrents=3954`，没有重复计数。
+
+## 长跑稳态修复（660s）
+
+完整实例在长跑约 8–10 分钟后出现掉速；用 `bitmagnet-bench crawl --duration-secs 660 --report-interval-secs 60 --json` 在同一台 1C/512M 远端机上复现了该问题。
+
+- **修复前（baseline，660s）**：12,023 torrents，均速 **18.22 条/s（1,093 条/分）**，末段跌至 **7 条/s**；根因是 `sample_hashes_new` 316/s→75/s、`sample_hashes_ignored` 17/s→200–296/s，KTable 节点池 9,344→8,838 且新节点被拒。
+- **修复（commit `115b125`）**：
+  - 采样节点调度：记录 `last_sampled_at` / `last_new_hash_at` / `no_new_samples`；无新 hash 节点指数退避 300s→6h；遵守节点返回的 interval（60s–6h）；优先最久未采样节点。
+  - KTable `NODES_K` 640→1280，节点池约 9k→约 13.9k。
+  - 发现流程先判断 KTable 可接收再写 seen 缓存。
+  - 采样背压：队列变浅时采样批次 60→10。
+- **修复后（660s）**：18,748 unique torrents，均速 **28.41 条/s（1,704 条/分）**，在 660s 窗口内末段保持 22–28 条/s；CPU 57.7%，RSS 118 MB，峰值 127.8 MB，无 OOM/panic。该结果仅代表 660s 窗口，后续 30 分钟验证在约 t≈671s 再次出现断崖（29.7 → 7.8 条/s）。
+
+按分钟分桶的完整前后对比以及外部公开数据对比见 [benchmark.md](./benchmark.md#长跑steady-state测试--660-秒)。
+
+<style>
+.chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
+.chart-card{background:#0b1220;border:1px solid #26344a;border-radius:12px;padding:14px 14px 10px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
+.chart-card.wide{grid-column:1/-1}
+.chart-card h3{margin:0 0 10px;color:#e2e8f0;font-size:15px;font-weight:600}
+.chart-box{position:relative;height:320px;width:100%}
+.chart-box.tall{height:360px}
+.chart-note{color:#94a3b8;font-size:12px;margin:8px 0 0}
+@media(max-width:640px){.chart-box{height:260px}.chart-box.tall{height:320px}}
+</style>
+
+## 5 小时长跑与后续修复
+
+660s 结果并不能代表长期稳态；后续 30 分钟验证（bench2）在 t≈671s 再次掉速，随后依次修复：
+
+- `3665fa0`：限制采样 interval/backoff 上限、采样 claim lease、低水位 fallback 与旧无产节点淘汰。
+- `b57dc31`：fallback 补满完整 batch，并增加每 tick 采样诊断计数。
+- `f3fd18e`：节点池换血（10 分钟 stale TTL 淘汰、高水位门控、`find_node` 独立信号量与 40/s 随机目标发现、bootstrap 5 分钟重播种）；后续 bench4 30 分钟验证中出现回归（均速 **14.48 条/s**，t≈489s 掉到 3–6 条/s；bench3/`b57dc31` 为 **22.12 条/s**），已 **revert**；当前基准仍为 `b57dc31`。
+
+5 小时长跑（bench3，`b57dc31` 构建，18000s，30s 桶）：
+
+- 总量 **210,421 unique torrents**（duplicate 0），均速 **11.69 条/s = 701 条/分**，CPU 平均 32.6%，峰值 RSS 198.85 MB，网络 rx 16.26 GB（均 903 KB/s）。
+- 每小时：0–60min 17.95/s、60–120min 11.74/s、120–180min 10.44/s、180–240min 9.58/s、240–300min 8.71/s（523 条/分）。
+- 前 10 分钟峰值约 35.4 条/s，随后缓慢下降；`sample_ok` 稳定 36–39/s（不是采样饿死），但 `sample_hashes_new` 164→79/s、`ignored` 208→291/s，说明新 hash 产出受去重饱和限制；KTable 节点 13.4k→9.8k。
+
+完整每小时数据、5 分钟曲线、内部指标与外部公开数据对比见 [benchmark.md](./benchmark.md)。
+
+## 优化里程碑图表
+
+<div class="chart-grid" markdown="0">
+  <div class="chart-card wide">
+    <h3>优化里程碑：吞吐趋势（torrents/s）</h3>
+    <div class="chart-box"><canvas id="milestoneChart"></canvas></div>
+    <p class="chart-note">11 个优化里程碑，数据与上方表格一致；长跑修复对比见 <a href="./benchmark.md">benchmark.md</a>。</p>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+(function () {
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  new Chart(document.getElementById('milestoneChart'), {
+    type: 'line',
+    data: {
+      labels: [
+    '2.16 原始版本',
+    '5.74 send_hash 非阻塞+并发扩容',
+    '6.18 采样独立信号量+节点IP去重',
+    '13.44 全链路并发扩展',
+    '17.00 并发850',
+    '17.45 peer过滤+计数',
+    '19.61 缓存排序/采样间隔/NODES_K320',
+    '23.87 metadata重试/去重+回退深度',
+    '28.13 UDP 接收缓冲8MB',
+    '31.25 NODES_K 640',
+    '32.95 采样间隔收紧，120s 实测'
+      ],
+      datasets: [{
+        label: 'torrents/s',
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95],
+        borderColor: '#38bdf8',
+        backgroundColor: 'rgba(56,189,248,0.18)',
+        pointBackgroundColor: '#38bdf8',
+        pointRadius: 4,
+        pointHoverRadius: 6,
+        tension: 0.25,
+        fill: false
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: text } },
+        tooltip: {
+          callbacks: { label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; } }
+        }
+      },
+      scales: {
+        x: { ticks: { color: text, maxRotation: 45, minRotation: 0 }, grid: { color: grid } },
+        y: {
+          beginAtZero: true,
+          title: { display: true, text: 'torrents/s', color: text },
+          ticks: { color: text },
+          grid: { color: grid }
+        }
+      }
+    }
+  });
+})();
+</script>
+
+## 无效与回退方向
+
+以下方向在迭代中已被验证收益有限或会引入负收益，不建议回退到这些做法：
+
+- **未解决底层瓶颈前盲目加并发**：UDP 接收缓冲、缓存、节点池与调度瓶颈未修复时，继续提高 `scaling_factor` 或 metadata 并发收益很小，甚至会放大丢包与排队。
+- **未扩大 UDP 接收缓冲时堆并发**：`SO_RCVBUF=8MB` 之前，接收缓冲溢出导致 `RcvbufErrors` 丢包；此时增加并发只会增加无效发送。
+- **回退节点去重 / peer 过滤**：KTable 节点去重、采样节点去重以及私有/非法/IPv6 peer 过滤可减少重复采样和无效 peer 请求，回退会明显降低吞吐。
+- **把 90s 结果作为验收口径**：90s 受前 15–30s 冷启动爬升和短时波动影响大，不能与 120s 结果混用或横向比较。
+- **关闭 metadata 重试与连接超时管理**：会降低 peer 连接失败后的恢复效率，导致有效元数据产出下降。
+- **只做纯 crawl 结果并类推端到端性能**：完整应用还包含 PostgreSQL 写入、HTTP/API、WebUI 与分类处理，端到端吞吐明显低于纯 crawl；优化时需区分口径分别观测。
+
+## 测试与观测脚本
+
+两个脚本都在 `scripts/`，并已加可执行权限。
+
+### `scripts/dht-bench.sh`
+
+按标准参数运行真实 DHT crawl 基准，默认：
+
+```text
+--duration-secs 120 --scaling-factor 10 --report-interval-secs 20 --json
+```
+
+结果同时打印到 stdout 并保存为 JSON（默认 `bench-results/dht-bench-<timestamp>.json`）：
+
+```bash
+# 标准 120s
+scripts/dht-bench.sh
+
+# 传参覆盖默认值
+scripts/dht-bench.sh --duration-secs 90 --scaling-factor 10
+scripts/dht-bench.sh --duration-secs 120 --metadata-timeout-ms 6000 --dht-query-timeout-ms 4000
+
+# 指定输出文件或二进制
+OUT_FILE=bench-results/run.json scripts/dht-bench.sh
+BITMAGNET_BENCH=/path/to/bitmagnet-bench scripts/dht-bench.sh
+```
+
+### `scripts/dht-bench-observe.sh`
+
+在 bench 运行期间从 `/proc` 每 N 秒采样目标进程的 CPU、RSS、fd 数和网络收发，输出 CSV 时间序列：
+
+```bash
+# 观察指定 PID，每 5 秒采样，持续 130 秒
+scripts/dht-bench-observe.sh --pid <pid> --interval 5 --duration 130
+
+# 自动探测正在运行的 bitmagnet-bench crawl / bitmagnet 进程
+scripts/dht-bench-observe.sh --interval 5 --duration 130
+
+# 后台运行 bench 并同时观测
+./dist/bitmagnet-bench-linux-amd64 crawl \
+  --duration-secs 120 --scaling-factor 10 --report-interval-secs 20 --json \
+  > /tmp/dht-bench.json &
+BENCH_PID=$!
+scripts/dht-bench-observe.sh --pid "$BENCH_PID" --interval 5 --duration 130
+wait "$BENCH_PID"
+```
+
+CSV 列：
+
+```text
+timestamp,elapsed_s,rss_kb,cpu_percent,fd_count,net_rx_bytes,net_tx_bytes,net_rx_bps,net_tx_bps
+```
+
+说明：CPU 来自 `/proc/<pid>/stat` 的 utime+stime 差值；RSS 来自 `/proc/<pid>/status` 的 `VmRSS`；fd 数统计 `/proc/<pid>/fd`；网络收发来自 `/proc/<pid>/net/dev` 非 loopback 接口汇总（属于网络命名空间总量，不是严格单进程网络流量）。

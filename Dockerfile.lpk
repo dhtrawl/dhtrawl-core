@@ -1,0 +1,12 @@
+FROM debian:trixie-slim
+RUN mkdir -p /home/dhtrawl/.config/dhtrawl /home/dhtrawl/.local/share/dhtrawl
+COPY dist/dhtrawl-linux-amd64 /usr/bin/dhtrawl
+RUN chmod +x /usr/bin/dhtrawl
+ENV HOME=/home/dhtrawl
+ENV MALLOC_ARENA_MAX=2
+ENV MALLOC_TRIM_THRESHOLD_=131072
+ENV RUST_LOG=info
+EXPOSE 3333
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["/usr/bin/dhtrawl", "healthcheck"]
+ENTRYPOINT ["dhtrawl"]

@@ -1,0 +1,219 @@
+# dhtrawl Core API Contract
+
+[简体中文](./core-api.md) | [English](./core-api.en.md)
+
+**Contract Version:** v1  
+**Status:** Draft  
+**Machine-readable spec:** [openapi.v1.yaml](./openapi.v1.yaml)
+
+This document defines the stable HTTP API contract of `dhtrawl-core`. External APIs are primarily REST `/api/v1`; the OpenAPI v1 file is the machine-readable source of truth. Implementations MUST NOT conflict with this contract.
+
+## 1. Conventions
+
+- API base path: `/api/v1`; operational endpoints `/healthz`, `/status`, `/metrics` are unversioned for deployment compatibility.
+- Default entry: `dhtrawl-web` reverse-proxies to `dhtrawl-core`; externally there remains one domain/port.
+- Content type: JSON (`application/json`) for requests/responses except `/metrics` (and OIDC redirects).
+- Encoding: UTF-8; timestamps use RFC 3339 / ISO 8601 UTC strings.
+- info_hash in API responses is always a 40-character lowercase hex string.
+- Pagination: `limit` max 500, default 100; `offset` default 0.
+- All list queries MUST be paginated and indexed and MUST NOT return unbounded results.
+
+## 2. Authentication and Authorization
+
+### 2.1 Authentication Methods
+
+Core supports:
+
+1. **Bearer token**: `Authorization: Bearer <token>`; obtained from `POST /api/v1/auth/login` or `setup-initial-admin`;
+2. **Same-origin cookie**: OIDC callback and local login may set an `HttpOnly`, `SameSite=Lax`, `Secure` session cookie (default name `bm_session`); automatically sent by browsers in same-origin gateway deployments;
+3. **OIDC**: `GET /auth/oidc/login` starts the redirect; `GET /auth/oidc/callback` completes login and redirects back to the frontend;
+4. **Auth disabled**: when authentication is not enabled by deployment, endpoints use anonymous/default-admin permissions explicitly configured by deployment.
+
+### 2.2 Access Rules
+
+- `GET /healthz`: always anonymous (health checks).
+- `GET /status`: anonymous by default, returning only version, health, and non-sensitive totals.
+- `GET /metrics`: admin/authenticated by default; internal-deployment may restrict to the internal network.
+- `/api/v1/*`: MUST require a valid session when auth is enabled; when disabled, follow deployment defaults.
+- `GET /auth/providers`: public capability discovery for the login page.
+- `GET /auth/oidc/login` and `GET /auth/oidc/callback`: public OIDC flow endpoints.
+- Authorization failures return `401 Unauthorized` (unauthenticated) or `403 Forbidden` (insufficient role).
+
+### 2.3 CORS / Origin
+
+- Same-origin reverse proxy is the default deployment and needs no cross-origin cookies.
+- For standalone-domain frontends/plugins, core MUST configure an **exact Origin allowlist** (e.g. `CORS_ALLOWED_ORIGINS`), handle `OPTIONS` preflight, and return:
+  - `Access-Control-Allow-Origin: <allowed-origin>` (never `*` with credentials);
+  - `Access-Control-Allow-Headers: Authorization, Content-Type`;
+  - `Vary: Origin`.
+- Origins outside the allowlist MUST be rejected (403).
+
+## 3. Responses and Errors
+
+Error response format:
+
+```json
+{
+  "error": {
+    "code": "invalid_request",
+    "message": "Human readable message",
+    "details": {}
+  }
+}
+```
+
+- `code` is a stable machine-readable string;
+- HTTP status codes: `200`, `201`, `204`, `400`, `401`, `403`, `404`, `409`, `422`, `429`, `500`, `503`;
+- Errors MUST NOT leak internal secrets, database URLs, or OIDC secrets.
+
+## 4. Operational and Crawler Endpoints
+
+### 4.1 `GET /healthz`
+
+Returns:
+
+```json
+{ "status": "ok" }
+```
+
+When the database is unavailable it returns `503` or `{ "status": "degraded" }` (implementation-defined, but health checks MUST be able to distinguish).
+
+### 4.2 `GET /status`
+
+Deployment-compatibility endpoint returning core version, health, and torrent totals:
+
+- `version`: core version;
+- `status`: `ok` / `degraded`;
+- `health.status`: `up` / `down`;
+- `torrents`: estimate or exact count of `torrents` rows;
+- `torrentsUpdatedAt`: optional, last statistics time.
+
+### 4.3 `GET /metrics`
+
+- Returns Prometheus text format with `Content-Type: text/plain; version=0.0.4`;
+- Includes at least crawler counters, process RSS/CPU, and torrent/files counts;
+- Metric names are stable; new metrics MUST NOT change the meaning of old metrics.
+
+### 4.4 `GET /api/v1/crawler/stats`
+
+Returns the current crawler observation snapshot:
+
+```json
+{
+  "timestamp": "2026-12-17T12:00:00Z",
+  "counters": { "sample_ok": 0, "get_peers_ok": 0 },
+  "ktableNodes": 0,
+  "ktableHashes": 0
+}
+```
+
+- `counters` semantics MUST follow the metrics contract in the [Crawler Core Contract](./crawler-core.en.md);
+- Sensitive configuration and secrets MUST NOT be exposed.
+
+### 4.5 `GET /api/v1/crawler/config`
+
+Read-only subset of non-sensitive runtime configuration (e.g. `scalingFactor`, `allowIpv6`, `dhtListen`, timeout parameters). v1 provides no HTTP endpoint to mutate crawler algorithm parameters at runtime; configuration changes happen via deployment config/restart.
+
+## 5. Torrent Search and Detail Endpoints
+
+Core returns **raw crawler data only**; responses MUST NOT contain content classification, scraping, poster, overview, rating, external link, collection, or similar fields.
+
+### 5.1 `GET /api/v1/torrents`
+
+Query parameters:
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `q` | string | empty | Text matched against `name` or `torrent_files.path` |
+| `limit` | integer | 100 | 1–500 |
+| `offset` | integer | 0 | Pagination offset |
+| `order` | enum | `created_at` | `created_at`, `updated_at`, `size`, `seeders`, `leechers` |
+| `desc` | boolean | true | Descending order |
+
+Response `TorrentList`:
+
+```json
+{
+  "items": [
+    {
+      "infoHash": "0123456789abcdef0123456789abcdef01234567",
+      "name": "example.mkv",
+      "size": 123456789,
+      "private": false,
+      "filesStatus": "single",
+      "filesCount": null,
+      "extension": "mkv",
+      "createdAt": "2026-12-17T12:00:00Z",
+      "updatedAt": "2026-12-17T12:00:00Z",
+      "seeders": 12,
+      "leechers": 3,
+      "sources": [
+        { "key": "dht", "name": "DHT", "seeders": 12, "leechers": 3 }
+      ]
+    }
+  ],
+  "totalCount": 1,
+  "hasNextPage": false
+}
+```
+
+Constraints:
+
+- `seeders`/`leechers` are `null` when unknown;
+- `sources` aggregates source stats only and contains no classification;
+- Search queries MUST enforce timeouts to avoid blocking crawler writes.
+
+### 5.2 `GET /api/v1/torrents/{infoHash}`
+
+Path parameter `infoHash` is a 40-character hex string; invalid format returns `400`, unknown hash returns `404`.
+
+Response `TorrentDetail` adds to the list item fields:
+
+- `files`: array of `{ index, path, extension, size, createdAt, updatedAt }`;
+- `piecesAvailable`: whether pieces were saved (boolean); binary pieces are not returned by default.
+
+## 6. Plugin Discovery Endpoint
+
+### 6.1 `GET /api/v1/plugins`
+
+Returns optional plugins discovered from `PLUGINS_DIR` manifests:
+
+```json
+{
+  "plugins": [
+    {
+      "id": "tmdb",
+      "name": "TMDB Scraper",
+      "version": "0.1.0",
+      "apiVersion": 1,
+      "routePrefix": "/plugins/tmdb",
+      "healthPath": "/healthz",
+      "capabilities": ["scrape"],
+      "enabled": true,
+      "health": "unknown"
+    }
+  ]
+}
+```
+
+- Plugin process lifecycle is managed by the orchestrator; core only discovers manifests, rescanning on every request for hot reload;
+- `health` may be `unknown`/`healthy`/`unhealthy`; core MUST NOT block on this check.
+
+## 7. Auth Endpoints
+
+- `GET /auth/providers` → `{ authEnabled, oidcEnabled, localEnabled }`;
+- `GET /auth/oidc/login` → `302` redirect to the OIDC provider;
+- `GET /auth/oidc/callback?code=&state=` → completes OIDC login, sets session cookie/redirects to frontend; errors return `400/401`;
+- `POST /api/v1/auth/setup-initial-admin` → `{ username, password }` → `{ token, user }` (first-time setup only);
+- `POST /api/v1/auth/login` → `{ username, password }` → `{ token, user }`;
+- `GET /api/v1/auth/me` → current session status (`authenticated`, `username`, `role`, `authMethod`);
+- `POST /api/v1/auth/logout` → `204`, clears cookie/session.
+
+The `token` returned by local login is a Bearer token and may be stored in localStorage by the frontend. OIDC login depends on same-origin cookies; cross-origin standalone deployments require a gateway or a future token-handoff flow.
+
+## 8. Versioning and Compatibility
+
+- Within `/api/v1`, changes are backward compatible: only optional fields may be added; fields MUST NOT be removed/renamed or have their meaning changed;
+- Clients MUST ignore unknown response fields;
+- Breaking changes MUST introduce `/api/v2` and document migration in this contract;
+- `openapi.v1.yaml` is the machine-readable contract source; docs and YAML MUST be kept in sync.

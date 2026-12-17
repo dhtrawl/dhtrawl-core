@@ -1,0 +1,59 @@
+[package]
+name = "dhtrawl"
+version = "0.2.12"
+edition = "2021"
+license = "MIT"
+description = "High-performance Rust DHT crawler and raw data core"
+
+[[bin]]
+name = "dhtrawl"
+path = "src/main.rs"
+
+[[bin]]
+name = "dhtrawl-bench"
+path = "src/bin/dhtrawl-bench.rs"
+
+[lib]
+name = "dhtrawl"
+path = "src/lib.rs"
+
+[dependencies]
+bendy = "0.6"
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+hmac = "0.12"
+rand = "0.8"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio-util = "0.7"
+chrono = { version = "0.4", features = ["serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono", "json", "migrate"] }
+axum = "0.8"
+parking_lot = "0.12"
+dashmap = "6"
+tower-http = { version = "0.6", features = ["compression-gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+jsonwebtoken = "9"
+bcrypt = "0.15"
+base64 = "0.22"
+url = "2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "protocol"
+harness = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
