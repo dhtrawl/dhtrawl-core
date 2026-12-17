@@ -3,12 +3,12 @@ use crate::dhtcrawler::config::CrawlerConfig;
 use crate::dhtcrawler::crawler::{CrawlerCounters, CrawlerStats};
 use crate::oidc::{sign_session_with_secret, verify_session_with_secret, AuthSession, OidcClient};
 use crate::protocol::dht::ktable::KTable;
-use axum::body::Bytes;
+use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{Path, Query, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -72,6 +72,7 @@ pub struct AppState {
     pub local_auth_enabled: bool,
     pub allowed_origins: Vec<String>,
     pub runtime: Option<CrawlerRuntime>,
+    pub plugin_http: reqwest::Client,
 }
 
 impl AppState {
@@ -91,6 +92,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/torrents", get(list_torrents))
         .route("/api/v1/torrents/{info_hash}", get(torrent_detail))
         .route("/api/v1/plugins", get(list_plugins))
+        .route("/plugins/{plugin_id}", any(plugin_proxy_root))
+        .route("/plugins/{plugin_id}/{*path}", any(plugin_proxy_path))
         .route("/api/v1/auth/login", post(auth_login))
         .route("/api/v1/auth/setup-initial-admin", post(auth_setup))
         .route("/api/v1/auth/me", get(auth_me_json))
@@ -676,14 +679,21 @@ fn valid_plugin_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-fn discover_plugins(plugins_dir: Option<&PathBuf>) -> Vec<Value> {
+struct DiscoveredPlugin {
+    id: String,
+    value: Value,
+    upstream: Option<String>,
+    enabled: bool,
+}
+
+fn scan_plugins(plugins_dir: Option<&PathBuf>) -> Vec<DiscoveredPlugin> {
     let Some(dir) = plugins_dir else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut plugins: Vec<(String, Value)> = Vec::new();
+    let mut plugins: Vec<DiscoveredPlugin> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -739,6 +749,23 @@ fn discover_plugins(plugins_dir: Option<&PathBuf>) -> Vec<Value> {
             .get("healthPath")
             .and_then(Value::as_str)
             .unwrap_or("/healthz");
+        let upstream = obj
+            .get("upstream")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if let Some(value) = &upstream {
+            let valid = url::Url::parse(value)
+                .map(|url| matches!(url.scheme(), "http" | "https"))
+                .unwrap_or(false);
+            if !valid {
+                tracing::warn!(
+                    plugin_id = id,
+                    upstream = value,
+                    "invalid plugin upstream URL"
+                );
+                continue;
+            }
+        }
         let capabilities: Vec<Value> = obj
             .get("capabilities")
             .and_then(Value::as_array)
@@ -750,9 +777,9 @@ fn discover_plugins(plugins_dir: Option<&PathBuf>) -> Vec<Value> {
             })
             .unwrap_or_default();
         let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        plugins.push((
-            id.to_string(),
-            json!({
+        plugins.push(DiscoveredPlugin {
+            id: id.to_string(),
+            value: json!({
                 "id": id,
                 "name": name,
                 "version": version,
@@ -763,14 +790,163 @@ fn discover_plugins(plugins_dir: Option<&PathBuf>) -> Vec<Value> {
                 "enabled": enabled,
                 "health": "unknown",
             }),
-        ));
+            upstream,
+            enabled,
+        });
     }
-    plugins.sort_by(|a, b| a.0.cmp(&b.0));
-    plugins.into_iter().map(|(_, value)| value).collect()
+    plugins.sort_by(|a, b| a.id.cmp(&b.id));
+    plugins
+}
+
+fn discover_plugins(plugins_dir: Option<&PathBuf>) -> Vec<Value> {
+    scan_plugins(plugins_dir)
+        .into_iter()
+        .map(|plugin| plugin.value)
+        .collect()
+}
+
+fn find_plugin_upstream(plugins_dir: Option<&PathBuf>, id: &str) -> Option<String> {
+    scan_plugins(plugins_dir)
+        .into_iter()
+        .find(|plugin| plugin.id == id && plugin.enabled)
+        .and_then(|plugin| plugin.upstream)
 }
 
 async fn list_plugins(State(state): State<AppState>) -> Json<Value> {
     Json(json!({ "plugins": discover_plugins(state.plugins_dir.as_ref()) }))
+}
+
+fn should_skip_proxy_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "content-length"
+            | "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
+async fn plugin_proxy_root(
+    State(state): State<AppState>,
+    Path(plugin_id): Path<String>,
+    req: Request,
+) -> Response {
+    proxy_plugin(state, plugin_id, String::new(), req).await
+}
+
+async fn plugin_proxy_path(
+    State(state): State<AppState>,
+    Path((plugin_id, path)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    proxy_plugin(state, plugin_id, path, req).await
+}
+
+async fn proxy_plugin(state: AppState, plugin_id: String, rest: String, req: Request) -> Response {
+    let Some(upstream) = find_plugin_upstream(state.plugins_dir.as_ref(), &plugin_id) else {
+        return is_json_error(
+            StatusCode::NOT_FOUND,
+            "plugin_not_found",
+            "Plugin not found or disabled",
+        );
+    };
+    let (parts, body) = req.into_parts();
+    let method = match reqwest::Method::from_bytes(parts.method.as_str().as_bytes()) {
+        Ok(method) => method,
+        Err(_) => {
+            return is_json_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_method",
+                "Invalid request method",
+            )
+        }
+    };
+    let body = match to_bytes(body, 10 * 1024 * 1024).await {
+        Ok(body) => body,
+        Err(_) => {
+            return is_json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "Plugin request body is too large",
+            )
+        }
+    };
+    let trimmed = rest.trim_start_matches('/');
+    let upstream_path = if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{trimmed}")
+    };
+    let query = parts
+        .uri
+        .query()
+        .map(|value| format!("?{value}"))
+        .unwrap_or_default();
+    let url = format!(
+        "{}{}{}",
+        upstream.trim_end_matches('/'),
+        upstream_path,
+        query
+    );
+    let mut request = state.plugin_http.request(method, &url);
+    for (name, value) in &parts.headers {
+        if should_skip_proxy_header(name.as_str()) {
+            continue;
+        }
+        if let Ok(value) = value.to_str() {
+            request = request.header(name.as_str(), value);
+        }
+    }
+    if !body.is_empty() {
+        request = request.body(body);
+    }
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(err) => {
+            tracing::warn!(plugin_id = %plugin_id, error = %err, "plugin upstream request failed");
+            return is_json_error(
+                StatusCode::BAD_GATEWAY,
+                "plugin_upstream_error",
+                "Plugin upstream request failed",
+            );
+        }
+    };
+    let status =
+        StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let upstream_headers = response.headers().clone();
+    let response_body = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            tracing::warn!(plugin_id = %plugin_id, error = %err, "plugin upstream body read failed");
+            return is_json_error(
+                StatusCode::BAD_GATEWAY,
+                "plugin_upstream_error",
+                "Plugin upstream response failed",
+            );
+        }
+    };
+    let mut builder = Response::builder().status(status);
+    for (name, value) in &upstream_headers {
+        if should_skip_proxy_header(name.as_str()) {
+            continue;
+        }
+        if let Ok(value) = value.to_str() {
+            builder = builder.header(name.as_str(), value);
+        }
+    }
+    builder.body(Body::from(response_body)).unwrap_or_else(|_| {
+        is_json_error(
+            StatusCode::BAD_GATEWAY,
+            "plugin_upstream_error",
+            "Invalid upstream response",
+        )
+    })
 }
 
 fn parse_credentials(body: &Bytes) -> Result<(String, String), Response> {
@@ -1099,6 +1275,10 @@ pub async fn serve(
     let plugins_dir = config
         .plugins_dir
         .or_else(|| env::var_os("PLUGINS_DIR").map(PathBuf::from));
+    let plugin_http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
     let state = AppState {
         pool,
         base_path,
@@ -1108,6 +1288,7 @@ pub async fn serve(
         local_auth_enabled,
         allowed_origins,
         runtime: config.runtime,
+        plugin_http,
     };
     let router = build_router(state);
     let bind_addr = if config.local_address.starts_with(':') {
@@ -1146,6 +1327,7 @@ mod tests {
             local_auth_enabled,
             allowed_origins,
             runtime: None,
+            plugin_http: reqwest::Client::new(),
         }
     }
 
@@ -1294,6 +1476,73 @@ mod tests {
         let second = discover_plugins(Some(&dir));
         assert_eq!(second[0]["version"], "0.2.0");
         assert_eq!(second[0]["enabled"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn plugin_proxy_hot_reloads_manifest_upstream() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let plugin_app = Router::new().route(
+            "/echo/{*rest}",
+            get(
+                |Path(rest): Path<String>, Query(query): Query<HashMap<String, String>>| async move {
+                    Json(json!({ "rest": rest, "x": query.get("x") }))
+                },
+            ),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, plugin_app).await;
+        });
+        let dir = env::temp_dir().join(format!("dhtrawl-plugin-proxy-{}", std::process::id()));
+        let plugin_dir = dir.join("demo");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        let manifest = plugin_dir.join("plugin.json");
+        std::fs::write(
+            &manifest,
+            format!(
+                r#"{{"id":"demo","name":"Demo","version":"0.1.0","apiVersion":1,"routePrefix":"/plugins/demo","upstream":"http://{}","capabilities":["api"]}}"#,
+                addr
+            ),
+        )
+        .unwrap();
+        let mut state = test_state(false, Vec::new());
+        state.plugins_dir = Some(dir.clone());
+        let app = build_router(state);
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/plugins/demo/echo/hi?x=1")
+                    .header("host", "localhost:3333")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body = ok.into_body().collect().await.unwrap().to_bytes();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["x"], "1");
+        assert!(payload["rest"].as_str().unwrap().contains("hi"));
+
+        std::fs::write(
+            &manifest,
+            r#"{"id":"demo","name":"Demo","version":"0.1.1","apiVersion":1,"routePrefix":"/plugins/demo","upstream":"http://127.0.0.1:1","capabilities":["api"]}"#,
+        )
+        .unwrap();
+        let failed = app
+            .oneshot(
+                Request::builder()
+                    .uri("/plugins/demo/echo/hi")
+                    .header("host", "localhost:3333")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -53,6 +53,7 @@ plugins/
 | `routePrefix` | 是 | 对外路由前缀，格式 `/plugins/<id>` |
 | `healthPath` | 否 | 插件健康检查路径，默认 `/healthz` |
 | `listen` | 否 | 插件内部监听地址描述（如 `0.0.0.0:7001`），供部署参考 |
+| `upstream` | 否 | core 动态代理使用的插件内部 HTTP 基址（如 `http://plugin-tmdb:7001`）；配置后 `/plugins/{id}/*` 可由 core 热加载转发 |
 | `capabilities` | 是 | 能力标签数组，如 `scrape`、`torznab`、`search-api` |
 | `enabled` | 否 | 是否启用，默认 `true` |
 | `config` | 否 | 声明所需环境变量/配置项及是否敏感 |
@@ -72,6 +73,7 @@ plugins/
   "routePrefix": "/plugins/tmdb",
   "healthPath": "/healthz",
   "listen": "0.0.0.0:7001",
+  "upstream": "http://plugin-tmdb:7001",
   "capabilities": ["scrape"],
   "enabled": true,
   "config": [
@@ -91,10 +93,10 @@ plugins/
 
 ## 3. 路由与网关
 
-- 推荐由统一网关（`dhtrawl-web` 内的 Caddy/Nginx，或 LPK 路由）按路径转发：
-  - `/api/v1/*`、`/auth/*`、`/metrics`、`/healthz` → `dhtrawl-core`；
-  - `/plugins/{id}/*` → 对应插件服务的 upstream。
-- 网关 MUST 去除或正确重写前缀，使插件收到自身路径（如 `/healthz`、`/api/*`）；具体转发规则由部署配置决定，但对外 MUST 保持同一域名/端口。
+- 默认由 `dhtrawl-web` 网关把 `/api/v1/*`、`/auth/*`、`/metrics`、`/healthz`、`/status`、`/plugins/*` 转到 `dhtrawl-core`；
+- `dhtrawl-core` 每次收到 `/plugins/{id}/*` 请求时重新扫描 `plugin.json`，按清单 `upstream` 动态转发到插件服务（保留方法、子路径、查询串和必要请求头）。这样修改插件清单、`upstream`、启停状态属于**热加载**，不需要重启 core 或网关；
+- 网关也可以对某些插件做静态路径直连，但需要网关自身支持重载；默认推荐走 core 动态转发，便于热加载；
+- 网关 MUST 正确保留公开 Host/Forwarded 头，使插件与 core 生成的绝对 URL/回调地址正确；对外 MUST 保持同一域名/端口。
 - 插件 MUST 暴露一个无副作用的健康检查端点（默认 `/healthz`），返回 `200` 和 JSON `{ "status": "ok" }` 或等价状态。
 - 插件端口默认只在内部网络暴露，不接受公网直连。
 
@@ -153,6 +155,8 @@ LIMIT 100;
 - 插件 MUST NOT 将数据库凭据、上游站点 API key 返回给客户端或写入日志。
 
 ## 6. 示例
+
+仓库中的最小可运行示例见 [`examples/plugins/hello`](../../examples/plugins/hello)：`plugin.json` + Python 标准库 HTTP 服务，展示 `healthPath` 和 `/plugins/hello/api/hello` 路由。将它放到 `PLUGINS_DIR/hello/`，并在 compose/LPK 中以服务名 `plugin-hello` 运行即可。
 
 ### 6.1 刮削插件
 

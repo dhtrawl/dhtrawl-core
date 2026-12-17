@@ -53,6 +53,7 @@ plugins/
 | `routePrefix` | yes | Public route prefix, format `/plugins/<id>` |
 | `healthPath` | no | Plugin health check path, default `/healthz` |
 | `listen` | no | Internal listen address description (e.g. `0.0.0.0:7001`) for deployment |
+| `upstream` | no | Internal HTTP base URL used by core dynamic proxy (e.g. `http://plugin-tmdb:7001`); when set, `/plugins/{id}/*` is hot-reload forwarded by core |
 | `capabilities` | yes | Capability labels such as `scrape`, `torznab`, `search-api` |
 | `enabled` | no | Whether enabled, default `true` |
 | `config` | no | Declared environment/config requirements and whether secret |
@@ -72,6 +73,7 @@ The manifest MUST conform to `plugin-manifest.schema.json`. Example:
   "routePrefix": "/plugins/tmdb",
   "healthPath": "/healthz",
   "listen": "0.0.0.0:7001",
+  "upstream": "http://plugin-tmdb:7001",
   "capabilities": ["scrape"],
   "enabled": true,
   "config": [
@@ -91,10 +93,10 @@ The manifest MUST conform to `plugin-manifest.schema.json`. Example:
 
 ## 3. Routing and Gateway
 
-- The unified gateway inside `dhtrawl-web` (Caddy/Nginx) or LPK routes SHOULD forward by path:
-  - `/api/v1/*`, `/auth/*`, `/metrics`, `/healthz` → `dhtrawl-core`;
-  - `/plugins/{id}/*` → the matching plugin service upstream.
-- The gateway MUST strip or correctly rewrite the prefix so plugins receive their own paths (e.g. `/healthz`, `/api/*`); deployment config defines the rewrite, but externally there MUST remain one domain/port.
+- By default the `dhtrawl-web` gateway forwards `/api/v1/*`, `/auth/*`, `/metrics`, `/healthz`, `/status`, and `/plugins/*` to `dhtrawl-core`;
+- On every `/plugins/{id}/*` request, `dhtrawl-core` rescans `plugin.json` and dynamically forwards to the manifest `upstream` (preserving method, subpath, query string, and necessary headers). Editing a manifest, `upstream`, or enabled state is therefore **hot-reloadable** without restarting core or the gateway;
+- A gateway may also route selected plugins directly to a static upstream, but that requires gateway reload support; core dynamic forwarding is the default recommendation for hot reload;
+- The gateway MUST preserve public Host/Forwarded headers so plugin/core absolute URLs and callback addresses are correct; externally there MUST remain one domain/port.
 - Plugins MUST expose a side-effect-free health endpoint (default `/healthz`) returning `200` and JSON `{ "status": "ok" }` or equivalent.
 - Plugin ports SHOULD be exposed only on the internal network, never directly to the public internet.
 
@@ -153,6 +155,8 @@ LIMIT 100;
 - Plugins MUST NOT return database credentials or upstream site API keys to clients or write them to logs.
 
 ## 6. Examples
+
+A minimal runnable example lives at [`examples/plugins/hello`](../../examples/plugins/hello): `plugin.json` plus a Python standard-library HTTP server showing `healthPath` and the `/plugins/hello/api/hello` route. Copy it into `PLUGINS_DIR/hello/` and run it as service `plugin-hello` in compose/LPK.
 
 ### 6.1 Scraping plugin
 

@@ -43,6 +43,11 @@
       "type": "string",
       "description": "Internal listen address description for deployment"
     },
+    "upstream": {
+      "type": "string",
+      "pattern": "^https?://[^/]+",
+      "description": "Internal HTTP base URL of the plugin service, e.g. http://plugin-tmdb:7001"
+    },
     "capabilities": {
       "type": "array",
       "minItems": 1,
