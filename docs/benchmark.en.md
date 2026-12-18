@@ -266,6 +266,21 @@ Raw data: [`docs/data/long24h.json`](./data/long24h.json) (60s series + final `c
     <p class="chart-note">x axis 0–300 minutes, 60 points (5-minute averages); after the early peak, throughput slowly decays as dedup saturates.</p>
   </div>
   <div class="chart-card wide">
+    <h3>24-hour run: hourly average throughput (torrents/s)</h3>
+    <div class="chart-box tall"><canvas id="long24hHourlyChart"></canvas></div>
+    <p class="chart-note">24h average 6.78 torrents/s, last hour 4.2 torrents/s; long-run dedup saturation — see the 24-hour long-run section. Hourly values are computed from docs/data/long24h.json and match the hourly table above.</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>24-hour per-minute throughput and 15-minute moving average (torrents/s)</h3>
+    <div class="chart-box tall"><canvas id="long24hRawChart"></canvas></div>
+    <p class="chart-note">First-minute peak 38.8 torrents/s, highest 1-minute value 47.3 torrents/s; then hourly decay to a 4–5 torrents/s plateau, with occasional spikes but no prolonged zeros. Thin line: all 1,426 per-minute samples; gold line: 15-minute moving average.</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>Duration comparison: average vs tail (torrents/s)</h3>
+    <div class="chart-box tall"><canvas id="durationCompareChart"></canvas></div>
+    <p class="chart-note">120s average 32.95, 30min 22.12, 5h 11.69 (last hour 8.7), 24h 6.78 (last hour 4.2); 120s / 30min only have an overall average and no separately reported tail value.</p>
+  </div>
+  <div class="chart-card wide">
     <h3>Public data comparison (torrents/s, log scale)</h3>
     <div class="chart-box tall"><canvas id="publicCompareChart"></canvas></div>
     <p class="chart-note">Hardware, network, and counting methodology differ; compare magnitudes only.</p>
@@ -489,6 +504,137 @@ Raw data: [`docs/data/long24h.json`](./data/long24h.json) (60s series + final `c
       }
     }
   });
+})();
+</script>
+
+<script>
+(function () {
+  if (typeof Chart === 'undefined') return;
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  new Chart(document.getElementById('durationCompareChart'), {
+    type: 'bar',
+    data: {
+      labels: ['120s run', '30min', '5h', '24h'],
+      datasets: [
+        { label: 'Average (torrents/s)', data: [32.95, 22.12, 11.69, 6.78], backgroundColor: '#38bdf8', borderRadius: 5 },
+        { label: 'Tail (torrents/s)', data: [null, null, 8.7, 4.2], backgroundColor: '#fbbf24', borderRadius: 5 }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: text } },
+        tooltip: {
+          callbacks: { label: function (ctx) { return ctx.dataset.label + ': ' + (ctx.parsed.y === null ? 'n/a' : ctx.parsed.y.toFixed(2) + ' torrents/s'); } }
+        }
+      },
+      scales: {
+        x: { ticks: { color: text }, grid: { color: grid } },
+        y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } }
+      }
+    }
+  });
+})();
+</script>
+<script>
+(function () {
+  if (typeof Chart === 'undefined') return;
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  (async function () {
+    try {
+      const response = await fetch('./data/long24h.json');
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      const samples = data.samples || [];
+      if (!samples.length) throw new Error('no samples');
+      // Hourly total rate: sum(interval_torrents) per hour bucket / 3600s.
+      // This matches the documented hourly table exactly.
+      const hourlyTotals = new Array(24).fill(0);
+      for (const s of samples) {
+        const h = Math.min(23, Math.max(0, Math.floor(s.elapsed_s / 3600)));
+        hourlyTotals[h] += s.interval_torrents;
+      }
+      const hourlyRates = hourlyTotals.map(v => +(v / 3600).toFixed(2));
+      new Chart(document.getElementById('long24hHourlyChart'), {
+        type: 'line',
+        data: {
+          labels: Array.from({length: 24}, (_, i) => 'h' + String(i).padStart(2, '0')),
+          datasets: [{
+            label: 'Hourly average throughput (computed from docs/data/long24h.json)',
+            data: hourlyRates,
+            borderColor: '#38bdf8',
+            backgroundColor: 'rgba(56,189,248,0.16)',
+            pointBackgroundColor: '#38bdf8',
+            pointRadius: 3,
+            borderWidth: 2,
+            tension: 0.2,
+            fill: false
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { labels: { color: text } },
+            tooltip: { callbacks: { title: function (items) { return items[0].label; }, label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; } } }
+          },
+          scales: {
+            x: { ticks: { color: text, maxRotation: 45 }, grid: { color: grid }, title: { display: true, text: 'Hour', color: text } },
+            y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } }
+          }
+        }
+      });
+      const raw = samples.map(s => ({ x: s.elapsed_s / 3600, y: s.interval_torrents_per_sec }));
+      const ma = [];
+      let left = 0;
+      let windowSum = 0;
+      for (let i = 0; i < samples.length; i++) {
+        windowSum += samples[i].interval_torrents_per_sec;
+        while (samples[i].elapsed_s - samples[left].elapsed_s > 900) {
+          windowSum -= samples[left].interval_torrents_per_sec;
+          left++;
+        }
+        ma.push({ x: samples[i].elapsed_s / 3600, y: +(windowSum / (i - left + 1)).toFixed(2) });
+      }
+      new Chart(document.getElementById('long24hRawChart'), {
+        type: 'line',
+        data: {
+          datasets: [
+            { label: 'Per-minute sample (1,426 samples)', data: raw, borderColor: 'rgba(96,165,250,0.35)', backgroundColor: 'rgba(96,165,250,0.05)', borderWidth: 1, pointRadius: 0, tension: 0, fill: false },
+            { label: '15-minute moving average', data: ma, borderColor: '#fbbf24', backgroundColor: 'rgba(251,191,36,0.15)', borderWidth: 2.5, pointRadius: 0, tension: 0.2, fill: false }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: text } },
+            tooltip: {
+              callbacks: {
+                title: function (items) { return 'Elapsed ' + Number(items[0].parsed.x).toFixed(2) + ' h'; },
+                label: function (ctx) { return ctx.dataset.label + ': ' + Number(ctx.parsed.y).toFixed(2) + ' torrents/s'; }
+              }
+            }
+          },
+          scales: {
+            x: { type: 'linear', min: 0, max: 24, title: { display: true, text: 'Elapsed time (hours)', color: text }, ticks: { color: text, stepSize: 2 }, grid: { color: grid } },
+            y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } }
+          }
+        }
+      });
+    } catch (err) {
+      console.error('long24h chart load failed', err);
+    }
+  })();
 })();
 </script>
 

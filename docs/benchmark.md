@@ -266,6 +266,21 @@
     <p class="chart-note">x 轴 0–300 分钟，60 个点（每 5 分钟均值）；前段峰值后随去重饱和缓慢衰减。</p>
   </div>
   <div class="chart-card wide">
+    <h3>24 小时超长测试：每小时平均吞吐（torrents/s）</h3>
+    <div class="chart-box tall"><canvas id="long24hHourlyChart"></canvas></div>
+    <p class="chart-note">24h 均速 6.78 条/s，末小时 4.2 条/s；长跑去重饱和，见 24 小时超长测试章节。每小时均值由 docs/data/long24h.json 计算并与正文每小时表一致。</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>24 小时逐分钟吞吐与 15 分钟滑动平均（torrents/s）</h3>
+    <div class="chart-box tall"><canvas id="long24hRawChart"></canvas></div>
+    <p class="chart-note">首分钟峰值 38.8 条/s、单分钟最高 47.3 条/s；之后逐小时衰减，末段在 4–5 条/s 平台；中间有突发尖峰但无长时间归零。细线为 1426 个逐分钟样本，金色粗线为 15 分钟滑动平均。</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>不同时长对比：均速与末段（torrents/s）</h3>
+    <div class="chart-box tall"><canvas id="durationCompareChart"></canvas></div>
+    <p class="chart-note">120s 均速 32.95、30min 22.12、5h 11.69（末小时 8.7）、24h 6.78（末小时 4.2）；120s / 30min 仅有均速记录，未单独统计末段。</p>
+  </div>
+  <div class="chart-card wide">
     <h3>公开数据对比（torrents/s，对数刻度）</h3>
     <div class="chart-box tall"><canvas id="publicCompareChart"></canvas></div>
     <p class="chart-note">不同来源的硬件、网络与统计口径不同，仅作量级参考。</p>
@@ -489,6 +504,137 @@
       }
     }
   });
+})();
+</script>
+
+<script>
+(function () {
+  if (typeof Chart === 'undefined') return;
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  new Chart(document.getElementById('durationCompareChart'), {
+    type: 'bar',
+    data: {
+      labels: ['120s 短测', '30min', '5h', '24h'],
+      datasets: [
+        { label: '均速（条/s）', data: [32.95, 22.12, 11.69, 6.78], backgroundColor: '#38bdf8', borderRadius: 5 },
+        { label: '末段（条/s）', data: [null, null, 8.7, 4.2], backgroundColor: '#fbbf24', borderRadius: 5 }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: text } },
+        tooltip: {
+          callbacks: { label: function (ctx) { return ctx.dataset.label + ': ' + (ctx.parsed.y === null ? 'n/a' : ctx.parsed.y.toFixed(2) + ' torrents/s'); } }
+        }
+      },
+      scales: {
+        x: { ticks: { color: text }, grid: { color: grid } },
+        y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } }
+      }
+    }
+  });
+})();
+</script>
+<script>
+(function () {
+  if (typeof Chart === 'undefined') return;
+  Chart.defaults.color = '#cbd5e1';
+  Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
+  const grid = 'rgba(148,163,184,0.16)';
+  const text = '#cbd5e1';
+  (async function () {
+    try {
+      const response = await fetch('./data/long24h.json');
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      const samples = data.samples || [];
+      if (!samples.length) throw new Error('no samples');
+      // Hourly total rate: sum(interval_torrents) per hour bucket / 3600s.
+      // This matches the documented hourly table exactly.
+      const hourlyTotals = new Array(24).fill(0);
+      for (const s of samples) {
+        const h = Math.min(23, Math.max(0, Math.floor(s.elapsed_s / 3600)));
+        hourlyTotals[h] += s.interval_torrents;
+      }
+      const hourlyRates = hourlyTotals.map(v => +(v / 3600).toFixed(2));
+      new Chart(document.getElementById('long24hHourlyChart'), {
+        type: 'line',
+        data: {
+          labels: Array.from({length: 24}, (_, i) => 'h' + String(i).padStart(2, '0')),
+          datasets: [{
+            label: '每小时平均吞吐（由 docs/data/long24h.json 计算）',
+            data: hourlyRates,
+            borderColor: '#38bdf8',
+            backgroundColor: 'rgba(56,189,248,0.16)',
+            pointBackgroundColor: '#38bdf8',
+            pointRadius: 3,
+            borderWidth: 2,
+            tension: 0.2,
+            fill: false
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { labels: { color: text } },
+            tooltip: { callbacks: { title: function (items) { return items[0].label; }, label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; } } }
+          },
+          scales: {
+            x: { ticks: { color: text, maxRotation: 45 }, grid: { color: grid }, title: { display: true, text: '小时', color: text } },
+            y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } }
+          }
+        }
+      });
+      const raw = samples.map(s => ({ x: s.elapsed_s / 3600, y: s.interval_torrents_per_sec }));
+      const ma = [];
+      let left = 0;
+      let windowSum = 0;
+      for (let i = 0; i < samples.length; i++) {
+        windowSum += samples[i].interval_torrents_per_sec;
+        while (samples[i].elapsed_s - samples[left].elapsed_s > 900) {
+          windowSum -= samples[left].interval_torrents_per_sec;
+          left++;
+        }
+        ma.push({ x: samples[i].elapsed_s / 3600, y: +(windowSum / (i - left + 1)).toFixed(2) });
+      }
+      new Chart(document.getElementById('long24hRawChart'), {
+        type: 'line',
+        data: {
+          datasets: [
+            { label: '逐分钟样本 (全部 1426 个样本)', data: raw, borderColor: 'rgba(96,165,250,0.35)', backgroundColor: 'rgba(96,165,250,0.05)', borderWidth: 1, pointRadius: 0, tension: 0, fill: false },
+            { label: '15 分钟滑动平均', data: ma, borderColor: '#fbbf24', backgroundColor: 'rgba(251,191,36,0.15)', borderWidth: 2.5, pointRadius: 0, tension: 0.2, fill: false }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: text } },
+            tooltip: {
+              callbacks: {
+                title: function (items) { return '运行时间 ' + Number(items[0].parsed.x).toFixed(2) + ' h'; },
+                label: function (ctx) { return ctx.dataset.label + ': ' + Number(ctx.parsed.y).toFixed(2) + ' torrents/s'; }
+              }
+            }
+          },
+          scales: {
+            x: { type: 'linear', min: 0, max: 24, title: { display: true, text: '运行时间（小时）', color: text }, ticks: { color: text, stepSize: 2 }, grid: { color: grid } },
+            y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } }
+          }
+        }
+      });
+    } catch (err) {
+      console.error('long24h chart load failed', err);
+    }
+  })();
 })();
 </script>
 
