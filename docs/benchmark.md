@@ -18,7 +18,16 @@
 | 2026-12-18 | v0.2.12 (`f5d699f`) | 4h | 同上（14400s，60s 分桶 237 样本） | **12.83**（184,701 unique）；末小时 9.9 | kept（Phase 0 前 4h 对照基线） |
 | 2026-12-18 | Phase 0 probe | 120s #1 | 同上 | **39.81**（4,777 条） | kept（零行为改动，观测探针） |
 | 2026-12-18 | Phase 0 probe | 120s #2 | 同上 | **41.77**（5,015 条） | kept（零行为改动，观测探针） |
-| 2026-12-18 | Phase 0 probe | 30min | 同上（1800s，60s 分桶 29 样本） | **23.29**（41,925 条，unique 41,925） | kept（≥ 22.12 基线；零行为改动，观测探针） |
+| 2026-12-18 | Phase 0 probe (`381a5a1`) | 30min | 同上（1800s，60s 分桶 29 样本） | **23.29**（41,925 条，unique 41,925） | kept（≥ 22.12 基线；零行为改动，观测探针） |
+| 2026-12-18 | `6ecd03d` (Phase 1a) | 120s ×2 | 同上 | **34.45**（4,134） / **36.83**（4,420） | kept（`metadata_seen` 有界双代 Bloom + 原地复用 + `IgnoreHashes` 4M/12h） |
+| 2026-12-18 | `6ecd03d` (Phase 1a) | 30min | 同上（1800s） | **23.14**（41,649 unique，末段 14.59） | kept（≥ 22.12 基线；去重内存封顶） |
+| 2026-12-18 | Phase 1b (fallback 不计 `no_new_samples`) | 30min | 同上（1800s） | **16.31**（29,367 unique，末段 2.87） | **reverted**（空样本节点 73.3% 滞留无法换血） |
+| 2026-12-18 | `ca30ab2` (Phase 1b-v2) | 120s ×2 | 同上 | **37.32**（4,479） / **37.82**（4,539） | kept（仅优先淘汰 `Bep51Support::No`） |
+| 2026-12-18 | `ca30ab2` (Phase 1b-v2) | 30min | 同上（1800s） | **23.90**（43,012 unique，末段 16.04） | kept（+8.0% vs 22.12 基线，`bep51_no` 1,845→1） |
+| 2026-12-18 | `b30b1c2` (Phase 1c) | 120s ×2 | 同上 | **33.64**（4,037） / **36.51**（4,382） | kept（`old_nodes_ping_loop` 限批 64） |
+| 2026-12-18 | `b30b1c2` (Phase 1c) | 30min | 同上（1800s） | **23.51**（42,322 unique，末段 15.47） | kept（≥ 22.12 基线，`old_ping_skip=0`） |
+| 2026-12-18 | `78309ad` (Phase 2) | 120s ×2 | 同上（SampleFrontier + 直采 + Splider） | **42.07**（5,053） / **43.14**（5,177） | kept（新 hash 占比 93.0%，`udp_rcvbuf_errors` 增量 0） |
+| 2026-12-18 | `78309ad` (Phase 2) | 30min | 同上（1800s） | **46.66**（83,988 unique，末段 44.84） | **kept（新最佳 30min 基线，+110.9% vs 22.12）** |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 
@@ -255,6 +264,20 @@
   - 入站 RPC 1800s：`inbound_announce_peer=59`（valid 52，约 0.03/s）、`inbound_get_peers=1,381`、`inbound_find_node=567`、`inbound_ping=803`、`inbound_sample_infohashes=1,002`。
 - 结论：`sample_fail` 以 timeout 为主；空响应与 fallback 早采零新 hash 比例很高，`Bep51::No` 已占 15.4%；入站 `announce_peer` 约 0.03/s，未达到 Phase 4 触发门槛（≥5/s）；`old_ping` 未触发 permit 争抢；无 UDP 接收缓冲丢包。
 
+### Phase 1 结构止血（`6ecd03d`、`ca30ab2`、`b30b1c2`）
+
+- **Phase 1a（`6ecd03d`）**：将无界 `DashMap<Id, ()>` `metadata_seen` 替换为 2 代旋转 Bloom Filter（6M @ 0.1% FP，24h 轮换，~21.6 MiB 封顶），轮换时原地复用上一代缓冲避免 3 代内存尖峰，并将 `IgnoreHashes` 默认扩至 4M / 12h（~14.4 MiB 封顶），新增 `metadata_seen_rotations` 计数。实测 120s ×2 **34.45 / 36.83 条/s**，1800s **23.14 条/s（41,649 unique）**，CPU 54.6%，峰值 RSS 170.8 MiB。
+- **Phase 1b（回退实验）**：同时尝试“fallback 早采得 0 新 hash 不累加 `no_new_samples`”与“优先淘汰 `Bep51Support::No`”。120s ×2 为 38.47 / 32.83 条/s，但 1800s 跌至 **16.31 条/s（末段 2.87 条/s）**，已回滚。根因：`sample_empty_responses` 高达 58,876/80,269（73.3%），禁用 fallback 惩罚后空样本节点无法淘汰（`evict` 从 22,806 腰斩至 11,078），t=795s 后池子被空节点锁死。
+- **Phase 1b-v2（`ca30ab2`）**：仅保留优先淘汰 `Bep51Support::No` 节点（保留 fallback 换血）。120s ×2 **37.32 / 37.82 条/s**；1800s **23.90 条/s（43,012 unique，末段 16.04/s）**，`sample_hashes_new` 增至 416,444（+10.0%），`bep51_no` 从 1,845 降至 **1**，CPU 55.8%，峰值 RSS 175.7 MiB。
+- **Phase 1c（`b30b1c2`）**：`old_nodes_ping_loop` 单批上限从无界改为 `64`。120s ×2 **33.64 / 36.51 条/s**；1800s **23.51 条/s（42,322 unique，末段 15.47/s）**，CPU 56.0%，峰值 RSS 175.3 MiB，`old_ping_skip=0`。
+
+### Phase 2 跨键空间 `SampleFrontier` + 直采 + Splider 前缀轮巡（`78309ad`）
+
+彻底解耦「KTable 路由表」与「BEP-51 全网采样 Frontier」：新建 `SampleFrontier`（有界 32,768 FIFO 队列 + 8,192 复采最小堆 + 4M/6h 原地复用旋转 IP Bloom Filter ~14.4 MiB），跳过前置 `ping` 与单原点 `KTable::would_accept` 直接对新鲜节点发 `sample_infohashes`（一包三用），并采用 16-bit 位反转前缀 `SpliderTargetGen` 均匀扫遍全 160-bit 键空间；KTable 保持轻量（≤2,048 节点）仅用于 `get_peers` 与低水位补给。
+
+- **120s ×2**：**42.07 条/s（5,053 unique，峰值 RSS 123.9 MiB）**、**43.14 条/s（5,177 unique，峰值 RSS 144.4 MiB）**；新 hash 占比 **93.0%**，`ping` 削减 90%，`udp_rcvbuf_errors` 增量 **0**。
+- **1800s**：**46.66 条/s（83,988 unique，较 22.12/s 基线 +110.9%）**，末段维持 **44.84 条/s**（消除 t≈600s 断崖，为旧版末段 15.47/s 的 **2.9 倍**）；`sample_ok=70,311`，`sample_hashes_new=770,617`（新 hash 占比 84.6%），`get_peers_ok=1,512,127`，`ping=6,426/785`（削减 **96.5%**）；CPU 75.7%，峰值 RSS **163.3 MiB**（结束 147.4 MiB，后半程平稳 ~150 MiB），`udp_rcvbuf_errors` 增量 **0**。
+
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
 .chart-card{background:#0b1220;border:1px solid #26344a;border-radius:12px;padding:14px 14px 10px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
@@ -326,11 +349,13 @@
     '23.87 metadata重试/去重+回退深度',
     '28.13 UDP 接收缓冲8MB',
     '31.25 NODES_K 640',
-    '32.95 采样间隔收紧，120s 实测'
+    '32.95 采样间隔收紧，120s 实测',
+    '43.14 Phase 2 Frontier 120s',
+    '46.66 Phase 2 Frontier 30min'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',

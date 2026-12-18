@@ -18,7 +18,16 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-18 | v0.2.12 (`f5d699f`) | 4h | same (14400s, 60s buckets, 237 samples) | **12.83** (184,701 unique); last hour 9.9 | kept (pre-Phase 0 4h baseline) |
 | 2026-12-18 | Phase 0 probe | 120s #1 | same | **39.81** (4,777 torrents) | kept (zero behavior change, observation probe) |
 | 2026-12-18 | Phase 0 probe | 120s #2 | same | **41.77** (5,015 torrents) | kept (zero behavior change, observation probe) |
-| 2026-12-18 | Phase 0 probe | 30min | same (1800s, 60s buckets, 29 samples) | **23.29** (41,925 torrents, unique 41,925) | kept (≥ 22.12 baseline; zero behavior change, observation probe) |
+| 2026-12-18 | Phase 0 probe (`381a5a1`) | 30min | same (1800s, 60s buckets, 29 samples) | **23.29** (41,925 torrents, unique 41,925) | kept (≥ 22.12 baseline; zero behavior change, observation probe) |
+| 2026-12-18 | `6ecd03d` (Phase 1a) | 120s ×2 | same | **34.45** (4,134) / **36.83** (4,420) | kept (bounded 2-gen in-place Bloom `metadata_seen` + `IgnoreHashes` 4M/12h) |
+| 2026-12-18 | `6ecd03d` (Phase 1a) | 30min | same (1800s) | **23.14** (41,649 unique, tail 14.59) | kept (≥ 22.12 baseline; bounded dedup RSS) |
+| 2026-12-18 | Phase 1b (skip `no_new_samples` on fallback) | 30min | same (1800s) | **16.31** (29,367 unique, tail 2.87) | **reverted** (73.3% empty-sample nodes stalled turnover) |
+| 2026-12-18 | `ca30ab2` (Phase 1b-v2) | 120s ×2 | same | **37.32** (4,479) / **37.82** (4,539) | kept (prioritize evicting `Bep51Support::No` only) |
+| 2026-12-18 | `ca30ab2` (Phase 1b-v2) | 30min | same (1800s) | **23.90** (43,012 unique, tail 16.04) | kept (+8.0% vs 22.12 baseline; `bep51_no` 1,845→1) |
+| 2026-12-18 | `b30b1c2` (Phase 1c) | 120s ×2 | same | **33.64** (4,037) / **36.51** (4,382) | kept (cap `old_nodes_ping_loop` batch to 64) |
+| 2026-12-18 | `b30b1c2` (Phase 1c) | 30min | same (1800s) | **23.51** (42,322 unique, tail 15.47) | kept (≥ 22.12 baseline; `old_ping_skip=0`) |
+| 2026-12-18 | `78309ad` (Phase 2) | 120s ×2 | same (SampleFrontier + direct sample + Splider) | **42.07** (5,053) / **43.14** (5,177) | kept (93.0% new hashes, `udp_rcvbuf_errors` delta 0) |
+| 2026-12-18 | `78309ad` (Phase 2) | 30min | same (1800s) | **46.66** (83,988 unique, tail 44.84) | **kept (new best 30min baseline, +110.9% vs 22.12)** |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
@@ -255,6 +264,20 @@ On top of `f5d699f`, this adds only read-only diagnostic counters/snapshots (`no
   - Inbound RPC over 1800s: `inbound_announce_peer=59` (valid 52, ~0.03/s), `inbound_get_peers=1,381`, `inbound_find_node=567`, `inbound_ping=803`, `inbound_sample_infohashes=1,002`.
 - Conclusions: `sample_fail` is mostly timeout; empty responses and fallback early-resample zero-new-hash rates are high; `Bep51::No` already holds 15.4%; inbound `announce_peer` is ~0.03/s, below the Phase 4 trigger (≥5/s); `old_ping` never contended for permits; no UDP receive-buffer drops.
 
+### Phase 1 structural stabilization (`6ecd03d`, `ca30ab2`, `b30b1c2`)
+
+- **Phase 1a (`6ecd03d`)**: Replaced the unbounded `DashMap<Id, ()>` `metadata_seen` with a 2-generation rotating Bloom filter (6M @ 0.1% FP, 24h rotation, ~21.6 MiB cap) reusing the previous buffer in-place on rotation (eliminating 3-generation memory spikes), raised `IgnoreHashes` defaults to 4M / 12h (~14.4 MiB cap), and added `metadata_seen_rotations`. Measured 120s ×2 **34.45 / 36.83 torrents/s**; 1800s **23.14 torrents/s (41,649 unique)**, CPU 54.6%, peak RSS 170.8 MiB.
+- **Phase 1b (reverted experiment)**: Combined skipping `no_new_samples` increments on fallback zero-new responses with `Bep51Support::No` eviction. 120s ×2 reached 38.47 / 32.83 torrents/s, but 1800s dropped to **16.31 torrents/s (tail 2.87/s)** and was reverted. Root cause: `sample_empty_responses` reached 58,876/80,269 (73.3%); disabling fallback `no_new_samples` halved evictions (11,078 vs 22,806) and locked KTable full of empty-sample nodes after t=795s.
+- **Phase 1b-v2 (`ca30ab2`)**: Kept only prioritized `Bep51Support::No` eviction (preserving fallback turnover). 120s ×2 **37.32 / 37.82 torrents/s**; 1800s **23.90 torrents/s (43,012 unique, tail 16.04/s)**, `sample_hashes_new` rose to 416,444 (+10.0%), `bep51_no` dropped from 1,845 to **1**, CPU 55.8%, peak RSS 175.7 MiB.
+- **Phase 1c (`b30b1c2`)**: Capped `old_nodes_ping_loop` batch size from unbounded to `64`. 120s ×2 **33.64 / 36.51 torrents/s**; 1800s **23.51 torrents/s (42,322 unique, tail 15.47/s)**, CPU 56.0%, peak RSS 175.3 MiB, `old_ping_skip=0`.
+
+### Phase 2 cross-keyspace `SampleFrontier` + direct sampling + Splider prefix targets (`78309ad`)
+
+Decoupled the KTable routing table from the BEP-51 cross-keyspace sampling frontier: added `SampleFrontier` (bounded 32,768-node FIFO queue + 8,192-node revisit min-heap + 4M/6h in-place rotating IP Bloom filter ~14.4 MiB), bypassed pre-sampling `ping` and single-origin `KTable::would_accept` to send `sample_infohashes` directly to fresh nodes (one UDP RPC for liveness + sampling + routing expansion), and used 16-bit bit-reversal `SpliderTargetGen` to sweep the entire 160-bit keyspace uniformly. KTable remains lightweight (≤2,048 nodes) for `get_peers` and low-water refill.
+
+- **120s ×2**: **42.07 torrents/s (5,053 unique, peak RSS 123.9 MiB)** and **43.14 torrents/s (5,177 unique, peak RSS 144.4 MiB)**; **93.0%** new-hash rate, 90% fewer pings, `udp_rcvbuf_errors` delta **0**.
+- **1800s**: **46.66 torrents/s (83,988 unique, +110.9% vs 22.12/s baseline)**, tail holding **44.84 torrents/s** (eliminated the t≈600s cliff; **2.9×** the previous 15.47/s tail); `sample_ok=70,311`, `sample_hashes_new=770,617` (84.6% new), `get_peers_ok=1,512,127`, `ping=6,426/785` (**96.5%** reduction); CPU 75.7%, peak RSS **163.3 MiB** (ending 147.4 MiB, flat ~150 MiB), `udp_rcvbuf_errors` delta **0**.
+
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
 .chart-card{background:#0b1220;border:1px solid #26344a;border-radius:12px;padding:14px 14px 10px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
@@ -326,11 +349,13 @@ On top of `f5d699f`, this adds only read-only diagnostic counters/snapshots (`no
     '23.87 Metadata retry / dedup + fallback depth',
     '28.13 UDP receive buffer 8 MB',
     '31.25 NODES_K 640',
-    '32.95 Tighter sample interval, 120s run'
+    '32.95 Tighter sample interval, 120s run',
+    '43.14 Phase 2 Frontier 120s',
+    '46.66 Phase 2 Frontier 30min'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',

@@ -95,11 +95,13 @@
     '23.87 metadata重试/去重+回退深度',
     '28.13 UDP 接收缓冲8MB',
     '31.25 NODES_K 640',
-    '32.95 采样间隔收紧，120s 实测'
+    '32.95 采样间隔收紧，120s 实测',
+    '43.14 Phase 2 Frontier 120s',
+    '46.66 Phase 2 Frontier 30min'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -142,6 +144,20 @@
 - `src/bin/dhtrawl-bench.rs`：样本与汇总输出带上上述诊断字段及 `udp_rcvbuf_errors_delta`。
 
 实测结果（详见 [benchmark.md](./benchmark.md)）：120s ×2 **39.81 / 41.77 条/s**；1800s **23.29 条/s（41,925 unique）**，通过 ≥ 22.12 回归门槛。关键发现：`sample_fail` 85.5% 为 timeout；`sample_ok` 中 47.4% 返回空 samples；fallback 采样占 34.7%，其中 85.7% 零新 hash；`Bep51::No` 节点占 15.4%；入站 `announce_peer` 仅约 0.03/s（NAT 环境，Phase 4 不触发）；`udp_rcvbuf_errors_delta=0`。4h 对照基线（v0.2.12）为 **12.83 条/s（184,701 unique，末小时 9.9）**。
+
+## Phase 1 低风险结构止血（`6ecd03d`、`ca30ab2`、`b30b1c2`）
+
+- **有界化 `metadata_seen` 与 `IgnoreHashes` 对齐（`6ecd03d`）**：将无界 `DashMap<Id, ()>` 替换为 2 代旋转 Bloom Filter（6M @ 0.1% FP，24h 轮换，~21.6 MiB 封顶），轮换时原地复用上一代缓冲杜绝 3 代峰值；`IgnoreHashes` 默认扩至 4M / 12h（~14.4 MiB 封顶）；1800s **23.14 条/s（41,649 unique）**。
+- **优先淘汰 `Bep51Support::No` 节点（`ca30ab2`）**：`evict_unproductive_nodes` 优先淘汰确认不支持 BEP-51 的节点，`bep51_no` 从 1,845 降至 **1**；1800s 升至 **23.90 条/s（43,012 unique，末段 16.04/s）**。注：同期 A/B 测试“fallback 早采得 0 新 hash 不累加 `no_new_samples`”导致空样本节点（73.3%）无法换血、1800s 跌至 **16.31 条/s**，已回滚。
+- **`old_nodes_ping_loop` 限批（`b30b1c2`）**：将 `get_oldest_nodes(cutoff, 0)` 改为 `64`，消除 10s 无界 permit 洪峰；1800s **23.51 条/s（42,322 unique）**。
+
+## Phase 2 跨键空间 `SampleFrontier` + 直采 + Splider 前缀轮巡（`78309ad`）
+
+彻底解决单原点 KTable 锁死新节点流入（`ktable_rejected > 1,000/s`）与 10 分钟后重复采样断崖：
+
+- 新建 `src/dhtcrawler/frontier.rs`：`SampleFrontier`（32,768 有界队列 + 8,192 BEP-51 复采最小堆 + 4M/6h 原地复用 IP Bloom Filter ~14.4 MiB）与 `SpliderTargetGen`（16-bit 位反转前缀轮巡）。
+- 所有响应带回的新节点绕过 `KTable::would_accept` 直接入队，跳过前置 `ping` 直发 `sample_infohashes`（一包三用），KTable 维持轻量（≤2,048）服务 `get_peers` 与低水位补给；保留 `--legacy-ktable-mode` 对照开关。
+- 实测：120s ×2 **42.07 / 43.14 条/s**；1800s **46.66 条/s（83,988 unique，+110.9% vs 22.12 基线，末段 44.84/s，彻底消除 t≈600s 断崖）**，峰值 RSS **163.3 MiB**（平稳 ~150 MiB），`ping` 削减 96.5%，`udp_rcvbuf_errors` 增量 0。
 
 ## 无效与回退方向
 

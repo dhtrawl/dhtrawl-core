@@ -95,11 +95,13 @@ See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curv
     '23.87 Metadata retry / dedup + fallback depth',
     '28.13 UDP receive buffer 8 MB',
     '31.25 NODES_K 640',
-    '32.95 Tighter sample interval, 120s run'
+    '32.95 Tighter sample interval, 120s run',
+    '43.14 Phase 2 Frontier 120s',
+    '46.66 Phase 2 Frontier 30min'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -142,6 +144,20 @@ Without changing crawler scheduling or behavior, add read-only diagnostic counte
 - `src/bin/dhtrawl-bench.rs`: include those diagnostics plus `udp_rcvbuf_errors_delta` in samples and summary.
 
 Results (details in [benchmark.en.md](./benchmark.en.md)): 120s ×2 **39.81 / 41.77 torrents/s**; 1800s **23.29 torrents/s (41,925 unique)**, passing the ≥ 22.12 regression gate. Key findings: 85.5% of `sample_fail` is timeout; 47.4% of `sample_ok` return empty samples; fallback sampling is 34.7% of dispatches and 85.7% of fallback results yield zero new hashes; `Bep51::No` nodes are 15.4% of KTable; inbound `announce_peer` is only ~0.03/s (NAT host, Phase 4 not triggered); `udp_rcvbuf_errors_delta=0`. The 4h comparison baseline (v0.2.12) is **12.83 torrents/s (184,701 unique, last hour 9.9)**.
+
+## Phase 1 structural stabilization (`6ecd03d`, `ca30ab2`, `b30b1c2`)
+
+- **Bounded `metadata_seen` & aligned `IgnoreHashes` (`6ecd03d`)**: Replaced unbounded `DashMap<Id, ()>` with a 2-generation rotating Bloom filter (6M @ 0.1% FP, 24h rotation, ~21.6 MiB cap) reusing the previous buffer in-place on rotation; raised `IgnoreHashes` defaults to 4M / 12h (~14.4 MiB cap); 1800s **23.14 torrents/s (41,649 unique)**.
+- **Prioritize evicting `Bep51Support::No` nodes (`ca30ab2`)**: `evict_unproductive_nodes` evicts confirmed non-BEP-51 nodes first, dropping `bep51_no` from 1,845 to **1**; 1800s reached **23.90 torrents/s (43,012 unique, tail 16.04/s)**. Note: an A/B experiment that skipped `no_new_samples` on fallback zero-new responses stalled turnover of empty-sample nodes (73.3%) and dropped 1800s to **16.31 torrents/s** (reverted).
+- **Cap `old_nodes_ping_loop` batch size (`b30b1c2`)**: Changed `get_oldest_nodes(cutoff, 0)` to `64` to eliminate unbounded 10s permit bursts; 1800s **23.51 torrents/s (42,322 unique)**.
+
+## Phase 2 cross-keyspace `SampleFrontier` + direct sampling + Splider prefix targets (`78309ad`)
+
+Eliminated single-origin KTable rejection (`ktable_rejected > 1,000/s`) and the t≈600s resampling cliff:
+
+- Added `src/dhtcrawler/frontier.rs`: `SampleFrontier` (32,768 bounded queue + 8,192 BEP-51 revisit min-heap + 4M/6h in-place rotating IP Bloom filter ~14.4 MiB) and `SpliderTargetGen` (16-bit bit-reversal prefix sweeping).
+- Newly discovered nodes bypass `KTable::would_accept` and pre-sampling `ping`, receiving direct `sample_infohashes` probes (liveness + sampling + routing expansion in one UDP packet); KTable stays lightweight (≤2,048 nodes) for `get_peers` and low-water refill, with `--legacy-ktable-mode` preserved for A/B comparison.
+- Results: 120s ×2 **42.07 / 43.14 torrents/s**; 1800s **46.66 torrents/s (83,988 unique, +110.9% vs 22.12 baseline, tail 44.84/s — cliff eliminated)**, peak RSS **163.3 MiB** (flat ~150 MiB), 96.5% fewer pings, `udp_rcvbuf_errors` delta 0.
 
 ## Ineffective and rollback directions
 
