@@ -2,7 +2,7 @@
 
 [简体中文](./benchmark.md) | [English](./benchmark.en.md)
 
-本文记录 `bitmagnet-rs` 的真实 DHT 抓取性能测试条件、方法、结果与注意事项。优化历程见 [optimization-history.md](./optimization-history.md)。
+本文记录 `dhtrawl` 的真实 DHT 抓取性能测试条件、方法、结果与注意事项。优化历程见 [optimization-history.md](./optimization-history.md)。
 
 ## 测试记录（Benchmark history）
 
@@ -14,6 +14,7 @@
 | 2026-12-17 | `b57dc31` | 30min | 同上 | **22.12**（39,821 条） | **kept（当前最佳基准）** |
 | 2026-12-17 | `f3fd18e` | 30min | 同上（bench4） | **14.48**（26,058 条；t≈489s 掉到 3–6 条/s） | **reverted** |
 | 2026-12-17 | `b57dc31` | 5h | 同上（bench3） | **11.69**（210,421 unique；701 条/分） | kept（长期记录） |
+| 2026-12-18 | v0.2.9 | 24h | 同上（86400s，60s 分桶 1426 样本） | **6.78**（585,936 条）；末小时 4.2 | kept（长期基线，去重饱和待修复） |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 
@@ -33,7 +34,7 @@
 ## 标准命令
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 crawl \
+./dist/dhtrawl-bench-linux-amd64 crawl \
   --duration-secs 120 \
   --scaling-factor 10 \
   --report-interval-secs 20 \
@@ -55,7 +56,7 @@
 | `--dht-query-timeout-ms` | `4000` | DHT 查询超时 |
 | `--json` | 关闭 | 输出完整 JSON（包含计数器、样本和时间序列） |
 
-`bitmagnet-bench` 不内嵌 Web 前端资源，不会请求 `/webui/assets`，因此测到的是核心爬虫吞吐，不包含浏览器/前端开销。
+`dhtrawl-bench` 不内嵌 Web 前端资源，不会请求 `/webui/assets`，因此测到的是核心爬虫吞吐，不包含浏览器/前端开销。
 
 ## 优化历程里程碑
 
@@ -86,7 +87,7 @@
 标准命令：
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 crawl \
+./dist/dhtrawl-bench-linux-amd64 crawl \
   --duration-secs 660 \
   --scaling-factor 10 \
   --report-interval-secs 60 \
@@ -134,7 +135,7 @@
 命令：
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 crawl \
+./dist/dhtrawl-bench-linux-amd64 crawl \
   --duration-secs 18000 \
   --scaling-factor 10 \
   --report-interval-secs 30 \
@@ -169,6 +170,71 @@
 - 递减**不是采样调度饿死**：`sample_ok` 始终稳定在 36–39/s，采样任务一直在运行。
 - 原因是**重复 hash 占比升高（去重饱和）**：`sample_hashes_new` 从 164/s 降到 79/s，`ignored` 从 208/s 升到 291/s，导致 `get_peers`/`metadata` 有效产出下降；节点池也随淘汰从 13.4k 降到 9.8k。
 - 后续针对节点池换血的 `f3fd18e`（stale TTL 淘汰、高水位门控、`find_node` 独立信号量）在 bench4 30 分钟验证中回归（**14.48 条/s**，t≈489s 掉到 3–6 条/s；bench3/`b57dc31` 为 22.12 条/s），已 **revert**；当前基准仍为 `b57dc31`。
+
+## 24 小时超长测试（86400s）
+
+测试条件：`bench-host`（1 vCPU / 512 MiB / Debian 12，Proxmox 虚拟机），无数据库、无 HTTP/WebUI，真实 DHT，`scaling_factor=10`；60s 分桶共 **1,426 个 samples**，2026-12-17 07:06 → 2026-12-18 07:06（CST）连续运行 24 小时。构建版本 `0.2.9`。
+
+命令：
+
+```bash
+./dist/dhtrawl-bench-linux-amd64 crawl \
+  --duration-secs 86400 \
+  --scaling-factor 10 \
+  --report-interval-secs 60 \
+  --json > long24h.json
+```
+
+原始数据：[`docs/data/long24h.json`](./data/long24h.json)（逐 60s 时序 + 最终 `crawl_stats`）。
+
+> 说明：24h 测试在 `bitmagnet-rs` v0.2.9 上完成；`dhtrawl` 的爬虫核心（`src/dhtcrawler`、`src/dht`、`src/protocol`）与该版本一致（仅移除 `pre_classify`、bench 改名为 `dhtrawl-bench`），因此本结果直接适用于 `dhtrawl`。
+
+### 整体指标
+
+- 总量：**585,936 torrents**（unique 585,936，duplicate 0）
+- 均速：**6.78 条/s = 407 条/分**
+- 首分钟峰值 **38.8 条/s**，单分钟最高 **47.3 条/s**；末小时平均 **4.2 条/s**
+- CPU 平均：**25.9%**
+- RSS：结束 **273 MiB**，峰值 **292.6 MiB**
+- 网络：rx **45.3 GB**（平均约 525 KB/s），tx **5.8 GB**
+- 文件 **22,516,094** 个；metadata 24.6 GB
+- KTable 末尾节点 **9,485** / hash **1,019**；全程无 panic / OOM
+
+### 每小时数据
+
+| 时段 | torrents | 速率（条/s） | 速率（条/分） |
+|---:|---:|---:|---:|
+| 00–01 h | 62,443 | 17.35 | 1041 |
+| 01–02 h | 40,500 | 11.25 | 675 |
+| 02–03 h | 36,440 | 10.12 | 607 |
+| 03–04 h | 32,044 | 8.90 | 534 |
+| 04–05 h | 28,879 | 8.02 | 481 |
+| 05–06 h | 26,334 | 7.32 | 439 |
+| 06–07 h | 24,114 | 6.70 | 402 |
+| 07–08 h | 23,563 | 6.55 | 393 |
+| 08–09 h | 22,503 | 6.25 | 375 |
+| 09–10 h | 22,825 | 6.34 | 380 |
+| 10–11 h | 23,902 | 6.64 | 398 |
+| 11–12 h | 21,511 | 5.98 | 359 |
+| 12–13 h | 20,677 | 5.74 | 345 |
+| 13–14 h | 20,871 | 5.80 | 348 |
+| 14–15 h | 18,910 | 5.25 | 315 |
+| 15–16 h | 18,900 | 5.25 | 315 |
+| 16–17 h | 18,802 | 5.22 | 313 |
+| 17–18 h | 17,768 | 4.94 | 296 |
+| 18–19 h | 17,751 | 4.93 | 296 |
+| 19–20 h | 17,893 | 4.97 | 298 |
+| 20–21 h | 18,520 | 5.14 | 309 |
+| 21–22 h | 18,223 | 5.06 | 304 |
+| 22–23 h | 17,185 | 4.77 | 286 |
+| 23–24 h | 15,292 | 4.25 | 255 |
+
+### 趋势与原因
+
+- 采样始终没有饿死：`sample_ok` 全程 **36–41/s**，与 5h 一致。
+- 衰减来自重复 hash 占比升高（去重饱和）：`sample_hashes_new` 从 **157/s（h00）降到约 59–64/s**，`sample_hashes_ignored` 从 **225/s 升到约 300/s**；下游 `get_peers_ok` 316/s → 114/s，`metadata_success` 17.1/s → 4.2/s。
+- 资源侧稳定（CPU、RSS、KTable 节点都在正常区间），不是资源耗尽；24h 末段仍维持约 4.2 条/s（255 条/分），低于 120s 短测的 32.95 条/s，长期去重饱和问题仍在，后续需要继续优化节点池换血 / 重复 hash 过滤。
+
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
@@ -494,7 +560,7 @@ scripts/dht-bench.sh --duration-secs 120 --metadata-timeout-ms 6000 --dht-query-
 
 # 指定输出文件或二进制
 OUT_FILE=bench-results/run.json scripts/dht-bench.sh
-BITMAGNET_BENCH=/path/to/bitmagnet-bench scripts/dht-bench.sh
+BITMAGNET_BENCH=/path/to/dhtrawl-bench scripts/dht-bench.sh
 ```
 
 ### `scripts/dht-bench-observe.sh`
@@ -505,11 +571,11 @@ BITMAGNET_BENCH=/path/to/bitmagnet-bench scripts/dht-bench.sh
 # 观察指定 PID，每 5 秒采样，持续 130 秒
 scripts/dht-bench-observe.sh --pid <pid> --interval 5 --duration 130
 
-# 自动探测正在运行的 bitmagnet-bench crawl / bitmagnet 进程
+# 自动探测正在运行的 dhtrawl-bench crawl / bitmagnet 进程
 scripts/dht-bench-observe.sh --interval 5 --duration 130
 
 # 后台运行 bench 并同时观测
-./dist/bitmagnet-bench-linux-amd64 crawl \
+./dist/dhtrawl-bench-linux-amd64 crawl \
   --duration-secs 120 --scaling-factor 10 --report-interval-secs 20 --json \
   > /tmp/dht-bench.json &
 BENCH_PID=$!
@@ -527,30 +593,30 @@ timestamp,elapsed_s,rss_kb,cpu_percent,fd_count,net_rx_bytes,net_tx_bytes,net_rx
 
 ## 离线核心微基准与 HTTP 可观测性压测
 
-`bitmagnet-bench` 还提供不访问公网 DHT 的离线协议微基准，以及不加载前端资源的 HTTP 可观测性/API 压测。
+`dhtrawl-bench` 还提供不访问公网 DHT 的离线协议微基准，以及不加载前端资源的 HTTP 可观测性/API 压测。
 
 离线核心微基准：
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 protocol --iterations 2000
-./dist/bitmagnet-bench-linux-amd64 protocol --iterations 2000 --json
+./dist/dhtrawl-bench-linux-amd64 protocol --iterations 2000
+./dist/dhtrawl-bench-linux-amd64 protocol --iterations 2000 --json
 ```
 
 HTTP 可观测性/API 压测（仅请求 `/status`、`/metrics`、`/torznab/api?t=caps`、`/graphql`，不请求 `/webui/`）：
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 api --url http://127.0.0.1:3333 --requests 200 --concurrency 16
+./dist/dhtrawl-bench-linux-amd64 api --url http://127.0.0.1:3333 --requests 200 --concurrency 16
 # 可附带目标进程 PID 采集 RSS 峰值，或输出 JSON
-./dist/bitmagnet-bench-linux-amd64 api --url http://127.0.0.1:3333 --pid <bitmagnet_pid> --json
+./dist/dhtrawl-bench-linux-amd64 api --url http://127.0.0.1:3333 --pid <bitmagnet_pid> --json
 # 需要登录态时
-./dist/bitmagnet-bench-linux-amd64 api --url http://127.0.0.1:3333 --token <session-token>
+./dist/dhtrawl-bench-linux-amd64 api --url http://127.0.0.1:3333 --token <session-token>
 ```
 
-构建 `bitmagnet-bench`：
+构建 `dhtrawl-bench`：
 
 ```bash
-cargo build --release --bin bitmagnet-bench
-cp target/release/bitmagnet-bench dist/bitmagnet-bench-linux-amd64
+cargo build --release --bin dhtrawl-bench
+cp target/release/dhtrawl-bench dist/dhtrawl-bench-linux-amd64
 ```
 
 ## 参考链接

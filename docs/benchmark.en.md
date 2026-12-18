@@ -2,7 +2,7 @@
 
 [English](./benchmark.en.md) | [简体中文](./benchmark.md)
 
-This document records the conditions, methodology, results, and caveats for real-DHT crawl benchmarks of `bitmagnet-rs`. See [optimization-history.en.md](./optimization-history.en.md) for the optimization timeline.
+This document records the conditions, methodology, results, and caveats for real-DHT crawl benchmarks of `dhtrawl`. See [optimization-history.en.md](./optimization-history.en.md) for the optimization timeline.
 
 ## Benchmark history
 
@@ -14,6 +14,7 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-17 | `b57dc31` | 30min | same | **22.12** (39,821 torrents) | **kept (current best baseline)** |
 | 2026-12-17 | `f3fd18e` | 30min | same (bench4) | **14.48** (26,058 torrents; drops to 3–6/s at t≈489s) | **reverted** |
 | 2026-12-17 | `b57dc31` | 5h | same (bench3) | **11.69** (210,421 unique; 701 torrents/min) | kept (long-run record) |
+| 2026-12-18 | v0.2.9 | 24h | same (86400s, 60s buckets, 1426 samples) | **6.78** (585,936 torrents); last hour 4.2 | kept (long-run baseline; dedup saturation to fix) |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
@@ -33,7 +34,7 @@ About 90s vs 120s: during optimization iterations, many 90s runs were used for f
 ## Standard command
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 crawl \
+./dist/dhtrawl-bench-linux-amd64 crawl \
   --duration-secs 120 \
   --scaling-factor 10 \
   --report-interval-secs 20 \
@@ -55,7 +56,7 @@ Common options:
 | `--dht-query-timeout-ms` | `4000` | DHT query timeout |
 | `--json` | off | Emit full JSON with counters, samples, and time series |
 
-`bitmagnet-bench` does not embed Web frontend assets and never requests `/webui/assets`, so it measures core crawler throughput without browser/frontend overhead.
+`dhtrawl-bench` does not embed Web frontend assets and never requests `/webui/assets`, so it measures core crawler throughput without browser/frontend overhead.
 
 ## Optimization milestones
 
@@ -86,7 +87,7 @@ Test conditions: `<bench-host>` (1 vCPU / 512 MiB / Debian 12), no database, no 
 Standard command:
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 crawl \
+./dist/dhtrawl-bench-linux-amd64 crawl \
   --duration-secs 660 \
   --scaling-factor 10 \
   --report-interval-secs 60 \
@@ -134,7 +135,7 @@ Test conditions: `bench-host` (1 vCPU / 512 MiB / Debian 12, Proxmox VM), no dat
 Command:
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 crawl \
+./dist/dhtrawl-bench-linux-amd64 crawl \
   --duration-secs 18000 \
   --scaling-factor 10 \
   --report-interval-secs 30 \
@@ -169,6 +170,71 @@ Command:
 - This was **not sampling starvation**: `sample_ok` stayed stable at 36–39/s and sampling tasks kept running.
 - The cause was **rising duplicate hash share (dedup saturation)**: `sample_hashes_new` fell from 164/s to 79/s while `ignored` rose from 208/s to 291/s, reducing useful `get_peers`/`metadata` output; the node pool also declined from 13.4k to 9.8k under eviction.
 - Follow-up node-pool refresh commit `f3fd18e` (stale TTL eviction, high-water gating, dedicated `find_node` semaphore) regressed in the bench4 30-minute validation (**14.48 torrents/s**, dropping to 3–6 torrents/s at t≈489s; bench3/`b57dc31` was 22.12 torrents/s), so it has been **reverted**; the current baseline remains `b57dc31`.
+
+## 24-hour ultra-long test (86400s)
+
+Test conditions: `bench-host` (1 vCPU / 512 MiB / Debian 12, Proxmox VM), no database, no HTTP/WebUI, real DHT, `scaling_factor=10`; 60s buckets, **1,426 samples**, 24 continuous hours from 2026-12-17 07:06 to 2026-12-18 07:06 (CST). Build `0.2.9`.
+
+Command:
+
+```bash
+./dist/dhtrawl-bench-linux-amd64 crawl \
+  --duration-secs 86400 \
+  --scaling-factor 10 \
+  --report-interval-secs 60 \
+  --json > long24h.json
+```
+
+Raw data: [`docs/data/long24h.json`](./data/long24h.json) (60s series + final `crawl_stats`).
+
+> Note: the 24h test was run on `bitmagnet-rs` v0.2.9. The crawler core of `dhtrawl` (`src/dhtcrawler`, `src/dht`, `src/protocol`) is identical to that build (only `pre_classify` was removed and the bench was renamed to `dhtrawl-bench`), so the results apply directly to `dhtrawl`.
+
+### Overall metrics
+
+- Total: **585,936 torrents** (unique 585,936, duplicate 0)
+- Average: **6.78/s = 407/min**
+- First-minute peak **38.8/s**; highest 1-minute value **47.3/s**; last-hour average **4.2/s**
+- CPU average: **25.9%**
+- RSS: **273 MiB** at the end, peak **292.6 MiB**
+- Network: rx **45.3 GB** (~525 KB/s average), tx **5.8 GB**
+- Files **22,516,094**; metadata 24.6 GB
+- KTable at the end: **9,485** nodes / **1,019** hashes; no panic / OOM
+
+### Hourly data
+
+| Window | torrents | rate (t/s) | rate (t/min) |
+|---:|---:|---:|---:|
+| 00–01 h | 62,443 | 17.35 | 1041 |
+| 01–02 h | 40,500 | 11.25 | 675 |
+| 02–03 h | 36,440 | 10.12 | 607 |
+| 03–04 h | 32,044 | 8.90 | 534 |
+| 04–05 h | 28,879 | 8.02 | 481 |
+| 05–06 h | 26,334 | 7.32 | 439 |
+| 06–07 h | 24,114 | 6.70 | 402 |
+| 07–08 h | 23,563 | 6.55 | 393 |
+| 08–09 h | 22,503 | 6.25 | 375 |
+| 09–10 h | 22,825 | 6.34 | 380 |
+| 10–11 h | 23,902 | 6.64 | 398 |
+| 11–12 h | 21,511 | 5.98 | 359 |
+| 12–13 h | 20,677 | 5.74 | 345 |
+| 13–14 h | 20,871 | 5.80 | 348 |
+| 14–15 h | 18,910 | 5.25 | 315 |
+| 15–16 h | 18,900 | 5.25 | 315 |
+| 16–17 h | 18,802 | 5.22 | 313 |
+| 17–18 h | 17,768 | 4.94 | 296 |
+| 18–19 h | 17,751 | 4.93 | 296 |
+| 19–20 h | 17,893 | 4.97 | 298 |
+| 20–21 h | 18,520 | 5.14 | 309 |
+| 21–22 h | 18,223 | 5.06 | 304 |
+| 22–23 h | 17,185 | 4.77 | 286 |
+| 23–24 h | 15,292 | 4.25 | 255 |
+
+### Trend and cause
+
+- Sampling never starved: `sample_ok` stayed at **36–41/s** throughout, the same as the 5h run.
+- The decay comes from a rising share of duplicate hashes (dedup saturation): `sample_hashes_new` drops from **157/s (h00) to ~59–64/s**, `sample_hashes_ignored` rises from **225/s to ~300/s**; downstream `get_peers_ok` falls 316/s → 114/s and `metadata_success` 17.1/s → 4.2/s.
+- Resources are stable (CPU, RSS, KTable nodes all normal), so this is not resource exhaustion. The tail still holds ~4.2/s (255/min), below the 120s short run's 32.95/s; long-run dedup saturation remains an open optimization target (node pool churn / duplicate hash filtering).
+
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
@@ -494,7 +560,7 @@ scripts/dht-bench.sh --duration-secs 120 --metadata-timeout-ms 6000 --dht-query-
 
 # Custom output file or binary
 OUT_FILE=bench-results/run.json scripts/dht-bench.sh
-BITMAGNET_BENCH=/path/to/bitmagnet-bench scripts/dht-bench.sh
+BITMAGNET_BENCH=/path/to/dhtrawl-bench scripts/dht-bench.sh
 ```
 
 ### `scripts/dht-bench-observe.sh`
@@ -505,11 +571,11 @@ Samples CPU, RSS, fd count, and network bytes for the target process from `/proc
 # Observe a specific PID every 5s for 130s
 scripts/dht-bench-observe.sh --pid <pid> --interval 5 --duration 130
 
-# Auto-detect a running bitmagnet-bench crawl / bitmagnet process
+# Auto-detect a running dhtrawl-bench crawl / bitmagnet process
 scripts/dht-bench-observe.sh --interval 5 --duration 130
 
 # Run bench in the background while observing it
-./dist/bitmagnet-bench-linux-amd64 crawl \
+./dist/dhtrawl-bench-linux-amd64 crawl \
   --duration-secs 120 --scaling-factor 10 --report-interval-secs 20 --json \
   > /tmp/dht-bench.json &
 BENCH_PID=$!
@@ -527,30 +593,30 @@ Notes: CPU uses utime+stime deltas from `/proc/<pid>/stat`; RSS comes from `VmRS
 
 ## Offline core microbenchmarks and HTTP observability benchmark
 
-`bitmagnet-bench` also offers offline protocol microbenchmarks that do not touch the public DHT, and an HTTP API/observability benchmark that does not fetch frontend assets.
+`dhtrawl-bench` also offers offline protocol microbenchmarks that do not touch the public DHT, and an HTTP API/observability benchmark that does not fetch frontend assets.
 
 Offline core microbenchmarks:
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 protocol --iterations 2000
-./dist/bitmagnet-bench-linux-amd64 protocol --iterations 2000 --json
+./dist/dhtrawl-bench-linux-amd64 protocol --iterations 2000
+./dist/dhtrawl-bench-linux-amd64 protocol --iterations 2000 --json
 ```
 
 HTTP observability/API benchmark (only `/status`, `/metrics`, `/torznab/api?t=caps`, `/graphql`; never `/webui/`):
 
 ```bash
-./dist/bitmagnet-bench-linux-amd64 api --url http://127.0.0.1:3333 --requests 200 --concurrency 16
+./dist/dhtrawl-bench-linux-amd64 api --url http://127.0.0.1:3333 --requests 200 --concurrency 16
 # Optionally sample peak RSS for a target PID and emit JSON
-./dist/bitmagnet-bench-linux-amd64 api --url http://127.0.0.1:3333 --pid <bitmagnet_pid> --json
+./dist/dhtrawl-bench-linux-amd64 api --url http://127.0.0.1:3333 --pid <bitmagnet_pid> --json
 # Provide a session token when authentication is required
-./dist/bitmagnet-bench-linux-amd64 api --url http://127.0.0.1:3333 --token <session-token>
+./dist/dhtrawl-bench-linux-amd64 api --url http://127.0.0.1:3333 --token <session-token>
 ```
 
-Building `bitmagnet-bench`:
+Building `dhtrawl-bench`:
 
 ```bash
-cargo build --release --bin bitmagnet-bench
-cp target/release/bitmagnet-bench dist/bitmagnet-bench-linux-amd64
+cargo build --release --bin dhtrawl-bench
+cp target/release/dhtrawl-bench dist/dhtrawl-bench-linux-amd64
 ```
 
 ## References
