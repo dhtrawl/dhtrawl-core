@@ -1,0 +1,504 @@
+use crate::dhtcrawler::bootstrap::canonical_ip;
+use crate::protocol::id::Id;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const DEFAULT_FRONTIER_QUEUE_CAP: usize = 32_768;
+pub const DEFAULT_REVISIT_HEAP_CAP: usize = 8_192;
+pub const DEFAULT_VISITED_IP_CAP: usize = 4_000_000;
+pub const DEFAULT_VISITED_IP_FP_RATE: f64 = 0.001;
+pub const DEFAULT_VISITED_IP_ROTATION: Duration = Duration::from_secs(6 * 60 * 60);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontierNode {
+    pub id: Id,
+    pub addr: SocketAddr,
+    pub is_revisit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RevisitEntry {
+    next_sample_at: Instant,
+    id: Id,
+    addr: SocketAddr,
+}
+
+impl Ord for RevisitEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.next_sample_at
+            .cmp(&other.next_sample_at)
+            .then_with(|| self.id.0.cmp(&other.id.0))
+    }
+}
+
+impl PartialOrd for RevisitEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+struct IpBloom {
+    bits: Vec<u64>,
+    num_bits: usize,
+    k: u32,
+}
+
+impl IpBloom {
+    fn new_with_estimates(n: usize, fp_rate: f64) -> Self {
+        let n = n.max(1);
+        let p = if fp_rate <= 0.0 || fp_rate >= 1.0 {
+            DEFAULT_VISITED_IP_FP_RATE
+        } else {
+            fp_rate
+        };
+        let ln2 = std::f64::consts::LN_2;
+        let m = ((-(n as f64) * p.ln()) / (ln2 * ln2)).ceil() as usize;
+        let m = m.max(64);
+        let k = ((m as f64 / n as f64) * ln2).round().max(1.0) as u32;
+        Self {
+            bits: vec![0u64; m.div_ceil(64)],
+            num_bits: m,
+            k,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.bits.fill(0);
+    }
+
+    fn hashes(key: &[u8]) -> (u64, u64) {
+        let mut h1: u64 = 0xcbf29ce484222325;
+        for &b in key {
+            h1 ^= b as u64;
+            h1 = h1.wrapping_mul(0x100000001b3);
+        }
+        let mut h2: u64 = 0x84222325cbf29ce4;
+        for &b in key.iter().rev() {
+            h2 ^= b as u64;
+            h2 = h2.wrapping_mul(0x100000001b3);
+        }
+        (h1, h2 | 1)
+    }
+
+    fn add(&mut self, key: &[u8]) {
+        let (h1, h2) = Self::hashes(key);
+        for i in 0..self.k as u64 {
+            let index = (h1.wrapping_add(i.wrapping_mul(h2)) % self.num_bits as u64) as usize;
+            self.bits[index / 64] |= 1u64 << (index % 64);
+        }
+    }
+
+    fn contains(&self, key: &[u8]) -> bool {
+        let (h1, h2) = Self::hashes(key);
+        for i in 0..self.k as u64 {
+            let index = (h1.wrapping_add(i.wrapping_mul(h2)) % self.num_bits as u64) as usize;
+            if self.bits[index / 64] & (1u64 << (index % 64)) == 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+struct RotatingIpFilter {
+    current: IpBloom,
+    previous: Option<IpBloom>,
+    current_count: usize,
+    max_entries: usize,
+    fp_rate: f64,
+    rotation_interval: Duration,
+    rotated_at: Instant,
+}
+
+impl RotatingIpFilter {
+    fn new(max_entries: usize, fp_rate: f64, rotation_interval: Duration, now: Instant) -> Self {
+        Self {
+            current: IpBloom::new_with_estimates(max_entries, fp_rate),
+            previous: None,
+            current_count: 0,
+            max_entries: max_entries.max(1),
+            fp_rate,
+            rotation_interval,
+            rotated_at: now,
+        }
+    }
+
+    fn maybe_rotate(&mut self, now: Instant) -> bool {
+        let time_due = !self.rotation_interval.is_zero()
+            && now.duration_since(self.rotated_at) >= self.rotation_interval;
+        if self.current_count < self.max_entries && !time_due {
+            return false;
+        }
+        let next_current = match self.previous.take() {
+            Some(mut reused) => {
+                reused.clear();
+                reused
+            }
+            None => IpBloom::new_with_estimates(self.max_entries, self.fp_rate),
+        };
+        let previous = std::mem::replace(&mut self.current, next_current);
+        self.previous = Some(previous);
+        self.current_count = 0;
+        self.rotated_at = now;
+        true
+    }
+
+    fn ip_bytes(ip: IpAddr) -> ([u8; 16], usize) {
+        match canonical_ip(ip) {
+            IpAddr::V4(v4) => {
+                let mut buf = [0u8; 16];
+                buf[..4].copy_from_slice(&v4.octets());
+                (buf, 4)
+            }
+            IpAddr::V6(v6) => (v6.octets(), 16),
+        }
+    }
+
+    fn test_and_add(&mut self, ip: IpAddr, now: Instant) -> (bool, bool) {
+        let rotated = self.maybe_rotate(now);
+        let (buf, len) = Self::ip_bytes(ip);
+        let key = &buf[..len];
+        let in_current = self.current.contains(key);
+        let in_previous = self
+            .previous
+            .as_ref()
+            .map(|b| b.contains(key))
+            .unwrap_or(false);
+        if !in_current {
+            self.current.add(key);
+            self.current_count += 1;
+        }
+        (in_current || in_previous, rotated)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PushOutcome {
+    pub enqueued: usize,
+    pub deduped: usize,
+    pub dropped_full: usize,
+    pub ip_rotations: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PopBatch {
+    pub nodes: Vec<FrontierNode>,
+    pub fresh: usize,
+    pub revisit: usize,
+}
+
+struct FrontierInner {
+    queue: VecDeque<(Id, SocketAddr)>,
+    max_queue: usize,
+    revisit: BinaryHeap<Reverse<RevisitEntry>>,
+    max_revisit: usize,
+    visited_ips: RotatingIpFilter,
+    now: Box<dyn Fn() -> Instant + Send + Sync>,
+}
+
+pub struct SampleFrontier {
+    inner: Mutex<FrontierInner>,
+}
+
+impl SampleFrontier {
+    pub fn new_default() -> Self {
+        Self::new(
+            DEFAULT_FRONTIER_QUEUE_CAP,
+            DEFAULT_REVISIT_HEAP_CAP,
+            DEFAULT_VISITED_IP_CAP,
+            DEFAULT_VISITED_IP_FP_RATE,
+            DEFAULT_VISITED_IP_ROTATION,
+            Box::new(Instant::now),
+        )
+    }
+
+    pub fn new(
+        max_queue: usize,
+        max_revisit: usize,
+        visited_ip_cap: usize,
+        visited_ip_fp_rate: f64,
+        visited_ip_rotation: Duration,
+        now: Box<dyn Fn() -> Instant + Send + Sync>,
+    ) -> Self {
+        let init_now = now();
+        Self {
+            inner: Mutex::new(FrontierInner {
+                queue: VecDeque::with_capacity(max_queue.min(4096)),
+                max_queue: max_queue.max(1),
+                revisit: BinaryHeap::new(),
+                max_revisit,
+                visited_ips: RotatingIpFilter::new(
+                    visited_ip_cap,
+                    visited_ip_fp_rate,
+                    visited_ip_rotation,
+                    init_now,
+                ),
+                now,
+            }),
+        }
+    }
+
+    pub fn push_discovered(
+        &self,
+        nodes: impl IntoIterator<Item = (Id, SocketAddr)>,
+        allow_ipv6: bool,
+        is_public: impl Fn(IpAddr) -> bool,
+    ) -> PushOutcome {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (inner.now)();
+        let mut out = PushOutcome::default();
+        for (id, addr) in nodes {
+            if addr.port() == 0 || id.is_zero() {
+                continue;
+            }
+            let ip = canonical_ip(addr.ip());
+            if !allow_ipv6 && matches!(ip, IpAddr::V6(_)) {
+                continue;
+            }
+            if !is_public(ip) {
+                continue;
+            }
+            if inner.queue.len() >= inner.max_queue {
+                out.dropped_full += 1;
+                continue;
+            }
+            let (seen, rotated) = inner.visited_ips.test_and_add(ip, now);
+            if rotated {
+                out.ip_rotations += 1;
+            }
+            if seen {
+                out.deduped += 1;
+                continue;
+            }
+            inner.queue.push_back((id, addr));
+            out.enqueued += 1;
+        }
+        out
+    }
+
+    pub fn pop_batch(&self, limit: usize) -> PopBatch {
+        if limit == 0 {
+            return PopBatch::default();
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (inner.now)();
+        let mut nodes = Vec::with_capacity(limit.min(inner.queue.len() + inner.revisit.len()));
+        let mut revisit = 0usize;
+        let mut fresh = 0usize;
+
+        while nodes.len() < limit {
+            let due = inner
+                .revisit
+                .peek()
+                .map(|r| r.0.next_sample_at <= now)
+                .unwrap_or(false);
+            if !due {
+                break;
+            }
+            if let Some(Reverse(entry)) = inner.revisit.pop() {
+                nodes.push(FrontierNode {
+                    id: entry.id,
+                    addr: entry.addr,
+                    is_revisit: true,
+                });
+                revisit += 1;
+            }
+        }
+
+        while nodes.len() < limit {
+            let Some((id, addr)) = inner.queue.pop_front() else {
+                break;
+            };
+            nodes.push(FrontierNode {
+                id,
+                addr,
+                is_revisit: false,
+            });
+            fresh += 1;
+        }
+
+        PopBatch {
+            nodes,
+            fresh,
+            revisit,
+        }
+    }
+
+    pub fn schedule_revisit(&self, id: Id, addr: SocketAddr, delay: Duration) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.max_revisit == 0 || inner.revisit.len() >= inner.max_revisit {
+            return false;
+        }
+        let next_sample_at = (inner.now)() + delay;
+        inner.revisit.push(Reverse(RevisitEntry {
+            next_sample_at,
+            id,
+            addr,
+        }));
+        true
+    }
+
+    pub fn queue_len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .len()
+    }
+
+    pub fn revisit_len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .revisit
+            .len()
+    }
+}
+
+/// Splider-style 16-bit bit-reversal prefix target generator.
+/// Sweeps all 65,536 16-bit keyspace prefixes in maximally dispersed order.
+pub struct SpliderTargetGen {
+    counter: AtomicU64,
+}
+
+impl Default for SpliderTargetGen {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpliderTargetGen {
+    pub fn new() -> Self {
+        let seed = u64::from_be_bytes({
+            let r = Id::random();
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&r.0[..8]);
+            b
+        });
+        Self {
+            counter: AtomicU64::new(seed),
+        }
+    }
+
+    #[cfg(test)]
+    fn new_with_seed(seed: u64) -> Self {
+        Self {
+            counter: AtomicU64::new(seed),
+        }
+    }
+
+    pub fn next_target(&self) -> Id {
+        let seq = self.counter.fetch_add(1, Ordering::Relaxed);
+        let prefix = (seq as u16).reverse_bits();
+        let mut id = Id::random();
+        let bytes = prefix.to_be_bytes();
+        id.0[0] = bytes[0];
+        id.0[1] = bytes[1];
+        id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn addr(a: u8, b: u8, c: u8, d: u8) -> SocketAddr {
+        SocketAddr::from(([a, b, c, d], 6881))
+    }
+
+    #[test]
+    fn frontier_dedups_ips_and_preserves_unvisited_when_full() {
+        let frontier = SampleFrontier::new(
+            2,
+            4,
+            100,
+            0.001,
+            Duration::from_secs(3600),
+            Box::new(Instant::now),
+        );
+        let out = frontier.push_discovered(
+            [
+                (Id([1; 20]), addr(8, 8, 1, 1)),
+                (Id([2; 20]), addr(8, 8, 1, 1)), // duplicate IP
+                (Id([3; 20]), addr(8, 8, 1, 2)),
+                (Id([4; 20]), addr(8, 8, 1, 3)), // dropped because queue cap is 2
+            ],
+            false,
+            |_| true,
+        );
+        assert_eq!(out.enqueued, 2);
+        assert_eq!(out.deduped, 1);
+        assert_eq!(out.dropped_full, 1);
+
+        let batch = frontier.pop_batch(10);
+        assert_eq!(batch.fresh, 2);
+        assert_eq!(batch.revisit, 0);
+
+        // 8.8.1.3 was dropped when full so it must NOT have been marked visited
+        let out2 = frontier.push_discovered(
+            [
+                (Id([1; 20]), addr(8, 8, 1, 1)), // still deduped
+                (Id([4; 20]), addr(8, 8, 1, 3)), // accepted now
+            ],
+            false,
+            |_| true,
+        );
+        assert_eq!(out2.deduped, 1);
+        assert_eq!(out2.enqueued, 1);
+    }
+
+    #[test]
+    fn frontier_pops_due_revisits_before_fresh_nodes() {
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let now_clone = Arc::clone(&now);
+        let frontier = SampleFrontier::new(
+            16,
+            4,
+            100,
+            0.001,
+            Duration::from_secs(3600),
+            Box::new(move || *now_clone.lock().unwrap()),
+        );
+        frontier.push_discovered([(Id([1; 20]), addr(8, 8, 2, 1))], false, |_| true);
+        assert!(frontier.schedule_revisit(
+            Id([9; 20]),
+            addr(8, 8, 2, 9),
+            Duration::from_secs(300)
+        ));
+
+        // Not due yet: only fresh node pops
+        let b1 = frontier.pop_batch(1);
+        assert_eq!(b1.fresh, 1);
+        assert_eq!(b1.revisit, 0);
+        assert_eq!(b1.nodes[0].id, Id([1; 20]));
+
+        // Advance clock past revisit delay
+        *now.lock().unwrap() += Duration::from_secs(301);
+        frontier.push_discovered([(Id([2; 20]), addr(8, 8, 2, 2))], false, |_| true);
+        let b2 = frontier.pop_batch(2);
+        assert_eq!(b2.revisit, 1);
+        assert_eq!(b2.fresh, 1);
+        assert_eq!(b2.nodes[0].id, Id([9; 20]));
+        assert!(b2.nodes[0].is_revisit);
+        assert_eq!(b2.nodes[1].id, Id([2; 20]));
+        assert!(!b2.nodes[1].is_revisit);
+    }
+
+    #[test]
+    fn splider_target_gen_disperses_16bit_prefixes() {
+        let gen = SpliderTargetGen::new_with_seed(0);
+        let t0 = gen.next_target();
+        let t1 = gen.next_target();
+        let t2 = gen.next_target();
+        let t3 = gen.next_target();
+        assert_eq!(u16::from_be_bytes([t0.0[0], t0.0[1]]), 0x0000);
+        assert_eq!(u16::from_be_bytes([t1.0[0], t1.0[1]]), 0x8000);
+        assert_eq!(u16::from_be_bytes([t2.0[0], t2.0[1]]), 0x4000);
+        assert_eq!(u16::from_be_bytes([t3.0[0], t3.0[1]]), 0xC000);
+    }
+}

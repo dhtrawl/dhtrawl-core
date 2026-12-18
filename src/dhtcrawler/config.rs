@@ -15,6 +15,7 @@ pub struct CrawlerConfig {
     pub old_peer_threshold: Duration,
     pub get_oldest_nodes_interval: Duration,
     pub metadata_requester_timeout: Duration,
+    pub frontier_mode: bool,
 }
 
 impl Default for CrawlerConfig {
@@ -32,6 +33,7 @@ impl Default for CrawlerConfig {
             old_peer_threshold: Duration::from_secs(15 * 60),
             get_oldest_nodes_interval: Duration::from_secs(10),
             metadata_requester_timeout: Duration::from_secs(6),
+            frontier_mode: true,
         }
     }
 }

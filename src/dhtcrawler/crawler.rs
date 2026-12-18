@@ -1,6 +1,7 @@
 use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
+use crate::dhtcrawler::frontier::{FrontierNode, SampleFrontier, SpliderTargetGen};
 use crate::dhtcrawler::ignore_hashes::IgnoreHashes;
 use crate::protocol::dht::client::DhtClient;
 use crate::protocol::dht::ktable::{
@@ -26,6 +27,8 @@ use tracing::{debug, warn};
 const METADATA_SEEN_CAPACITY: usize = 6_000_000;
 const METADATA_SEEN_FP_RATE: f64 = 0.001;
 const METADATA_SEEN_ROTATION: Duration = Duration::from_secs(24 * 60 * 60);
+const FRONTIER_KTABLE_TARGET: usize = 2_048;
+const FRONTIER_LOW_WATER: usize = 2_000;
 
 #[derive(Clone, Debug)]
 pub struct DiscoveredNode {
@@ -173,6 +176,13 @@ pub struct CrawlerCounters {
     sample_eligible_total: AtomicU64,
     sample_fallback_total: AtomicU64,
     sample_dispatched_total: AtomicU64,
+    frontier_enqueued: AtomicU64,
+    frontier_deduped: AtomicU64,
+    frontier_dropped_full: AtomicU64,
+    frontier_popped_fresh: AtomicU64,
+    frontier_popped_revisit: AtomicU64,
+    frontier_revisit_scheduled: AtomicU64,
+    frontier_ip_rotations: AtomicU64,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -239,6 +249,13 @@ pub struct CrawlerStats {
     pub sample_eligible_total: u64,
     pub sample_fallback_total: u64,
     pub sample_dispatched_total: u64,
+    pub frontier_enqueued: u64,
+    pub frontier_deduped: u64,
+    pub frontier_dropped_full: u64,
+    pub frontier_popped_fresh: u64,
+    pub frontier_popped_revisit: u64,
+    pub frontier_revisit_scheduled: u64,
+    pub frontier_ip_rotations: u64,
 }
 
 impl CrawlerCounters {
@@ -307,6 +324,13 @@ impl CrawlerCounters {
             sample_eligible_total: get(&self.sample_eligible_total),
             sample_fallback_total: get(&self.sample_fallback_total),
             sample_dispatched_total: get(&self.sample_dispatched_total),
+            frontier_enqueued: get(&self.frontier_enqueued),
+            frontier_deduped: get(&self.frontier_deduped),
+            frontier_dropped_full: get(&self.frontier_dropped_full),
+            frontier_popped_fresh: get(&self.frontier_popped_fresh),
+            frontier_popped_revisit: get(&self.frontier_popped_revisit),
+            frontier_revisit_scheduled: get(&self.frontier_revisit_scheduled),
+            frontier_ip_rotations: get(&self.frontier_ip_rotations),
         }
     }
 }
@@ -323,6 +347,8 @@ struct Inner {
     failed_peers: FailedPeersCache,
     ignore_hashes: IgnoreHashes,
     metadata_seen: IgnoreHashes,
+    frontier: SampleFrontier,
+    target_gen: SpliderTargetGen,
     output_tx: mpsc::Sender<DiscoveredTorrent>,
     discovered_tx: mpsc::Sender<DiscoveredNode>,
     get_peers_tx: mpsc::Sender<HashRequest>,
@@ -377,6 +403,8 @@ impl Crawler {
                 METADATA_SEEN_ROTATION,
                 Box::new(Instant::now),
             ),
+            frontier: SampleFrontier::new_default(),
+            target_gen: SpliderTargetGen::new(),
             output_tx,
             discovered_tx,
             get_peers_tx,
@@ -480,6 +508,9 @@ impl Inner {
     }
 
     fn current_sought_id(&self) -> Id {
+        if self.config.frontier_mode {
+            return self.target_gen.next_target();
+        }
         *self
             .sought_node_id
             .read()
@@ -498,6 +529,42 @@ impl Inner {
     }
 
     async fn send_discovered_nodes(&self, nodes: impl IntoIterator<Item = (Id, SocketAddr)>) {
+        if self.config.frontier_mode {
+            let allow_ipv6 = self.config.allow_ipv6;
+            let need_ktable = self.ktable.node_count() < FRONTIER_KTABLE_TARGET;
+            let collected: Vec<(Id, SocketAddr)> = nodes.into_iter().collect();
+            if need_ktable {
+                for &(id, addr) in collected.iter().take(4) {
+                    if addr.port() != 0 && !id.is_zero() {
+                        let _ = self.discovered_tx.try_send(DiscoveredNode { id, addr });
+                    }
+                }
+            }
+            let out = self
+                .frontier
+                .push_discovered(collected, allow_ipv6, is_public_ip);
+            if out.enqueued > 0 {
+                self.counters
+                    .frontier_enqueued
+                    .fetch_add(out.enqueued as u64, Ordering::Relaxed);
+            }
+            if out.deduped > 0 {
+                self.counters
+                    .frontier_deduped
+                    .fetch_add(out.deduped as u64, Ordering::Relaxed);
+            }
+            if out.dropped_full > 0 {
+                self.counters
+                    .frontier_dropped_full
+                    .fetch_add(out.dropped_full as u64, Ordering::Relaxed);
+            }
+            if out.ip_rotations > 0 {
+                self.counters
+                    .frontier_ip_rotations
+                    .fetch_add(out.ip_rotations as u64, Ordering::Relaxed);
+            }
+            return;
+        }
         for (id, addr) in nodes {
             self.send_discovered_node(id, addr).await;
         }
@@ -677,6 +744,12 @@ async fn find_node_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
         if sleep_or_shutdown(Duration::from_secs(1), &shutdown).await {
             return;
         }
+        if inner.config.frontier_mode
+            && inner.frontier.queue_len() >= FRONTIER_LOW_WATER
+            && inner.ktable.node_count() >= 512
+        {
+            continue;
+        }
         let cutoff = SystemTime::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -835,7 +908,168 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
     }
 }
 
+async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
+    let target = inner.current_sought_id();
+    match inner.client.sample_infohashes(node.addr, target).await {
+        Ok(res) => {
+            inner.counters.sample_ok.fetch_add(1, Ordering::Relaxed);
+            let sample_len = res.samples.len() as u64;
+            inner
+                .counters
+                .sample_samples
+                .fetch_add(sample_len, Ordering::Relaxed);
+            if res.samples.is_empty() {
+                inner
+                    .counters
+                    .sample_empty_responses
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            let mut discovered_count = 0usize;
+            for sample in &res.samples {
+                let (ignored, rotated) = inner.ignore_hashes.test_and_add_with_rotation(*sample);
+                if rotated {
+                    inner
+                        .counters
+                        .ignore_hashes_rotations
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                if !ignored {
+                    discovered_count += 1;
+                    inner
+                        .counters
+                        .sample_hashes_new
+                        .fetch_add(1, Ordering::Relaxed);
+                    inner
+                        .send_hash(HashRequest {
+                            info_hash: *sample,
+                            node: Some(node.addr),
+                            direct_peer: None,
+                            depth: 0,
+                            retries: 0,
+                        })
+                        .await;
+                } else {
+                    inner
+                        .counters
+                        .sample_hashes_ignored
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            if discovered_count == 0 {
+                inner
+                    .counters
+                    .sample_zero_new
+                    .fetch_add(1, Ordering::Relaxed);
+            } else if res.num > 0 {
+                let raw_interval = if res.interval <= 0 {
+                    300u64
+                } else {
+                    res.interval as u64
+                };
+                let interval =
+                    raw_interval.clamp(MIN_SAMPLE_INTERVAL_SECS, MAX_SAMPLE_INTERVAL_SECS);
+                if inner
+                    .frontier
+                    .schedule_revisit(node.id, node.addr, Duration::from_secs(interval))
+                {
+                    inner
+                        .counters
+                        .frontier_revisit_scheduled
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            if inner.ktable.node_count() < FRONTIER_KTABLE_TARGET {
+                inner.ktable.put_node(
+                    node.id,
+                    node.addr,
+                    &[NodeOption::Responded, NodeOption::Bep51Support(true)],
+                );
+            }
+            inner
+                .send_discovered_nodes(res.nodes.into_iter().map(|n| (n.id, n.addr)))
+                .await;
+        }
+        Err(ClientError::Krpc(_)) => {
+            inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
+            inner
+                .counters
+                .sample_fail_krpc
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        Err(err) => {
+            inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
+            if matches!(err, ClientError::Timeout) {
+                inner
+                    .counters
+                    .sample_fail_timeout
+                    .fetch_add(1, Ordering::Relaxed);
+            } else {
+                inner
+                    .counters
+                    .sample_fail_other
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            debug!(node_id = %node.id, addr = %node.addr, error = %err, "frontier sample_infohashes failed");
+        }
+    }
+}
+
 async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
+    if inner.config.frontier_mode {
+        loop {
+            if sleep_or_shutdown(Duration::from_millis(250), &shutdown).await {
+                return;
+            }
+            let queued_pressure = inner.get_peers_tx.capacity() < 200
+                || inner.metadata_tx.capacity() < 200;
+            let max_batch = if queued_pressure { 16 } else { 40 };
+            let avail = inner.sample_sem.available_permits();
+            let batch_size = avail.min(max_batch);
+            if batch_size == 0 {
+                inner
+                    .counters
+                    .sample_sem_skipped
+                    .fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            let batch = inner.frontier.pop_batch(batch_size);
+            inner.counters.sample_ticks.fetch_add(1, Ordering::Relaxed);
+            inner
+                .counters
+                .sample_eligible_total
+                .fetch_add(batch.nodes.len() as u64, Ordering::Relaxed);
+            if batch.fresh > 0 {
+                inner
+                    .counters
+                    .frontier_popped_fresh
+                    .fetch_add(batch.fresh as u64, Ordering::Relaxed);
+            }
+            if batch.revisit > 0 {
+                inner
+                    .counters
+                    .frontier_popped_revisit
+                    .fetch_add(batch.revisit as u64, Ordering::Relaxed);
+            }
+            for node in batch.nodes {
+                let Ok(permit) = inner.sample_sem.clone().try_acquire_owned() else {
+                    inner
+                        .counters
+                        .sample_sem_skipped
+                        .fetch_add(1, Ordering::Relaxed);
+                    break;
+                };
+                inner
+                    .counters
+                    .sample_dispatched_total
+                    .fetch_add(1, Ordering::Relaxed);
+                let inner = Arc::clone(&inner);
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    sample_infohashes_frontier(inner, node).await;
+                });
+            }
+        }
+    }
     loop {
         if sleep_or_shutdown(Duration::from_secs(1), &shutdown).await {
             return;
@@ -878,6 +1112,9 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
 }
 
 async fn node_refresh_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
+    if inner.config.frontier_mode {
+        return;
+    }
     loop {
         if sleep_or_shutdown(Duration::from_secs(2), &shutdown).await {
             return;

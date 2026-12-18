@@ -56,6 +56,8 @@ struct CrawlArgs {
     meta_info_timeout_ms: Option<u64>,
     #[arg(long)]
     dht_query_timeout_ms: Option<u64>,
+    #[arg(long, help = "Use legacy KTable-only sampling mode instead of SampleFrontier")]
+    legacy_ktable_mode: bool,
     #[arg(long)]
     json: bool,
 }
@@ -537,6 +539,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     let report_interval = args.report_interval_secs.max(1);
     let mut config = CrawlerConfig::default();
     config.scaling_factor = args.scaling_factor.max(1);
+    config.frontier_mode = !args.legacy_ktable_mode;
     config.allow_ipv6 = args.allow_ipv6;
     config.dht_server.addr = args.listen;
     if let Some(ms) = args.metadata_timeout_ms {
