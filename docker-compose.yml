@@ -9,7 +9,7 @@ services:
       - core
 
   core:
-    image: ghcr.io/zerokaze420/dhtrawl:latest
+    image: ghcr.io/dhtrawl/dhtrawl-core:latest
     build:
       context: .
       dockerfile: Dockerfile

@@ -13,7 +13,7 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: zerokaze420/dhtrawl
+  IMAGE_NAME: dhtrawl/dhtrawl-core
 
 jobs:
   build:
