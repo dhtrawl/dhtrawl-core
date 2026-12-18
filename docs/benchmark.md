@@ -15,6 +15,10 @@
 | 2026-12-17 | `f3fd18e` | 30min | 同上（bench4） | **14.48**（26,058 条；t≈489s 掉到 3–6 条/s） | **reverted** |
 | 2026-12-17 | `b57dc31` | 5h | 同上（bench3） | **11.69**（210,421 unique；701 条/分） | kept（长期记录） |
 | 2026-12-18 | v0.2.9 | 24h | 同上（86400s，60s 分桶 1426 样本） | **6.78**（585,936 条）；末小时 4.2 | kept（长期基线，去重饱和待修复） |
+| 2026-12-18 | v0.2.12 (`f5d699f`) | 4h | 同上（14400s，60s 分桶 237 样本） | **12.83**（184,701 unique）；末小时 9.9 | kept（Phase 0 前 4h 对照基线） |
+| 2026-12-18 | Phase 0 probe | 120s #1 | 同上 | **39.81**（4,777 条） | kept（零行为改动，观测探针） |
+| 2026-12-18 | Phase 0 probe | 120s #2 | 同上 | **41.77**（5,015 条） | kept（零行为改动，观测探针） |
+| 2026-12-18 | Phase 0 probe | 30min | 同上（1800s，60s 分桶 29 样本） | **23.29**（41,925 条，unique 41,925） | kept（≥ 22.12 基线；零行为改动，观测探针） |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 
@@ -235,6 +239,21 @@
 - 衰减来自重复 hash 占比升高（去重饱和）：`sample_hashes_new` 从 **157/s（h00）降到约 59–64/s**，`sample_hashes_ignored` 从 **225/s 升到约 300/s**；下游 `get_peers_ok` 316/s → 114/s，`metadata_success` 17.1/s → 4.2/s。
 - 资源侧稳定（CPU、RSS、KTable 节点都在正常区间），不是资源耗尽；24h 末段仍维持约 4.2 条/s（255 条/分），低于 120s 短测的 32.95 条/s，长期去重饱和问题仍在，后续需要继续优化节点池换血 / 重复 hash 过滤。
 
+### Phase 0 观测探针（零行为改动）
+
+在 `f5d699f` 基础上仅新增只读诊断计数器与快照（`node_sem_skipped` 分来源、`sample_fail` 分 timeout/KRPC/other、`sample_empty_responses`、`sample_fallback_*`、`ignore_hashes_rotations`、入站 RPC 计数、`ktable_diag`、`udp_rcvbuf_errors_delta`），不改变抓取/调度行为。
+
+- 120s ×2：**39.81 条/s（4,777 条）**、**41.77 条/s（5,015 条）**；峰值 RSS 114.6 / 125.6 MiB；`udp_rcvbuf_errors_delta=0`。
+- 1800s：**23.29 条/s（41,925 unique，duplicate 0）**，CPU 53.4%，峰值 RSS 167.0 MiB，`ktable_nodes` 末尾 12,113，`udp_rcvbuf_errors_delta=0`。t≈605s 出现与 24h 一致的断崖（40.09 → 9.28 条/s），后半程回升到约 15 条/s。
+- 1800s 关键诊断分布（全窗口累计）：
+  - `node_sem_skipped` 148,867：`discovered` 148,556（99.8%）、`find_node` 311、`old_ping` 0、`bootstrap` 0；`sample_sem_skipped` 0。
+  - `sample_ok` 64,081，`sample_fail` 14,376：`timeout` 12,294（85.5%）、`krpc` 2,082（14.5%）、`other` 0。
+  - `sample_empty_responses` 30,365 / 64,081 = **47.4%**（近半数成功响应 samples 为空）。
+  - fallback 采样 27,237 / 78,480 = **34.7%**；其中 `sample_fallback_zero_new` 23,347（占 fallback 85.7%），`sample_fallback_hashes_new` 47,930，`sample_fallback_hashes_ignored` 183,035。
+  - `sample_hashes_new` 378,563；`sample_hashes_ignored` 291,983；`metadata_duplicate_skipped` 12,789；`ignore_hashes_rotations` 0。
+  - `ktable_diag_end`：`bep51_yes=10,183`、`bep51_no=1,862`（15.4%）、`bep51_unknown=68`、`unproductive_nodes=1,691`、`full_buckets=6`、`unique_slash24=10,529`、`max_slash24_nodes=86`。
+  - 入站 RPC 1800s：`inbound_announce_peer=59`（valid 52，约 0.03/s）、`inbound_get_peers=1,381`、`inbound_find_node=567`、`inbound_ping=803`、`inbound_sample_infohashes=1,002`。
+- 结论：`sample_fail` 以 timeout 为主；空响应与 fallback 早采零新 hash 比例很高，`Bep51::No` 已占 15.4%；入站 `announce_peer` 约 0.03/s，未达到 Phase 4 触发门槛（≥5/s）；`old_ping` 未触发 permit 争抢；无 UDP 接收缓冲丢包。
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}

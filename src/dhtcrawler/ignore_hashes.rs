@@ -121,8 +121,12 @@ impl IgnoreHashes {
     }
 
     pub fn test_and_add(&self, id: Id) -> bool {
+        self.test_and_add_with_rotation(id).0
+    }
+
+    pub fn test_and_add_with_rotation(&self, id: Id) -> (bool, bool) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.maybe_rotate();
+        let rotated = inner.maybe_rotate();
         let key = id.bytes();
         let in_current = inner.current.contains(key);
         let in_previous = inner
@@ -134,22 +138,23 @@ impl IgnoreHashes {
             inner.current.add(key);
             inner.current_count += 1;
         }
-        in_current || in_previous
+        (in_current || in_previous, rotated)
     }
 }
 
 impl IgnoreHashesInner {
-    fn maybe_rotate(&mut self) {
+    fn maybe_rotate(&mut self) -> bool {
         let time_due = !self.rotation_interval.is_zero()
             && (self.now)().duration_since(self.rotated_at) >= self.rotation_interval;
         if self.current_count < self.max_entries && !time_due {
-            return;
+            return false;
         }
         let next_current = BloomFilter::new_with_estimates(self.max_entries, self.fp_rate);
         let previous = std::mem::replace(&mut self.current, next_current);
         self.previous = Some(previous);
         self.current_count = 0;
         self.rotated_at = (self.now)();
+        true
     }
 }
 
@@ -196,9 +201,13 @@ mod tests {
         assert!(ih.test_and_add(h1));
 
         *now.lock().unwrap() += Duration::from_secs(3601);
-        assert!(!ih.test_and_add(h2));
+        let (ignored, rotated) = ih.test_and_add_with_rotation(h2);
+        assert!(!ignored);
+        assert!(rotated);
 
         *now.lock().unwrap() += Duration::from_secs(3601);
-        assert!(!ih.test_and_add(h1));
+        let (ignored, rotated) = ih.test_and_add_with_rotation(h1);
+        assert!(!ignored);
+        assert!(rotated);
     }
 }

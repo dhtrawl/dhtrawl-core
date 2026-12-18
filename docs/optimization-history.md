@@ -132,6 +132,17 @@
 })();
 </script>
 
+## Phase 0 观测探针（零行为改动）
+
+在不改变爬虫调度与行为的前提下，补齐只读诊断计数器与快照：
+
+- `src/dhtcrawler/crawler.rs`：拆分 `node_sem_skipped`（bootstrap / find_node / old_ping / discovered）与 `sample_sem_skipped`；拆分 `sample_fail`（timeout / krpc / other）；新增 `sample_empty_responses`、`sample_zero_new`、`sample_fallback_*`、`ignore_hashes_rotations`。
+- `src/protocol/dht/ktable/mod.rs`、`btree.rs`：新增 `diag_stats()`（BEP-51 yes/no/unknown、unproductive、满桶、/24 分布）与 `full_bucket_count()`；`NodeSnapshot.is_fallback` 标记 fallback 采样。
+- `src/protocol/dht/responder.rs`：新增入站 `ping/find_node/get_peers/announce_peer/sample_infohashes/other` 计数。
+- `src/bin/dhtrawl-bench.rs`：样本与汇总输出带上上述诊断字段及 `udp_rcvbuf_errors_delta`。
+
+实测结果（详见 [benchmark.md](./benchmark.md)）：120s ×2 **39.81 / 41.77 条/s**；1800s **23.29 条/s（41,925 unique）**，通过 ≥ 22.12 回归门槛。关键发现：`sample_fail` 85.5% 为 timeout；`sample_ok` 中 47.4% 返回空 samples；fallback 采样占 34.7%，其中 85.7% 零新 hash；`Bep51::No` 节点占 15.4%；入站 `announce_peer` 仅约 0.03/s（NAT 环境，Phase 4 不触发）；`udp_rcvbuf_errors_delta=0`。4h 对照基线（v0.2.12）为 **12.83 条/s（184,701 unique，末小时 9.9）**。
+
 ## 无效与回退方向
 
 以下方向在迭代中已被验证收益有限或会引入负收益，不建议回退到这些做法：

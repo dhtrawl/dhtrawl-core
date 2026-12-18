@@ -132,6 +132,17 @@ See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curv
 })();
 </script>
 
+## Phase 0 observation probe (zero behavior change)
+
+Without changing crawler scheduling or behavior, add read-only diagnostic counters and snapshots:
+
+- `src/dhtcrawler/crawler.rs`: split `node_sem_skipped` (bootstrap / find_node / old_ping / discovered) and `sample_sem_skipped`; split `sample_fail` (timeout / krpc / other); add `sample_empty_responses`, `sample_zero_new`, `sample_fallback_*`, `ignore_hashes_rotations`.
+- `src/protocol/dht/ktable/mod.rs`, `btree.rs`: add `diag_stats()` (BEP-51 yes/no/unknown, unproductive, full buckets, /24 distribution) and `full_bucket_count()`; mark fallback samples via `NodeSnapshot.is_fallback`.
+- `src/protocol/dht/responder.rs`: add inbound `ping/find_node/get_peers/announce_peer/sample_infohashes/other` counters.
+- `src/bin/dhtrawl-bench.rs`: include those diagnostics plus `udp_rcvbuf_errors_delta` in samples and summary.
+
+Results (details in [benchmark.en.md](./benchmark.en.md)): 120s ×2 **39.81 / 41.77 torrents/s**; 1800s **23.29 torrents/s (41,925 unique)**, passing the ≥ 22.12 regression gate. Key findings: 85.5% of `sample_fail` is timeout; 47.4% of `sample_ok` return empty samples; fallback sampling is 34.7% of dispatches and 85.7% of fallback results yield zero new hashes; `Bep51::No` nodes are 15.4% of KTable; inbound `announce_peer` is only ~0.03/s (NAT host, Phase 4 not triggered); `udp_rcvbuf_errors_delta=0`. The 4h comparison baseline (v0.2.12) is **12.83 torrents/s (184,701 unique, last hour 9.9)**.
+
 ## Ineffective and rollback directions
 
 The following directions were verified during iteration to have limited benefit or negative returns; avoid reverting to them:

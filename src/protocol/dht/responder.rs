@@ -9,6 +9,7 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 const MAX_GET_PEERS_REPLY_VALUES: usize = 50;
@@ -47,12 +48,35 @@ impl RespondError {
     }
 }
 
+#[derive(Default)]
+struct ResponderCounters {
+    inbound_ping: AtomicU64,
+    inbound_find_node: AtomicU64,
+    inbound_get_peers: AtomicU64,
+    inbound_announce_peer: AtomicU64,
+    inbound_announce_peer_valid: AtomicU64,
+    inbound_sample_infohashes: AtomicU64,
+    inbound_other: AtomicU64,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct ResponderStats {
+    pub inbound_ping: u64,
+    pub inbound_find_node: u64,
+    pub inbound_get_peers: u64,
+    pub inbound_announce_peer: u64,
+    pub inbound_announce_peer_valid: u64,
+    pub inbound_sample_infohashes: u64,
+    pub inbound_other: u64,
+}
+
 #[derive(Clone)]
 pub struct Responder {
     node_id: Id,
     ktable: Arc<KTable>,
     token_secret: Vec<u8>,
     sample_info_hashes_interval: i64,
+    counters: Arc<ResponderCounters>,
 }
 
 impl Responder {
@@ -62,6 +86,20 @@ impl Responder {
             ktable,
             token_secret: Id::random().0.to_vec(),
             sample_info_hashes_interval: 10,
+            counters: Arc::new(ResponderCounters::default()),
+        }
+    }
+
+    pub fn stats(&self) -> ResponderStats {
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        ResponderStats {
+            inbound_ping: get(&self.counters.inbound_ping),
+            inbound_find_node: get(&self.counters.inbound_find_node),
+            inbound_get_peers: get(&self.counters.inbound_get_peers),
+            inbound_announce_peer: get(&self.counters.inbound_announce_peer),
+            inbound_announce_peer_valid: get(&self.counters.inbound_announce_peer_valid),
+            inbound_sample_infohashes: get(&self.counters.inbound_sample_infohashes),
+            inbound_other: get(&self.counters.inbound_other),
         }
     }
 
@@ -83,8 +121,13 @@ impl Responder {
         };
         let q = msg.msg.q.clone().unwrap_or_default();
         match q.as_str() {
-            Q_PING => {}
+            Q_PING => {
+                self.counters.inbound_ping.fetch_add(1, Ordering::Relaxed);
+            }
             Q_FIND_NODE => {
+                self.counters
+                    .inbound_find_node
+                    .fetch_add(1, Ordering::Relaxed);
                 let target = args
                     .target
                     .filter(|t| !t.is_zero())
@@ -95,6 +138,9 @@ impl Responder {
                 ret.nodes6 = nodes6;
             }
             Q_GET_PEERS => {
+                self.counters
+                    .inbound_get_peers
+                    .fetch_add(1, Ordering::Relaxed);
                 let info_hash = args
                     .info_hash
                     .filter(|h| !h.is_zero())
@@ -117,6 +163,9 @@ impl Responder {
                 ret.token = Some(token.into_bytes());
             }
             Q_ANNOUNCE_PEER => {
+                self.counters
+                    .inbound_announce_peer
+                    .fetch_add(1, Ordering::Relaxed);
                 let info_hash = args
                     .info_hash
                     .filter(|h| !h.is_zero())
@@ -125,6 +174,9 @@ impl Responder {
                 if args.token != expected.into_bytes() {
                     return Err(RespondError::InvalidToken);
                 }
+                self.counters
+                    .inbound_announce_peer_valid
+                    .fetch_add(1, Ordering::Relaxed);
                 let port = if args.implied_port {
                     msg.from.port
                 } else {
@@ -137,6 +189,9 @@ impl Responder {
                 self.ktable.put_hash(info_hash, &[HashPeer::new(peer)]);
             }
             Q_SAMPLE_INFOHASHES => {
+                self.counters
+                    .inbound_sample_infohashes
+                    .fetch_add(1, Ordering::Relaxed);
                 let result = self.ktable.sample_hashes_and_nodes();
                 ret.samples = Some(result.hashes.iter().map(|h| h.id).collect());
                 let (nodes, nodes6) = node_infos_from_nodes(&args.want, result.nodes);
@@ -145,7 +200,10 @@ impl Responder {
                 ret.num = Some(result.total_hashes as i64);
                 ret.interval = Some(self.sample_info_hashes_interval);
             }
-            _ => return Err(RespondError::MethodUnknown),
+            _ => {
+                self.counters.inbound_other.fetch_add(1, Ordering::Relaxed);
+                return Err(RespondError::MethodUnknown);
+            }
         }
         Ok(ret)
     }
@@ -339,6 +397,9 @@ mod tests {
             ))
             .unwrap_err();
         assert_eq!(err, RespondError::InvalidToken);
+        let stats = r.stats();
+        assert_eq!(stats.inbound_announce_peer, 2);
+        assert_eq!(stats.inbound_announce_peer_valid, 1);
     }
 
     #[test]

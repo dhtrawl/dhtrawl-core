@@ -35,6 +35,7 @@ pub struct NodeSnapshot {
     pub dropped: bool,
     pub bep51_support: ProtocolSupport,
     pub next_sample_at: SystemTime,
+    pub is_fallback: bool,
 }
 
 impl NodeSnapshot {
@@ -168,6 +169,7 @@ impl Node {
             dropped: self.drop_reason.is_some(),
             bep51_support: self.bep51_support,
             next_sample_at: self.next_sample_at,
+            is_fallback: false,
         }
     }
 }
@@ -260,6 +262,17 @@ pub struct SampleClaim {
     pub fallback: usize,
 }
 
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct KTableDiagStats {
+    pub bep51_yes: usize,
+    pub bep51_no: usize,
+    pub bep51_unknown: usize,
+    pub unproductive_nodes: usize,
+    pub full_buckets: usize,
+    pub unique_slash24: usize,
+    pub max_slash24_nodes: usize,
+}
+
 pub struct KTable {
     inner: RwLock<Inner>,
 }
@@ -307,6 +320,35 @@ impl KTable {
 
     pub fn hash_count(&self) -> usize {
         self.read().hashes.len()
+    }
+
+    pub fn diag_stats(&self) -> KTableDiagStats {
+        let inner = self.read();
+        let mut stats = KTableDiagStats {
+            full_buckets: inner.nodes_btree.full_bucket_count(),
+            ..Default::default()
+        };
+        let mut slash24_counts: HashMap<[u8; 3], usize> = HashMap::new();
+        for node in inner.nodes.values() {
+            match node.bep51_support {
+                ProtocolSupport::Yes => stats.bep51_yes += 1,
+                ProtocolSupport::No => stats.bep51_no += 1,
+                ProtocolSupport::Unknown => stats.bep51_unknown += 1,
+            }
+            if node.no_new_samples >= 1 {
+                stats.unproductive_nodes += 1;
+            }
+            if let IpAddr::V4(v4) = canonical_ip(node.addr.ip()) {
+                let o = v4.octets();
+                let count = slash24_counts.entry([o[0], o[1], o[2]]).or_insert(0);
+                *count += 1;
+                if *count > stats.max_slash24_nodes {
+                    stats.max_slash24_nodes = *count;
+                }
+            }
+        }
+        stats.unique_slash24 = slash24_counts.len();
+        stats
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Inner> {
@@ -517,10 +559,11 @@ impl KTable {
         }
         let mut snapshots = Vec::with_capacity(selected.len());
         let claim_until = now + SAMPLE_CLAIM_LEASE;
-        for id in selected {
+        for (idx, id) in selected.into_iter().enumerate() {
             if let Some(node) = inner.nodes.get_mut(&id) {
                 let mut snapshot = node.snapshot();
                 snapshot.next_sample_at = now;
+                snapshot.is_fallback = idx >= eligible_count;
                 node.sample_claimed_until = claim_until;
                 snapshots.push(snapshot);
             }
@@ -816,10 +859,12 @@ mod tests {
         assert_eq!(first.eligible, 0);
         assert_eq!(first.fallback, 10);
         assert_eq!(first.nodes.len(), 10);
+        assert!(first.nodes.iter().all(|n| n.is_fallback));
         let second = kt.claim_nodes_for_sample_info_hashes(10, 2);
         assert_eq!(second.eligible, 0);
         assert_eq!(second.fallback, 2);
         assert_eq!(second.nodes.len(), 2);
+        assert!(second.nodes.iter().all(|n| n.is_fallback));
         assert!(first
             .nodes
             .iter()
@@ -872,6 +917,20 @@ mod tests {
         let inner = kt.read();
         assert!(inner.nodes.contains_key(&productive_id));
         assert!(!inner.nodes.contains_key(&stale_id));
+    }
+
+    #[test]
+    fn diag_stats_counts_bep51_and_slash24() {
+        let kt = KTable::new(Id([0x07; 20]));
+        kt.put_node(Id([0x31; 20]), addr(8, 8, 10, 1), &[NodeOption::Bep51Support(true)]);
+        kt.put_node(Id([0x32; 20]), addr(8, 8, 10, 2), &[NodeOption::Bep51Support(false)]);
+        kt.put_node(Id([0x33; 20]), addr(8, 8, 11, 1), &[NodeOption::Responded]);
+        let diag = kt.diag_stats();
+        assert_eq!(diag.bep51_yes, 1);
+        assert_eq!(diag.bep51_no, 1);
+        assert_eq!(diag.bep51_unknown, 1);
+        assert_eq!(diag.unique_slash24, 2);
+        assert_eq!(diag.max_slash24_nodes, 2);
     }
 
 }

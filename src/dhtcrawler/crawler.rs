@@ -108,6 +108,11 @@ fn valid_peer_addr(addr: SocketAddr, allow_ipv6: bool) -> bool {
 #[derive(Default)]
 pub struct CrawlerCounters {
     node_sem_skipped: AtomicU64,
+    node_sem_skipped_bootstrap: AtomicU64,
+    node_sem_skipped_find_node: AtomicU64,
+    node_sem_skipped_old_ping: AtomicU64,
+    node_sem_skipped_discovered: AtomicU64,
+    sample_sem_skipped: AtomicU64,
     ktable_rejected: AtomicU64,
     ping_ok: AtomicU64,
     ping_fail: AtomicU64,
@@ -116,6 +121,16 @@ pub struct CrawlerCounters {
     find_node_new_nodes: AtomicU64,
     sample_ok: AtomicU64,
     sample_fail: AtomicU64,
+    sample_fail_timeout: AtomicU64,
+    sample_fail_krpc: AtomicU64,
+    sample_fail_other: AtomicU64,
+    sample_empty_responses: AtomicU64,
+    sample_zero_new: AtomicU64,
+    sample_fallback_zero_new: AtomicU64,
+    sample_fallback_samples: AtomicU64,
+    sample_fallback_hashes_new: AtomicU64,
+    sample_fallback_hashes_ignored: AtomicU64,
+    ignore_hashes_rotations: AtomicU64,
     sample_samples: AtomicU64,
     sample_hashes_new: AtomicU64,
     sample_hashes_ignored: AtomicU64,
@@ -158,6 +173,11 @@ pub struct CrawlerCounters {
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct CrawlerStats {
     pub node_sem_skipped: u64,
+    pub node_sem_skipped_bootstrap: u64,
+    pub node_sem_skipped_find_node: u64,
+    pub node_sem_skipped_old_ping: u64,
+    pub node_sem_skipped_discovered: u64,
+    pub sample_sem_skipped: u64,
     pub ktable_rejected: u64,
     pub ping_ok: u64,
     pub ping_fail: u64,
@@ -166,6 +186,16 @@ pub struct CrawlerStats {
     pub find_node_new_nodes: u64,
     pub sample_ok: u64,
     pub sample_fail: u64,
+    pub sample_fail_timeout: u64,
+    pub sample_fail_krpc: u64,
+    pub sample_fail_other: u64,
+    pub sample_empty_responses: u64,
+    pub sample_zero_new: u64,
+    pub sample_fallback_zero_new: u64,
+    pub sample_fallback_samples: u64,
+    pub sample_fallback_hashes_new: u64,
+    pub sample_fallback_hashes_ignored: u64,
+    pub ignore_hashes_rotations: u64,
     pub sample_samples: u64,
     pub sample_hashes_new: u64,
     pub sample_hashes_ignored: u64,
@@ -210,6 +240,11 @@ impl CrawlerCounters {
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
         CrawlerStats {
             node_sem_skipped: get(&self.node_sem_skipped),
+            node_sem_skipped_bootstrap: get(&self.node_sem_skipped_bootstrap),
+            node_sem_skipped_find_node: get(&self.node_sem_skipped_find_node),
+            node_sem_skipped_old_ping: get(&self.node_sem_skipped_old_ping),
+            node_sem_skipped_discovered: get(&self.node_sem_skipped_discovered),
+            sample_sem_skipped: get(&self.sample_sem_skipped),
             ktable_rejected: get(&self.ktable_rejected),
             ping_ok: get(&self.ping_ok),
             ping_fail: get(&self.ping_fail),
@@ -218,6 +253,16 @@ impl CrawlerCounters {
             find_node_new_nodes: get(&self.find_node_new_nodes),
             sample_ok: get(&self.sample_ok),
             sample_fail: get(&self.sample_fail),
+            sample_fail_timeout: get(&self.sample_fail_timeout),
+            sample_fail_krpc: get(&self.sample_fail_krpc),
+            sample_fail_other: get(&self.sample_fail_other),
+            sample_empty_responses: get(&self.sample_empty_responses),
+            sample_zero_new: get(&self.sample_zero_new),
+            sample_fallback_zero_new: get(&self.sample_fallback_zero_new),
+            sample_fallback_samples: get(&self.sample_fallback_samples),
+            sample_fallback_hashes_new: get(&self.sample_fallback_hashes_new),
+            sample_fallback_hashes_ignored: get(&self.sample_fallback_hashes_ignored),
+            ignore_hashes_rotations: get(&self.ignore_hashes_rotations),
             sample_samples: get(&self.sample_samples),
             sample_hashes_new: get(&self.sample_hashes_new),
             sample_hashes_ignored: get(&self.sample_hashes_ignored),
@@ -541,6 +586,10 @@ async fn bootstrap_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
             for addr in addrs {
                 let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                     inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
+                    inner
+                        .counters
+                        .node_sem_skipped_bootstrap
+                        .fetch_add(1, Ordering::Relaxed);
                     break;
                 };
                 let inner_clone = Arc::clone(&inner);
@@ -623,6 +672,10 @@ async fn find_node_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
         for node in nodes {
             let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                 inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
+                inner
+                    .counters
+                    .node_sem_skipped_find_node
+                    .fetch_add(1, Ordering::Relaxed);
                 break;
             };
             let inner = Arc::clone(&inner);
@@ -642,18 +695,44 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
     match inner.client.sample_infohashes(node.addr, target).await {
         Ok(res) => {
             inner.counters.sample_ok.fetch_add(1, Ordering::Relaxed);
+            let sample_len = res.samples.len() as u64;
             inner
                 .counters
                 .sample_samples
-                .fetch_add(res.samples.len() as u64, Ordering::Relaxed);
+                .fetch_add(sample_len, Ordering::Relaxed);
+            if node.is_fallback {
+                inner
+                    .counters
+                    .sample_fallback_samples
+                    .fetch_add(sample_len, Ordering::Relaxed);
+            }
+            if res.samples.is_empty() {
+                inner
+                    .counters
+                    .sample_empty_responses
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             let mut discovered_count = 0usize;
             for sample in &res.samples {
-                if !inner.ignore_hashes.test_and_add(*sample) {
+                let (ignored, rotated) = inner.ignore_hashes.test_and_add_with_rotation(*sample);
+                if rotated {
+                    inner
+                        .counters
+                        .ignore_hashes_rotations
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                if !ignored {
                     discovered_count += 1;
                     inner
                         .counters
                         .sample_hashes_new
                         .fetch_add(1, Ordering::Relaxed);
+                    if node.is_fallback {
+                        inner
+                            .counters
+                            .sample_fallback_hashes_new
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
                     inner
                         .send_hash(HashRequest {
                             info_hash: *sample,
@@ -667,6 +746,24 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
                     inner
                         .counters
                         .sample_hashes_ignored
+                        .fetch_add(1, Ordering::Relaxed);
+                    if node.is_fallback {
+                        inner
+                            .counters
+                            .sample_fallback_hashes_ignored
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            if discovered_count == 0 {
+                inner
+                    .counters
+                    .sample_zero_new
+                    .fetch_add(1, Ordering::Relaxed);
+                if node.is_fallback {
+                    inner
+                        .counters
+                        .sample_fallback_zero_new
                         .fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -697,6 +794,10 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
         }
         Err(ClientError::Krpc(_)) => {
             inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
+            inner
+                .counters
+                .sample_fail_krpc
+                .fetch_add(1, Ordering::Relaxed);
             inner.ktable.put_node(
                 node.id,
                 node.addr,
@@ -705,6 +806,17 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
         }
         Err(err) => {
             inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
+            if matches!(err, ClientError::Timeout) {
+                inner
+                    .counters
+                    .sample_fail_timeout
+                    .fetch_add(1, Ordering::Relaxed);
+            } else {
+                inner
+                    .counters
+                    .sample_fail_other
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             debug!(node_id = %node.id, addr = %node.addr, error = %err, "sample_infohashes failed");
             inner.ktable.drop_node(node.id);
         }
@@ -734,7 +846,10 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
             .fetch_add(claim.fallback as u64, Ordering::Relaxed);
         for node in claim.nodes {
             let Ok(permit) = inner.sample_sem.clone().try_acquire_owned() else {
-                inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
+                inner
+                    .counters
+                    .sample_sem_skipped
+                    .fetch_add(1, Ordering::Relaxed);
                 break;
             };
             inner
@@ -779,6 +894,10 @@ async fn old_nodes_ping_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
         for node in nodes {
             let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                 inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
+                inner
+                    .counters
+                    .node_sem_skipped_old_ping
+                    .fetch_add(1, Ordering::Relaxed);
                 break;
             };
             let inner = Arc::clone(&inner);
@@ -846,6 +965,10 @@ fn spawn_discovered_nodes_loop(
                     for node in filter_discovered_nodes(inner.as_ref(), &[node]) {
                         let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                             inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
+                            inner
+                                .counters
+                                .node_sem_skipped_discovered
+                                .fetch_add(1, Ordering::Relaxed);
                             break;
                         };
                         let inner = Arc::clone(&inner);

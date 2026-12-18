@@ -452,6 +452,10 @@ impl Btree {
         self.node.count()
     }
 
+    pub fn full_bucket_count(&self) -> usize {
+        self.bucket_counts.iter().filter(|&&c| c >= self.k).count()
+    }
+
     pub fn closest(&self, id: &NodeId, count: usize) -> Vec<NodeId> {
         let target_xor = xor(id, &self.origin);
         let target_bits = bits_of(&target_xor);

@@ -15,6 +15,10 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-17 | `f3fd18e` | 30min | same (bench4) | **14.48** (26,058 torrents; drops to 3–6/s at t≈489s) | **reverted** |
 | 2026-12-17 | `b57dc31` | 5h | same (bench3) | **11.69** (210,421 unique; 701 torrents/min) | kept (long-run record) |
 | 2026-12-18 | v0.2.9 | 24h | same (86400s, 60s buckets, 1426 samples) | **6.78** (585,936 torrents); last hour 4.2 | kept (long-run baseline; dedup saturation to fix) |
+| 2026-12-18 | v0.2.12 (`f5d699f`) | 4h | same (14400s, 60s buckets, 237 samples) | **12.83** (184,701 unique); last hour 9.9 | kept (pre-Phase 0 4h baseline) |
+| 2026-12-18 | Phase 0 probe | 120s #1 | same | **39.81** (4,777 torrents) | kept (zero behavior change, observation probe) |
+| 2026-12-18 | Phase 0 probe | 120s #2 | same | **41.77** (5,015 torrents) | kept (zero behavior change, observation probe) |
+| 2026-12-18 | Phase 0 probe | 30min | same (1800s, 60s buckets, 29 samples) | **23.29** (41,925 torrents, unique 41,925) | kept (≥ 22.12 baseline; zero behavior change, observation probe) |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
@@ -235,6 +239,21 @@ Raw data: [`docs/data/long24h.json`](./data/long24h.json) (60s series + final `c
 - The decay comes from a rising share of duplicate hashes (dedup saturation): `sample_hashes_new` drops from **157/s (h00) to ~59–64/s**, `sample_hashes_ignored` rises from **225/s to ~300/s**; downstream `get_peers_ok` falls 316/s → 114/s and `metadata_success` 17.1/s → 4.2/s.
 - Resources are stable (CPU, RSS, KTable nodes all normal), so this is not resource exhaustion. The tail still holds ~4.2/s (255/min), below the 120s short run's 32.95/s; long-run dedup saturation remains an open optimization target (node pool churn / duplicate hash filtering).
 
+### Phase 0 observation probe (zero behavior change)
+
+On top of `f5d699f`, this adds only read-only diagnostic counters/snapshots (`node_sem_skipped` split by source, `sample_fail` split into timeout/KRPC/other, `sample_empty_responses`, `sample_fallback_*`, `ignore_hashes_rotations`, inbound RPC counters, `ktable_diag`, `udp_rcvbuf_errors_delta`) with no change to crawl/scheduling behavior.
+
+- 120s ×2: **39.81 torrents/s (4,777)** and **41.77 torrents/s (5,015)**; peak RSS 114.6 / 125.6 MiB; `udp_rcvbuf_errors_delta=0`.
+- 1800s: **23.29 torrents/s (41,925 unique, duplicate 0)**, CPU 53.4%, peak RSS 167.0 MiB, `ktable_nodes` end 12,113, `udp_rcvbuf_errors_delta=0`. At t≈605s it shows the same cliff as the 24h run (40.09 → 9.28 torrents/s), then recovers to about 15 torrents/s in the second half.
+- Key 1800s diagnostic distribution (whole-window totals):
+  - `node_sem_skipped` 148,867: `discovered` 148,556 (99.8%), `find_node` 311, `old_ping` 0, `bootstrap` 0; `sample_sem_skipped` 0.
+  - `sample_ok` 64,081, `sample_fail` 14,376: `timeout` 12,294 (85.5%), `krpc` 2,082 (14.5%), `other` 0.
+  - `sample_empty_responses` 30,365 / 64,081 = **47.4%** (nearly half of successful responses return empty samples).
+  - Fallback sampling 27,237 / 78,480 = **34.7%**; `sample_fallback_zero_new` 23,347 (85.7% of fallback), `sample_fallback_hashes_new` 47,930, `sample_fallback_hashes_ignored` 183,035.
+  - `sample_hashes_new` 378,563; `sample_hashes_ignored` 291,983; `metadata_duplicate_skipped` 12,789; `ignore_hashes_rotations` 0.
+  - `ktable_diag_end`: `bep51_yes=10,183`, `bep51_no=1,862` (15.4%), `bep51_unknown=68`, `unproductive_nodes=1,691`, `full_buckets=6`, `unique_slash24=10,529`, `max_slash24_nodes=86`.
+  - Inbound RPC over 1800s: `inbound_announce_peer=59` (valid 52, ~0.03/s), `inbound_get_peers=1,381`, `inbound_find_node=567`, `inbound_ping=803`, `inbound_sample_infohashes=1,002`.
+- Conclusions: `sample_fail` is mostly timeout; empty responses and fallback early-resample zero-new-hash rates are high; `Bep51::No` already holds 15.4%; inbound `announce_peer` is ~0.03/s, below the Phase 4 trigger (≥5/s); `old_ping` never contended for permits; no UDP receive-buffer drops.
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}

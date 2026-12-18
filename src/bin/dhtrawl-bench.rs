@@ -557,10 +557,16 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     let shutdown = CancellationToken::new();
     let counters = crawler.counters();
     let ktable = crawler.ktable();
+    let responder = crawler.server().responder();
     let handles = crawler.start(shutdown.clone());
     let started = Instant::now();
     let cpu_start = proc_cpu_ticks().unwrap_or(0);
     let (net_rx_start, net_tx_start) = net_totals();
+    let socket_stats_start = socket_snapshot();
+    let udp_rcvbuf_errors_start = socket_stats_start
+        .get("udp_rcvbuf_errors")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let mut total_torrents = 0u64;
     let mut total_files = 0u64;
     let mut total_meta_bytes = 0u128;
@@ -616,6 +622,8 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                         "rss_mib": self_rss_mib(),
                         "ktable_nodes": ktable.node_count(),
                         "ktable_hashes": ktable.hash_count(),
+                        "ktable_diag": ktable.diag_stats(),
+                        "responder_stats": responder.stats(),
                         "crawl_stats": counters.snapshot(),
                         "socket_stats": socket_snapshot(),
                     });
@@ -650,6 +658,14 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     let crawl_stats = counters.snapshot();
     let ktable_nodes = ktable.node_count();
     let ktable_hashes = ktable.hash_count();
+    let ktable_diag = ktable.diag_stats();
+    let responder_stats = responder.stats();
+    let socket_stats_end = socket_snapshot();
+    let udp_rcvbuf_errors_end = socket_stats_end
+        .get("udp_rcvbuf_errors")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let udp_rcvbuf_errors_delta = udp_rcvbuf_errors_end.saturating_sub(udp_rcvbuf_errors_start);
     let torrents_per_sec = total_torrents as f64 / elapsed;
     let meta_bytes_per_sec = total_meta_bytes as f64 / elapsed;
     let content_bytes_per_sec = total_content_bytes as f64 / elapsed;
@@ -682,6 +698,11 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             "crawl_stats": &crawl_stats,
             "ktable_nodes_end": ktable_nodes,
             "ktable_hashes_end": ktable_hashes,
+            "ktable_diag_end": ktable_diag,
+            "responder_stats": responder_stats,
+            "socket_stats_start": socket_stats_start,
+            "socket_stats_end": socket_stats_end,
+            "udp_rcvbuf_errors_delta": udp_rcvbuf_errors_delta,
             "network_host_rx_bytes": net_rx,
             "network_host_rx_bytes_per_sec": net_rx as f64 / elapsed,
             "network_host_tx_bytes": net_tx,
