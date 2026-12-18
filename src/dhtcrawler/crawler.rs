@@ -17,11 +17,15 @@ use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
+
+const METADATA_SEEN_CAPACITY: usize = 6_000_000;
+const METADATA_SEEN_FP_RATE: f64 = 0.001;
+const METADATA_SEEN_ROTATION: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct DiscoveredNode {
@@ -131,6 +135,7 @@ pub struct CrawlerCounters {
     sample_fallback_hashes_new: AtomicU64,
     sample_fallback_hashes_ignored: AtomicU64,
     ignore_hashes_rotations: AtomicU64,
+    metadata_seen_rotations: AtomicU64,
     sample_samples: AtomicU64,
     sample_hashes_new: AtomicU64,
     sample_hashes_ignored: AtomicU64,
@@ -196,6 +201,7 @@ pub struct CrawlerStats {
     pub sample_fallback_hashes_new: u64,
     pub sample_fallback_hashes_ignored: u64,
     pub ignore_hashes_rotations: u64,
+    pub metadata_seen_rotations: u64,
     pub sample_samples: u64,
     pub sample_hashes_new: u64,
     pub sample_hashes_ignored: u64,
@@ -263,6 +269,7 @@ impl CrawlerCounters {
             sample_fallback_hashes_new: get(&self.sample_fallback_hashes_new),
             sample_fallback_hashes_ignored: get(&self.sample_fallback_hashes_ignored),
             ignore_hashes_rotations: get(&self.ignore_hashes_rotations),
+            metadata_seen_rotations: get(&self.metadata_seen_rotations),
             sample_samples: get(&self.sample_samples),
             sample_hashes_new: get(&self.sample_hashes_new),
             sample_hashes_ignored: get(&self.sample_hashes_ignored),
@@ -315,7 +322,7 @@ struct Inner {
     seen_nodes: SeenNodesFilter,
     failed_peers: FailedPeersCache,
     ignore_hashes: IgnoreHashes,
-    metadata_seen: dashmap::DashMap<Id, ()>,
+    metadata_seen: IgnoreHashes,
     output_tx: mpsc::Sender<DiscoveredTorrent>,
     discovered_tx: mpsc::Sender<DiscoveredNode>,
     get_peers_tx: mpsc::Sender<HashRequest>,
@@ -364,7 +371,12 @@ impl Crawler {
             seen_nodes: SeenNodesFilter::new_default(),
             failed_peers: FailedPeersCache::new_default(),
             ignore_hashes: IgnoreHashes::new_default(),
-            metadata_seen: dashmap::DashMap::new(),
+            metadata_seen: IgnoreHashes::new(
+                METADATA_SEEN_CAPACITY,
+                METADATA_SEEN_FP_RATE,
+                METADATA_SEEN_ROTATION,
+                Box::new(Instant::now),
+            ),
             output_tx,
             discovered_tx,
             get_peers_tx,
@@ -1064,8 +1076,18 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                 .fetch_add(values.len() as u64, Ordering::Relaxed);
             let hash_peers: Vec<HashPeer> = values.iter().map(|p| HashPeer::new(*p)).collect();
             inner.ktable.put_hash(req.info_hash, &hash_peers);
-            let should_send = req.retries > 0
-                || inner.metadata_seen.insert(req.info_hash, ()).is_none();
+            let should_send = if req.retries > 0 {
+                true
+            } else {
+                let (seen, rotated) = inner.metadata_seen.test_and_add_with_rotation(req.info_hash);
+                if rotated {
+                    inner
+                        .counters
+                        .metadata_seen_rotations
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                !seen
+            };
             if !should_send {
                 inner
                     .counters

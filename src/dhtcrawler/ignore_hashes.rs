@@ -1,9 +1,9 @@
 use crate::protocol::id::Id;
 use std::time::{Duration, Instant};
 
-const DEFAULT_CAPACITY: usize = 2_000_000;
+const DEFAULT_CAPACITY: usize = 4_000_000;
 const DEFAULT_FP_RATE: f64 = 0.001;
-const DEFAULT_ROTATION_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const DEFAULT_ROTATION_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 
 struct BloomFilter {
     bits: Vec<u64>,
@@ -42,6 +42,10 @@ impl BloomFilter {
             h2 = h2.wrapping_mul(0x100000001b3);
         }
         (h1, h2 | 1)
+    }
+
+    fn clear(&mut self) {
+        self.bits.fill(0);
     }
 
     fn add(&mut self, key: &[u8]) {
@@ -149,7 +153,13 @@ impl IgnoreHashesInner {
         if self.current_count < self.max_entries && !time_due {
             return false;
         }
-        let next_current = BloomFilter::new_with_estimates(self.max_entries, self.fp_rate);
+        let next_current = match self.previous.take() {
+            Some(mut reused) => {
+                reused.clear();
+                reused
+            }
+            None => BloomFilter::new_with_estimates(self.max_entries, self.fp_rate),
+        };
         let previous = std::mem::replace(&mut self.current, next_current);
         self.previous = Some(previous);
         self.current_count = 0;
@@ -209,5 +219,37 @@ mod tests {
         let (ignored, rotated) = ih.test_and_add_with_rotation(h1);
         assert!(!ignored);
         assert!(rotated);
+    }
+
+    #[test]
+    fn rotation_reuses_previous_buffer_without_third_allocation() {
+        let ih = IgnoreHashes::new(2, 0.001, Duration::ZERO, Box::new(Instant::now));
+        let ptr_gen0 = ih.inner.lock().unwrap().current.bits.as_ptr();
+
+        assert!(!ih.test_and_add(id(1)));
+        assert!(!ih.test_and_add(id(2)));
+        // Triggers 1st rotation: allocates gen1, moves gen0 to previous
+        let (ignored, rotated) = ih.test_and_add_with_rotation(id(3));
+        assert!(!ignored);
+        assert!(rotated);
+        let ptr_gen1 = ih.inner.lock().unwrap().current.bits.as_ptr();
+        assert_ne!(ptr_gen0, ptr_gen1);
+        assert_eq!(
+            ih.inner.lock().unwrap().previous.as_ref().unwrap().bits.as_ptr(),
+            ptr_gen0
+        );
+
+        assert!(!ih.test_and_add(id(4)));
+        // Triggers 2nd rotation: reuses ptr_gen0 in-place as current, moves ptr_gen1 to previous
+        let (ignored, rotated) = ih.test_and_add_with_rotation(id(5));
+        assert!(!ignored);
+        assert!(rotated);
+        assert_eq!(ih.inner.lock().unwrap().current.bits.as_ptr(), ptr_gen0);
+        assert_eq!(
+            ih.inner.lock().unwrap().previous.as_ref().unwrap().bits.as_ptr(),
+            ptr_gen1
+        );
+        // Old gen0 entry id(1) must have been cleared
+        assert!(!ih.test_and_add(id(1)));
     }
 }
