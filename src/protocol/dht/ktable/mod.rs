@@ -581,21 +581,32 @@ impl KTable {
         }
         let now = SystemTime::now();
         let mut inner = self.write();
-        let mut candidates: Vec<(Id, u32, SystemTime)> = inner
+        // Priority 0: confirmed non-BEP-51 nodes; Priority 1: unproductive sampled nodes
+        let mut candidates: Vec<(Id, u8, u32, SystemTime)> = inner
             .nodes
             .iter()
-            .filter(|(_, node)| {
-                node.no_new_samples >= 1
+            .filter_map(|(id, node)| {
+                if node.bep51_support == ProtocolSupport::No {
+                    Some((*id, 0u8, u32::MAX, node.last_responded_at))
+                } else if node.no_new_samples >= 1
                     && now
                         .duration_since(node.last_sampled_at)
                         .map(|age| age >= EVICT_MIN_SAMPLE_AGE)
                         .unwrap_or(false)
+                {
+                    Some((*id, 1u8, node.no_new_samples, node.last_sampled_at))
+                } else {
+                    None
+                }
             })
-            .map(|(id, node)| (*id, node.no_new_samples, node.last_sampled_at))
             .collect();
-        candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+        candidates.sort_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
         let mut dropped = 0usize;
-        for (id, _, _) in candidates.into_iter().take(max_to_drop) {
+        for (id, _, _, _) in candidates.into_iter().take(max_to_drop) {
             if let Some(node) = inner.nodes.remove(&id) {
                 inner.unregister_peer_addr(canonical_ip(node.addr.ip()));
                 inner.nodes_btree.drop(id.0);
@@ -931,6 +942,41 @@ mod tests {
         assert_eq!(diag.bep51_unknown, 1);
         assert_eq!(diag.unique_slash24, 2);
         assert_eq!(diag.max_slash24_nodes, 2);
+    }
+
+    #[test]
+    fn evicts_bep51_no_nodes_ahead_of_unproductive_nodes() {
+        let kt = KTable::new(Id([0x09; 20]));
+        let now = SystemTime::now();
+        let no_bep51_id = Id([0x51; 20]);
+        let stale_id = Id([0x52; 20]);
+        kt.put_node(
+            no_bep51_id,
+            addr(8, 8, 13, 1),
+            &[NodeOption::Responded, NodeOption::Bep51Support(false)],
+        );
+        kt.put_node(
+            stale_id,
+            addr(8, 8, 13, 2),
+            &[
+                NodeOption::Responded,
+                NodeOption::Bep51Support(true),
+                NodeOption::SampleInfoHashesRes {
+                    discovered_num: 0,
+                    total_num: 10,
+                    next_sample_time: now + Duration::from_secs(300),
+                },
+            ],
+        );
+        {
+            let mut inner = kt.write();
+            inner.nodes.get_mut(&stale_id).unwrap().last_sampled_at =
+                now - Duration::from_secs(120);
+        }
+        assert_eq!(kt.evict_unproductive_nodes(1), 1);
+        let inner = kt.read();
+        assert!(!inner.nodes.contains_key(&no_bep51_id));
+        assert!(inner.nodes.contains_key(&stale_id));
     }
 
 }
