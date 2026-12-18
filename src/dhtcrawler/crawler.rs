@@ -324,7 +324,7 @@ impl Crawler {
             discovered_tx,
             get_peers_tx,
             metadata_tx,
-            node_sem: Arc::new(Semaphore::new((20 * scaling).clamp(32, 200))),
+            node_sem: Arc::new(Semaphore::new((32 * scaling).clamp(64, 320))),
             sample_sem: Arc::new(Semaphore::new((20 * scaling).clamp(32, 200))),
             sought_node_id: RwLock::new(Id::random()),
         });
