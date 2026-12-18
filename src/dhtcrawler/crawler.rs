@@ -902,7 +902,7 @@ async fn old_nodes_ping_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
         let cutoff = SystemTime::now()
             .checked_sub(inner.config.old_peer_threshold)
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        let nodes = inner.ktable.get_oldest_nodes(cutoff, 0);
+        let nodes = inner.ktable.get_oldest_nodes(cutoff, 64);
         for node in nodes {
             let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                 inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
