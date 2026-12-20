@@ -11,8 +11,15 @@ use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use tokio::sync::mpsc;
 
 const MAX_GET_PEERS_REPLY_VALUES: usize = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnnounceEvent {
+    pub info_hash: Id,
+    pub peer: SocketAddr,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RespondError {
@@ -77,6 +84,7 @@ pub struct Responder {
     token_secret: Vec<u8>,
     sample_info_hashes_interval: i64,
     counters: Arc<ResponderCounters>,
+    announce_tx: Option<mpsc::Sender<AnnounceEvent>>,
 }
 
 impl Responder {
@@ -87,7 +95,13 @@ impl Responder {
             token_secret: Id::random().0.to_vec(),
             sample_info_hashes_interval: 10,
             counters: Arc::new(ResponderCounters::default()),
+            announce_tx: None,
         }
+    }
+
+    pub fn with_announce_sender(mut self, tx: mpsc::Sender<AnnounceEvent>) -> Self {
+        self.announce_tx = Some(tx);
+        self
     }
 
     pub fn stats(&self) -> ResponderStats {
@@ -187,6 +201,9 @@ impl Responder {
                 };
                 let peer = SocketAddr::new(msg.from.ip, port);
                 self.ktable.put_hash(info_hash, &[HashPeer::new(peer)]);
+                if let Some(tx) = &self.announce_tx {
+                    let _ = tx.try_send(AnnounceEvent { info_hash, peer });
+                }
             }
             Q_SAMPLE_INFOHASHES => {
                 self.counters

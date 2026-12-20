@@ -182,6 +182,32 @@ impl DhtClient {
         })
     }
 
+    pub async fn get_peers_with_timeout(
+        &self,
+        addr: SocketAddr,
+        info_hash: Id,
+        timeout: Duration,
+    ) -> Result<GetPeersResult, ClientError> {
+        let res = self
+            .query_with_timeout(
+                addr,
+                Q_GET_PEERS,
+                MsgArgs {
+                    id: self.node_id,
+                    info_hash: Some(info_hash),
+                    want: self.want.clone(),
+                    ..Default::default()
+                },
+                timeout,
+            )
+            .await?;
+        Ok(GetPeersResult {
+            id: response_id(&res.msg)?,
+            values: extract_values(&res.msg),
+            nodes: extract_nodes(&res.msg),
+        })
+    }
+
     pub async fn get_peers_scrape(
         &self,
         addr: SocketAddr,
@@ -379,6 +405,7 @@ mod tests {
                 query_workers: 2,
                 query_queue_size: 16,
                 query_timeout: std::time::Duration::from_secs(2),
+                ..Default::default()
             },
             Arc::clone(&responder),
         )
@@ -428,6 +455,7 @@ mod tests {
                 query_workers: 1,
                 query_queue_size: 8,
                 query_timeout: std::time::Duration::from_secs(2),
+                ..Default::default()
             },
             Arc::clone(&responder),
         )
@@ -453,6 +481,7 @@ mod tests {
                 query_workers: 1,
                 query_queue_size: 8,
                 query_timeout: Duration::from_secs(4),
+                ..Default::default()
             },
             Arc::clone(&responder),
         )
@@ -476,6 +505,18 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(1),
             "expected short timeout (<1s), got {elapsed:?}"
+        );
+
+        let started_gp = std::time::Instant::now();
+        let err_gp = client
+            .get_peers_with_timeout(silent_addr, Id::random(), Duration::from_millis(120))
+            .await
+            .unwrap_err();
+        let elapsed_gp = started_gp.elapsed();
+        assert!(matches!(err_gp, ClientError::Timeout));
+        assert!(
+            elapsed_gp < Duration::from_secs(1),
+            "expected short get_peers timeout (<1s), got {elapsed_gp:?}"
         );
         handle.abort();
     }

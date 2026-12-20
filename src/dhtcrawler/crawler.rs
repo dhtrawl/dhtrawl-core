@@ -8,7 +8,7 @@ use crate::protocol::dht::ktable::{
     HashPeer, KTable, NodeOption, NodeSnapshot, MAX_SAMPLE_INTERVAL_SECS,
     MIN_SAMPLE_INTERVAL_SECS,
 };
-use crate::protocol::dht::responder::Responder;
+use crate::protocol::dht::responder::{AnnounceEvent, Responder};
 use crate::protocol::dht::server::{ClientError, DhtServer};
 use crate::protocol::id::Id;
 use crate::protocol::metainfo::banning;
@@ -183,6 +183,15 @@ pub struct CrawlerCounters {
     frontier_popped_revisit: AtomicU64,
     frontier_revisit_scheduled: AtomicU64,
     frontier_ip_rotations: AtomicU64,
+    v6_sample_dispatched: AtomicU64,
+    v6_sample_ok: AtomicU64,
+    v6_sample_fail: AtomicU64,
+    v6_get_peers_ok: AtomicU64,
+    v6_get_peers_values: AtomicU64,
+    v6_metadata_success: AtomicU64,
+    inbound_direct_peer_enqueued: AtomicU64,
+    inbound_direct_peer_v6_enqueued: AtomicU64,
+    inbound_direct_peer_success: AtomicU64,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -256,6 +265,15 @@ pub struct CrawlerStats {
     pub frontier_popped_revisit: u64,
     pub frontier_revisit_scheduled: u64,
     pub frontier_ip_rotations: u64,
+    pub v6_sample_dispatched: u64,
+    pub v6_sample_ok: u64,
+    pub v6_sample_fail: u64,
+    pub v6_get_peers_ok: u64,
+    pub v6_get_peers_values: u64,
+    pub v6_metadata_success: u64,
+    pub inbound_direct_peer_enqueued: u64,
+    pub inbound_direct_peer_v6_enqueued: u64,
+    pub inbound_direct_peer_success: u64,
 }
 
 impl CrawlerCounters {
@@ -331,6 +349,15 @@ impl CrawlerCounters {
             frontier_popped_revisit: get(&self.frontier_popped_revisit),
             frontier_revisit_scheduled: get(&self.frontier_revisit_scheduled),
             frontier_ip_rotations: get(&self.frontier_ip_rotations),
+            v6_sample_dispatched: get(&self.v6_sample_dispatched),
+            v6_sample_ok: get(&self.v6_sample_ok),
+            v6_sample_fail: get(&self.v6_sample_fail),
+            v6_get_peers_ok: get(&self.v6_get_peers_ok),
+            v6_get_peers_values: get(&self.v6_get_peers_values),
+            v6_metadata_success: get(&self.v6_metadata_success),
+            inbound_direct_peer_enqueued: get(&self.inbound_direct_peer_enqueued),
+            inbound_direct_peer_v6_enqueued: get(&self.inbound_direct_peer_v6_enqueued),
+            inbound_direct_peer_success: get(&self.inbound_direct_peer_success),
         }
     }
 }
@@ -364,6 +391,7 @@ pub struct Crawler {
     discovered_rx: Arc<Mutex<Option<mpsc::Receiver<DiscoveredNode>>>>,
     get_peers_rx: Arc<Mutex<Option<mpsc::Receiver<HashRequest>>>>,
     metadata_rx: Arc<Mutex<Option<mpsc::Receiver<MetadataRequest>>>>,
+    announce_rx: Arc<Mutex<Option<mpsc::Receiver<AnnounceEvent>>>>,
 }
 
 impl Crawler {
@@ -372,10 +400,16 @@ impl Crawler {
     ) -> Result<(Self, mpsc::Receiver<DiscoveredTorrent>), std::io::Error> {
         let node_id = Id::random_with_client_suffix();
         let ktable = Arc::new(KTable::new(node_id));
-        let responder = Arc::new(Responder::new(node_id, Arc::clone(&ktable)));
-        let server = DhtServer::bind(&config.dht_server, responder).await?;
-        let client = DhtClient::new(server.clone(), node_id, config.allow_ipv6);
         let scaling = config.scaling_factor.max(1);
+        let (announce_tx, announce_rx) = mpsc::channel(200 * scaling);
+        let responder =
+            Arc::new(Responder::new(node_id, Arc::clone(&ktable)).with_announce_sender(announce_tx));
+        let mut server_config = config.dht_server.clone();
+        if config.allow_ipv6 {
+            server_config.enable_ipv6 = true;
+        }
+        let server = DhtServer::bind(&server_config, responder).await?;
+        let client = DhtClient::new(server.clone(), node_id, config.allow_ipv6);
         let requester = MetadataRequester::new(RequesterConfig {
             request_timeout: config.metadata_requester_timeout,
             max_concurrent_requests: (85 * scaling).clamp(64, 850),
@@ -423,6 +457,7 @@ impl Crawler {
                 discovered_rx: Arc::new(Mutex::new(Some(discovered_rx))),
                 get_peers_rx: Arc::new(Mutex::new(Some(get_peers_rx))),
                 metadata_rx: Arc::new(Mutex::new(Some(metadata_rx))),
+                announce_rx: Arc::new(Mutex::new(Some(announce_rx))),
             },
             output_rx,
         ))
@@ -464,6 +499,11 @@ impl Crawler {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        let announce_rx = self
+            .announce_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         let mut handles = Vec::new();
         let inner = Arc::clone(&self.inner);
 
@@ -490,6 +530,13 @@ impl Crawler {
         }
         if let Some(rx) = metadata_rx {
             handles.extend(spawn_metadata_workers(
+                Arc::clone(&inner),
+                rx,
+                shutdown.clone(),
+            ));
+        }
+        if let Some(rx) = announce_rx {
+            handles.push(spawn_announce_loop(
                 Arc::clone(&inner),
                 rx,
                 shutdown.clone(),
@@ -779,10 +826,20 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
     if !node.is_sample_info_hashes_candidate(SystemTime::now()) {
         return;
     }
+    let is_v6 = node.addr.is_ipv6();
+    if is_v6 {
+        inner
+            .counters
+            .v6_sample_dispatched
+            .fetch_add(1, Ordering::Relaxed);
+    }
     let target = inner.current_sought_id();
     match inner.client.sample_infohashes(node.addr, target).await {
         Ok(res) => {
             inner.counters.sample_ok.fetch_add(1, Ordering::Relaxed);
+            if is_v6 {
+                inner.counters.v6_sample_ok.fetch_add(1, Ordering::Relaxed);
+            }
             let sample_len = res.samples.len() as u64;
             inner
                 .counters
@@ -882,6 +939,12 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
         }
         Err(ClientError::Krpc(_)) => {
             inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
+            if is_v6 {
+                inner
+                    .counters
+                    .v6_sample_fail
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             inner
                 .counters
                 .sample_fail_krpc
@@ -894,6 +957,12 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
         }
         Err(err) => {
             inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
+            if is_v6 {
+                inner
+                    .counters
+                    .v6_sample_fail
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             if matches!(err, ClientError::Timeout) {
                 inner
                     .counters
@@ -912,6 +981,13 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
 }
 
 async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
+    let is_v6 = node.addr.is_ipv6();
+    if is_v6 {
+        inner
+            .counters
+            .v6_sample_dispatched
+            .fetch_add(1, Ordering::Relaxed);
+    }
     let target = inner.current_sought_id();
     match inner
         .client
@@ -920,6 +996,9 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
     {
         Ok(res) => {
             inner.counters.sample_ok.fetch_add(1, Ordering::Relaxed);
+            if is_v6 {
+                inner.counters.v6_sample_ok.fetch_add(1, Ordering::Relaxed);
+            }
             let sample_len = res.samples.len() as u64;
             inner
                 .counters
@@ -998,6 +1077,12 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
         }
         Err(ClientError::Krpc(_)) => {
             inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
+            if is_v6 {
+                inner
+                    .counters
+                    .v6_sample_fail
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             inner
                 .counters
                 .sample_fail_krpc
@@ -1005,6 +1090,12 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
         }
         Err(err) => {
             inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
+            if is_v6 {
+                inner
+                    .counters
+                    .v6_sample_fail
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             if matches!(err, ClientError::Timeout) {
                 inner
                     .counters
@@ -1254,9 +1345,19 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
         }
         return;
     };
-    match inner.client.get_peers(node_addr, req.info_hash).await {
+    match inner
+        .client
+        .get_peers_with_timeout(node_addr, req.info_hash, inner.config.get_peers_timeout)
+        .await
+    {
         Ok(res) => {
             inner.counters.get_peers_ok.fetch_add(1, Ordering::Relaxed);
+            if node_addr.is_ipv6() {
+                inner
+                    .counters
+                    .v6_get_peers_ok
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             if !inner.config.frontier_mode || inner.ktable.node_count() < FRONTIER_KTABLE_TARGET {
                 inner
                     .ktable
@@ -1320,6 +1421,13 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                 .counters
                 .get_peers_values
                 .fetch_add(values.len() as u64, Ordering::Relaxed);
+            let v6_values = values.iter().filter(|p| p.is_ipv6()).count() as u64;
+            if v6_values > 0 {
+                inner
+                    .counters
+                    .v6_get_peers_values
+                    .fetch_add(v6_values, Ordering::Relaxed);
+            }
             let hash_peers: Vec<HashPeer> = values.iter().map(|p| HashPeer::new(*p)).collect();
             inner.ktable.put_hash(req.info_hash, &hash_peers);
             let should_send = if req.retries > 0 {
@@ -1452,7 +1560,7 @@ async fn fetch_metadata_request(
             match result {
                 Ok(resp) => {
                     set.abort_all();
-                    return Some(resp);
+                    return Some((peer, resp));
                 }
                 Err(err) => {
                     match &err {
@@ -1491,8 +1599,8 @@ async fn fetch_metadata_request(
         }
     };
 
-    let resp = match tokio::time::timeout(budget, race).await {
-        Ok(Some(resp)) => resp,
+    let (winning_peer, resp) = match tokio::time::timeout(budget, race).await {
+        Ok(Some(pair)) => pair,
         Ok(None) => {
             inner.counters.metadata_all_peers_failed.fetch_add(1, Ordering::Relaxed);
             return None;
@@ -1507,6 +1615,13 @@ async fn fetch_metadata_request(
         inner.counters.metadata_banned.fetch_add(1, Ordering::Relaxed);
         debug!(info_hash = %req.info_hash, error = %err, "banned metadata");
         return None;
+    }
+
+    if winning_peer.is_ipv6() {
+        inner
+            .counters
+            .v6_metadata_success
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     let mut scrape = None;
@@ -1571,6 +1686,12 @@ fn spawn_metadata_workers(
                             .metadata_retry_success
                             .fetch_add(1, Ordering::Relaxed);
                     }
+                    if req.node.is_none() {
+                        inner
+                            .counters
+                            .inbound_direct_peer_success
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
                     let _ = inner.output_tx.send(torrent).await;
                 } else {
                     inner.counters.metadata_failed.fetch_add(1, Ordering::Relaxed);
@@ -1603,6 +1724,71 @@ fn spawn_metadata_workers(
     handles
 }
 
+fn spawn_announce_loop(
+    inner: Arc<Inner>,
+    mut rx: mpsc::Receiver<AnnounceEvent>,
+    shutdown: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                recv = rx.recv() => {
+                    let Some(ev) = recv else { return };
+                    if !valid_peer_addr(ev.peer, inner.config.allow_ipv6) {
+                        continue;
+                    }
+                    let (_, ig_rot) = inner.ignore_hashes.test_and_add_with_rotation(ev.info_hash);
+                    if ig_rot {
+                        inner
+                            .counters
+                            .ignore_hashes_rotations
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    let (seen, rot) = inner.metadata_seen.test_and_add_with_rotation(ev.info_hash);
+                    if rot {
+                        inner
+                            .counters
+                            .metadata_seen_rotations
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    if seen {
+                        inner
+                            .counters
+                            .metadata_duplicate_skipped
+                            .fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    let req = MetadataRequest {
+                        info_hash: ev.info_hash,
+                        node: None,
+                        peers: vec![ev.peer],
+                        alt_nodes: Vec::new(),
+                        retries: 0,
+                    };
+                    if inner.metadata_tx.try_send(req).is_ok() {
+                        inner
+                            .counters
+                            .inbound_direct_peer_enqueued
+                            .fetch_add(1, Ordering::Relaxed);
+                        if ev.peer.is_ipv6() {
+                            inner
+                                .counters
+                                .inbound_direct_peer_v6_enqueued
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
+                    } else {
+                        inner
+                            .counters
+                            .hash_queue_dropped
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1623,6 +1809,7 @@ mod tests {
             query_workers: 2,
             query_queue_size: 16,
             query_timeout: Duration::from_secs(2),
+            ..Default::default()
         };
         Crawler::bind(config).await.unwrap()
     }
@@ -1763,5 +1950,182 @@ mod tests {
         assert_eq!(res.meta_info.total_length(), 12345);
         assert_eq!(res.node, None);
         peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn inbound_ipv6_announce_peer_fetches_metadata_and_records_v6_counters() {
+        let mut config = CrawlerConfig::default();
+        config.scaling_factor = 1;
+        config.allow_ipv6 = true;
+        config.bootstrap_nodes = Vec::new();
+        config.dht_server = ServerConfig {
+            addr: "127.0.0.1:0".parse().unwrap(),
+            enable_ipv6: true,
+            query_workers: 2,
+            query_queue_size: 16,
+            query_timeout: Duration::from_secs(2),
+        };
+        let (crawler, mut output_rx) = Crawler::bind(config).await.unwrap();
+        let Some(v6_dht_addr) = crawler.server().local_addr_v6() else {
+            // Skip if host kernel has IPv6 disabled.
+            return;
+        };
+        let shutdown = CancellationToken::new();
+        let handles = crawler.start(shutdown.clone());
+
+        let info_bytes = b"d6:lengthi12345e4:name8:test.bin12:piece lengthi16384e6:pieces20:01234567890123456789ee".to_vec();
+        let mut hasher = Sha1::new();
+        hasher.update(&info_bytes);
+        let info_hash = Id(hasher.finalize().into());
+        let peer_id = Id([0x55; 20]);
+
+        let listener = TcpListener::bind("[::1]:0").await.unwrap();
+        let peer_port = listener.local_addr().unwrap().port();
+        let metadata = info_bytes.clone();
+        let peer_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hs = [0u8; 68];
+            stream.read_exact(&mut hs).await.unwrap();
+            let mut response = Vec::new();
+            response.extend_from_slice(b"\x13BitTorrent protocol");
+            response.extend_from_slice(&new_peer_extension_bits(&[
+                EXTENSION_ID_DHT,
+                EXTENSION_ID_LTEP,
+            ]));
+            response.extend_from_slice(&info_hash.0);
+            response.extend_from_slice(&peer_id.0);
+            stream.write_all(&response).await.unwrap();
+
+            let mut len = [0u8; 4];
+            stream.read_exact(&mut len).await.unwrap();
+            let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
+            stream.read_exact(&mut body).await.unwrap();
+
+            let mut dict = std::collections::BTreeMap::new();
+            let mut m = std::collections::BTreeMap::new();
+            m.insert(
+                std::borrow::Cow::Borrowed(b"ut_metadata".as_slice()),
+                bendy::value::Value::Integer(1),
+            );
+            dict.insert(
+                std::borrow::Cow::Borrowed(b"m".as_slice()),
+                bendy::value::Value::Dict(m),
+            );
+            dict.insert(
+                std::borrow::Cow::Borrowed(b"metadata_size".as_slice()),
+                bendy::value::Value::Integer(metadata.len() as i64),
+            );
+            let mut enc = bendy::encoding::Encoder::new();
+            enc.emit(&bendy::value::Value::Dict(dict)).unwrap();
+            let payload = enc.get_output().unwrap();
+            let mut frame = Vec::new();
+            frame.extend_from_slice(&((2 + payload.len()) as u32).to_be_bytes());
+            frame.push(EXTENSION_ID_LTEP);
+            frame.push(0);
+            frame.extend_from_slice(&payload);
+            stream.write_all(&frame).await.unwrap();
+
+            let n_pieces = metadata.len().div_ceil(16 * 1024);
+            for _ in 0..n_pieces {
+                let mut len = [0u8; 4];
+                stream.read_exact(&mut len).await.unwrap();
+                let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
+                stream.read_exact(&mut body).await.unwrap();
+            }
+            for (piece, chunk) in metadata.chunks(16 * 1024).enumerate() {
+                let mut dict = std::collections::BTreeMap::new();
+                dict.insert(
+                    std::borrow::Cow::Borrowed(b"msg_type".as_slice()),
+                    bendy::value::Value::Integer(1),
+                );
+                dict.insert(
+                    std::borrow::Cow::Borrowed(b"piece".as_slice()),
+                    bendy::value::Value::Integer(piece as i64),
+                );
+                let mut enc = bendy::encoding::Encoder::new();
+                enc.emit(&bendy::value::Value::Dict(dict)).unwrap();
+                let header = enc.get_output().unwrap();
+                let body_len = 2 + header.len() + chunk.len();
+                let mut frame = Vec::new();
+                frame.extend_from_slice(&(body_len as u32).to_be_bytes());
+                frame.push(EXTENSION_ID_LTEP);
+                frame.push(1);
+                frame.extend_from_slice(&header);
+                frame.extend_from_slice(chunk);
+                stream.write_all(&frame).await.unwrap();
+            }
+        });
+
+        // Step 1: send get_peers over IPv6 UDP to obtain a valid announce token.
+        let udp = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+        let sender_id = Id::random();
+        let gp = crate::protocol::dht::msg::Msg {
+            q: Some(crate::protocol::dht::Q_GET_PEERS.to_string()),
+            a: Some(crate::protocol::dht::msg::MsgArgs {
+                id: sender_id,
+                info_hash: Some(info_hash),
+                ..Default::default()
+            }),
+            t: b"gp".to_vec(),
+            y: crate::protocol::dht::Y_QUERY.to_string(),
+            ..Default::default()
+        };
+        udp.send_to(&gp.encode().unwrap(), v6_dht_addr)
+            .await
+            .unwrap();
+        let mut buf = [0u8; 4096];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), udp.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let gp_res = crate::protocol::dht::msg::Msg::decode(&buf[..n]).unwrap();
+        let token = gp_res.r.unwrap().token.unwrap();
+
+        // Step 2: send announce_peer over IPv6 UDP pointing to our [::1] TCP peer.
+        let ann = crate::protocol::dht::msg::Msg {
+            q: Some(crate::protocol::dht::Q_ANNOUNCE_PEER.to_string()),
+            a: Some(crate::protocol::dht::msg::MsgArgs {
+                id: sender_id,
+                info_hash: Some(info_hash),
+                token,
+                port: Some(peer_port as i64),
+                implied_port: false,
+                ..Default::default()
+            }),
+            t: b"an".to_vec(),
+            y: crate::protocol::dht::Y_QUERY.to_string(),
+            ..Default::default()
+        };
+        udp.send_to(&ann.encode().unwrap(), v6_dht_addr)
+            .await
+            .unwrap();
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), udp.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let ann_res = crate::protocol::dht::msg::Msg::decode(&buf[..n]).unwrap();
+        assert_eq!(ann_res.y, crate::protocol::dht::Y_RESPONSE);
+
+        // Step 3: verify the crawler automatically fetches metadata over IPv6 TCP and emits DiscoveredTorrent.
+        let torrent = tokio::time::timeout(Duration::from_secs(3), output_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(torrent.info_hash, info_hash);
+        assert_eq!(torrent.meta_info.name, "test.bin");
+        assert_eq!(torrent.node, None);
+
+        peer_task.await.unwrap();
+        let stats = crawler.counters().snapshot();
+        assert_eq!(stats.inbound_direct_peer_enqueued, 1);
+        assert_eq!(stats.inbound_direct_peer_v6_enqueued, 1);
+        assert_eq!(stats.inbound_direct_peer_success, 1);
+        assert_eq!(stats.v6_metadata_success, 1);
+        assert_eq!(crawler.server().responder().stats().inbound_announce_peer_valid, 1);
+
+        shutdown.cancel();
+        for h in handles {
+            h.abort();
+        }
     }
 }

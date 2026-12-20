@@ -56,6 +56,8 @@ struct CrawlArgs {
     meta_info_timeout_ms: Option<u64>,
     #[arg(long)]
     dht_query_timeout_ms: Option<u64>,
+    #[arg(long, help = "Override get_peers DHT query timeout in ms")]
+    get_peers_timeout_ms: Option<u64>,
     #[arg(long, help = "Override Frontier direct sample_infohashes timeout in ms")]
     frontier_sample_timeout_ms: Option<u64>,
     #[arg(long, help = "Override Frontier queue capacity")]
@@ -557,7 +559,12 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
         config.meta_info_timeout = Duration::from_millis(ms.max(1));
     }
     if let Some(ms) = args.dht_query_timeout_ms {
-        config.dht_server.query_timeout = Duration::from_millis(ms.max(1));
+        let d = Duration::from_millis(ms.max(1));
+        config.dht_server.query_timeout = d;
+        config.get_peers_timeout = d;
+    }
+    if let Some(ms) = args.get_peers_timeout_ms {
+        config.get_peers_timeout = Duration::from_millis(ms.max(1));
     }
     if let Some(ms) = args.frontier_sample_timeout_ms {
         config.frontier_sample_timeout = Duration::from_millis(ms.max(1));
@@ -574,9 +581,14 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     if !args.bootstrap.is_empty() {
         config.bootstrap_nodes = args.bootstrap.clone();
     }
+    let get_peers_timeout_ms = config.get_peers_timeout.as_millis() as u64;
     let (crawler, mut rx) = Crawler::bind(config)
         .await
         .map_err(|e| format!("failed to bind crawler: {e}"))?;
+    let listen_v6 = crawler
+        .server()
+        .local_addr_v6()
+        .map(|a| a.to_string());
     let shutdown = CancellationToken::new();
     let counters = crawler.counters();
     let ktable = crawler.ktable();
@@ -705,7 +717,9 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             "actual_duration_secs": elapsed,
             "scaling_factor": args.scaling_factor,
             "listen": args.listen.to_string(),
+            "listen_v6": listen_v6,
             "allow_ipv6": args.allow_ipv6,
+            "get_peers_timeout_ms": get_peers_timeout_ms,
             "torrents": total_torrents,
             "unique_torrents": unique_hashes.len(),
             "duplicate_torrents": total_torrents.saturating_sub(unique_hashes.len() as u64),
