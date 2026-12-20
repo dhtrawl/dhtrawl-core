@@ -1257,9 +1257,11 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
     match inner.client.get_peers(node_addr, req.info_hash).await {
         Ok(res) => {
             inner.counters.get_peers_ok.fetch_add(1, Ordering::Relaxed);
-            inner
-                .ktable
-                .put_node(res.id, node_addr, &[NodeOption::Responded]);
+            if !inner.config.frontier_mode || inner.ktable.node_count() < FRONTIER_KTABLE_TARGET {
+                inner
+                    .ktable
+                    .put_node(res.id, node_addr, &[NodeOption::Responded]);
+            }
             let res_nodes = res.nodes;
             inner
                 .send_discovered_nodes(res_nodes.clone().into_iter().map(|n| (n.id, n.addr)))
