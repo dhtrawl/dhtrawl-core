@@ -28,6 +28,8 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-18 | `b30b1c2` (Phase 1c) | 30min | same (1800s) | **23.51** (42,322 unique, tail 15.47) | kept (≥ 22.12 baseline; `old_ping_skip=0`) |
 | 2026-12-18 | `78309ad` (Phase 2) | 120s ×2 | same (SampleFrontier + direct sample + Splider) | **42.07** (5,053) / **43.14** (5,177) | kept (93.0% new hashes, `udp_rcvbuf_errors` delta 0) |
 | 2026-12-18 | `78309ad` (Phase 2) | 30min | same (1800s) | **46.66** (83,988 unique, tail 44.84) | **kept (new best 30min baseline, +110.9% vs 22.12)** |
+| 2026-12-19 | `78309ad` (Phase 2) | 4h | same (14400s) | **39.35** (566,650 unique; last hour 30.8) | kept (3.07× v0.2.12 4h) |
+| 2026-12-19 | `78309ad` (Phase 2) | 24h | same (86400s, 1426 × 60s samples) | **19.75** (1,706,336 unique; last hour 9.6) | **kept (new best 24h baseline, 2.91× v0.2.9)** |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
@@ -277,6 +279,9 @@ Decoupled the KTable routing table from the BEP-51 cross-keyspace sampling front
 
 - **120s ×2**: **42.07 torrents/s (5,053 unique, peak RSS 123.9 MiB)** and **43.14 torrents/s (5,177 unique, peak RSS 144.4 MiB)**; **93.0%** new-hash rate, 90% fewer pings, `udp_rcvbuf_errors` delta **0**.
 - **1800s**: **46.66 torrents/s (83,988 unique, +110.9% vs 22.12/s baseline)**, tail holding **44.84 torrents/s** (eliminated the t≈600s cliff; **2.9×** the previous 15.47/s tail); `sample_ok=70,311`, `sample_hashes_new=770,617` (84.6% new), `get_peers_ok=1,512,127`, `ping=6,426/785` (**96.5%** reduction); CPU 75.7%, peak RSS **163.3 MiB** (ending 147.4 MiB, flat ~150 MiB), `udp_rcvbuf_errors` delta **0**.
+- **4h** (raw data [`docs/data/phase2-4h.json`](./data/phase2-4h.json)): **39.35 torrents/s (566,650 unique, 3.07× v0.2.12 4h 12.83)**; hourly 44.4 → 44.9 → 37.5 → 30.8, last 5 min 27.9; CPU 62.0%, peak RSS 188.7 MiB; `sample_fallback_total=0`, `ktable_rejected=889`.
+- **24h** (raw data [`docs/data/phase2-24h.json`](./data/phase2-24h.json)): **19.75 torrents/s (1,706,336 unique, 2.91× v0.2.9's 6.78)**; hourly 50.6 → 41.1 → 33.5 → 27.8 → … → 9.6 (hour 24), last 5 min 9.05; CPU 37.2%, peak RSS 239.2 MiB. `sample_ok` 2,153,701 / dispatched 6,199,960 (34.7%), `sample_fail_timeout` 3,967,182 (98% of failures), `metadata_success` 1,706,336 / processed 11,876,660, `IgnoreHashes` rotations 4, `frontier_dropped_full` 177,638,447, `sample_fallback_total` still 0.
+- **Decay remains**: 4h falls 44.9 → 30.8 and 24h 50.6 → 9.6 — upstream `sample_ok/s` erosion (4s timeouts pinning `sample_sem=200` 86%→89%) plus falling per-sample freshness (4.5M new hashes in the first 4h). Phase 2.5 targets this with a 2s sampling short timeout and a shallower Frontier queue.
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}

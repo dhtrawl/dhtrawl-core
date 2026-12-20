@@ -28,6 +28,8 @@
 | 2026-12-18 | `b30b1c2` (Phase 1c) | 30min | 同上（1800s） | **23.51**（42,322 unique，末段 15.47） | kept（≥ 22.12 基线，`old_ping_skip=0`） |
 | 2026-12-18 | `78309ad` (Phase 2) | 120s ×2 | 同上（SampleFrontier + 直采 + Splider） | **42.07**（5,053） / **43.14**（5,177） | kept（新 hash 占比 93.0%，`udp_rcvbuf_errors` 增量 0） |
 | 2026-12-18 | `78309ad` (Phase 2) | 30min | 同上（1800s） | **46.66**（83,988 unique，末段 44.84） | **kept（新最佳 30min 基线，+110.9% vs 22.12）** |
+| 2026-12-19 | `78309ad` (Phase 2) | 4h | 同上（14400s） | **39.35**（566,650 unique；末小时 30.8） | kept（v0.2.12 4h 的 3.07×） |
+| 2026-12-19 | `78309ad` (Phase 2) | 24h | 同上（86400s，60s 分桶 1426 样本） | **19.75**（1,706,336 unique；末小时 9.6） | **kept（新最佳 24h 基线，2.91× v0.2.9）** |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 
@@ -277,6 +279,9 @@
 
 - **120s ×2**：**42.07 条/s（5,053 unique，峰值 RSS 123.9 MiB）**、**43.14 条/s（5,177 unique，峰值 RSS 144.4 MiB）**；新 hash 占比 **93.0%**，`ping` 削减 90%，`udp_rcvbuf_errors` 增量 **0**。
 - **1800s**：**46.66 条/s（83,988 unique，较 22.12/s 基线 +110.9%）**，末段维持 **44.84 条/s**（消除 t≈600s 断崖，为旧版末段 15.47/s 的 **2.9 倍**）；`sample_ok=70,311`，`sample_hashes_new=770,617`（新 hash 占比 84.6%），`get_peers_ok=1,512,127`，`ping=6,426/785`（削减 **96.5%**）；CPU 75.7%，峰值 RSS **163.3 MiB**（结束 147.4 MiB，后半程平稳 ~150 MiB），`udp_rcvbuf_errors` 增量 **0**。
+- **4h**（原始数据 [`docs/data/phase2-4h.json`](./data/phase2-4h.json)）：**39.35 条/s（566,650 unique，为 v0.2.12 4h 12.83 的 3.07×）**；逐小时 44.4 → 44.9 → 37.5 → 30.8，末 5 分钟 27.9；CPU 62.0%，峰值 RSS 188.7 MiB；`sample_fallback_total=0`，`ktable_rejected=889`。
+- **24h**（原始数据 [`docs/data/phase2-24h.json`](./data/phase2-24h.json)）：**19.75 条/s（1,706,336 unique，2.91× v0.2.9 的 6.78）**；逐小时 50.6 → 41.1 → 33.5 → 27.8 → … → 9.6（第 24 小时），末 5 分钟 9.05；CPU 37.2%，峰值 RSS 239.2 MiB。`sample_ok` 2,153,701 / 派发 6,199,960（34.7%），`sample_fail_timeout` 3,967,182（占 fail 98%），`metadata_success` 1,706,336 / processed 11,876,660，`IgnoreHashes` 轮换 4 次，`frontier_dropped_full` 177,638,447，`sample_fallback_total` 仍为 0。
+- **衰减仍在**：4h 从 44.9 掉到 30.8、24h 从 50.6 掉到 9.6 —— 上游 `sample_ok/s` 滑坡（4s 超时把 `sample_sem=200` 占满 86%→89%）叠加单样本新鲜度下降（前 4h 采出 450 万新 hash）。下一步 Phase 2.5 计划用 2s 采样短超时 + 更浅的 Frontier 队列针对修复。
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}

@@ -158,6 +158,7 @@
 - 新建 `src/dhtcrawler/frontier.rs`：`SampleFrontier`（32,768 有界队列 + 8,192 BEP-51 复采最小堆 + 4M/6h 原地复用 IP Bloom Filter ~14.4 MiB）与 `SpliderTargetGen`（16-bit 位反转前缀轮巡）。
 - 所有响应带回的新节点绕过 `KTable::would_accept` 直接入队，跳过前置 `ping` 直发 `sample_infohashes`（一包三用），KTable 维持轻量（≤2,048）服务 `get_peers` 与低水位补给；保留 `--legacy-ktable-mode` 对照开关。
 - 实测：120s ×2 **42.07 / 43.14 条/s**；1800s **46.66 条/s（83,988 unique，+110.9% vs 22.12 基线，末段 44.84/s，彻底消除 t≈600s 断崖）**，峰值 RSS **163.3 MiB**（平稳 ~150 MiB），`ping` 削减 96.5%，`udp_rcvbuf_errors` 增量 0。
+- 长跑验证：4h **39.35 条/s（566,650 unique，逐小时 44.4→44.9→37.5→30.8）**；24h **19.75 条/s（1,706,336 unique，2.91× v0.2.9，逐小时 50.6→…→9.6，末 5 分钟 9.05）**，CPU 37.2%，峰值 RSS 239.2 MiB，`sample_fallback_total=0`。衰减尚未消除（上游 `sample_ok/s` 与单样本新鲜度下滑），下一步 Phase 2.5。原始数据：`docs/data/phase2-4h.json`、`docs/data/phase2-24h.json`。
 
 ## 无效与回退方向
 

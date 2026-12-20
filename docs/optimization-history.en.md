@@ -158,6 +158,7 @@ Eliminated single-origin KTable rejection (`ktable_rejected > 1,000/s`) and the 
 - Added `src/dhtcrawler/frontier.rs`: `SampleFrontier` (32,768 bounded queue + 8,192 BEP-51 revisit min-heap + 4M/6h in-place rotating IP Bloom filter ~14.4 MiB) and `SpliderTargetGen` (16-bit bit-reversal prefix sweeping).
 - Newly discovered nodes bypass `KTable::would_accept` and pre-sampling `ping`, receiving direct `sample_infohashes` probes (liveness + sampling + routing expansion in one UDP packet); KTable stays lightweight (≤2,048 nodes) for `get_peers` and low-water refill, with `--legacy-ktable-mode` preserved for A/B comparison.
 - Results: 120s ×2 **42.07 / 43.14 torrents/s**; 1800s **46.66 torrents/s (83,988 unique, +110.9% vs 22.12 baseline, tail 44.84/s — cliff eliminated)**, peak RSS **163.3 MiB** (flat ~150 MiB), 96.5% fewer pings, `udp_rcvbuf_errors` delta 0.
+- Long runs: 4h **39.35 torrents/s (566,650 unique, hourly 44.4→44.9→37.5→30.8)**; 24h **19.75 torrents/s (1,706,336 unique, 2.91× v0.2.9, hourly 50.6→…→9.6, last 5 min 9.05)**, CPU 37.2%, peak RSS 239.2 MiB, `sample_fallback_total=0`. Decay remains (upstream `sample_ok/s` and per-sample freshness erosion); next is Phase 2.5. Raw data: `docs/data/phase2-4h.json`, `docs/data/phase2-24h.json`.
 
 ## Ineffective and rollback directions
 
