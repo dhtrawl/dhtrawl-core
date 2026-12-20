@@ -1,3 +1,4 @@
+use crate::dhtcrawler::frontier::{DEFAULT_FRONTIER_LIFO, DEFAULT_FRONTIER_QUEUE_CAP};
 use crate::protocol::dht::server::ServerConfig;
 use std::time::Duration;
 
@@ -19,6 +20,8 @@ pub struct CrawlerConfig {
     pub metadata_requester_timeout: Duration,
     pub frontier_mode: bool,
     pub frontier_sample_timeout: Duration,
+    pub frontier_queue_cap: usize,
+    pub frontier_lifo: bool,
 }
 
 impl Default for CrawlerConfig {
@@ -38,6 +41,8 @@ impl Default for CrawlerConfig {
             metadata_requester_timeout: Duration::from_secs(6),
             frontier_mode: true,
             frontier_sample_timeout: DEFAULT_FRONTIER_SAMPLE_TIMEOUT,
+            frontier_queue_cap: DEFAULT_FRONTIER_QUEUE_CAP,
+            frontier_lifo: DEFAULT_FRONTIER_LIFO,
         }
     }
 }

@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const DEFAULT_FRONTIER_QUEUE_CAP: usize = 32_768;
+pub const DEFAULT_FRONTIER_QUEUE_CAP: usize = 4_096;
+pub const DEFAULT_FRONTIER_LIFO: bool = true;
 pub const DEFAULT_REVISIT_HEAP_CAP: usize = 8_192;
 pub const DEFAULT_VISITED_IP_CAP: usize = 4_000_000;
 pub const DEFAULT_VISITED_IP_FP_RATE: f64 = 0.001;
@@ -194,6 +195,7 @@ pub struct PopBatch {
 struct FrontierInner {
     queue: VecDeque<(Id, SocketAddr)>,
     max_queue: usize,
+    lifo: bool,
     revisit: BinaryHeap<Reverse<RevisitEntry>>,
     max_revisit: usize,
     visited_ips: RotatingIpFilter,
@@ -206,8 +208,21 @@ pub struct SampleFrontier {
 
 impl SampleFrontier {
     pub fn new_default() -> Self {
-        Self::new(
+        Self::new_with_order(
             DEFAULT_FRONTIER_QUEUE_CAP,
+            DEFAULT_FRONTIER_LIFO,
+            DEFAULT_REVISIT_HEAP_CAP,
+            DEFAULT_VISITED_IP_CAP,
+            DEFAULT_VISITED_IP_FP_RATE,
+            DEFAULT_VISITED_IP_ROTATION,
+            Box::new(Instant::now),
+        )
+    }
+
+    pub fn new_configured(max_queue: usize, lifo: bool) -> Self {
+        Self::new_with_order(
+            max_queue,
+            lifo,
             DEFAULT_REVISIT_HEAP_CAP,
             DEFAULT_VISITED_IP_CAP,
             DEFAULT_VISITED_IP_FP_RATE,
@@ -224,11 +239,32 @@ impl SampleFrontier {
         visited_ip_rotation: Duration,
         now: Box<dyn Fn() -> Instant + Send + Sync>,
     ) -> Self {
+        Self::new_with_order(
+            max_queue,
+            false,
+            max_revisit,
+            visited_ip_cap,
+            visited_ip_fp_rate,
+            visited_ip_rotation,
+            now,
+        )
+    }
+
+    pub fn new_with_order(
+        max_queue: usize,
+        lifo: bool,
+        max_revisit: usize,
+        visited_ip_cap: usize,
+        visited_ip_fp_rate: f64,
+        visited_ip_rotation: Duration,
+        now: Box<dyn Fn() -> Instant + Send + Sync>,
+    ) -> Self {
         let init_now = now();
         Self {
             inner: Mutex::new(FrontierInner {
                 queue: VecDeque::with_capacity(max_queue.min(4096)),
                 max_queue: max_queue.max(1),
+                lifo,
                 revisit: BinaryHeap::new(),
                 max_revisit,
                 visited_ips: RotatingIpFilter::new(
@@ -310,7 +346,12 @@ impl SampleFrontier {
         }
 
         while nodes.len() < limit {
-            let Some((id, addr)) = inner.queue.pop_front() else {
+            let next = if inner.lifo {
+                inner.queue.pop_back()
+            } else {
+                inner.queue.pop_front()
+            };
+            let Some((id, addr)) = next else {
                 break;
             };
             nodes.push(FrontierNode {
@@ -500,5 +541,31 @@ mod tests {
         assert_eq!(u16::from_be_bytes([t1.0[0], t1.0[1]]), 0x8000);
         assert_eq!(u16::from_be_bytes([t2.0[0], t2.0[1]]), 0x4000);
         assert_eq!(u16::from_be_bytes([t3.0[0], t3.0[1]]), 0xC000);
+    }
+
+    #[test]
+    fn frontier_lifo_pops_newest_discovered_first() {
+        let frontier = SampleFrontier::new_with_order(
+            8,
+            true,
+            4,
+            100,
+            0.001,
+            Duration::from_secs(3600),
+            Box::new(Instant::now),
+        );
+        frontier.push_discovered(
+            [
+                (Id([1; 20]), addr(8, 8, 3, 1)),
+                (Id([2; 20]), addr(8, 8, 3, 2)),
+                (Id([3; 20]), addr(8, 8, 3, 3)),
+            ],
+            false,
+            |_| true,
+        );
+        let batch = frontier.pop_batch(2);
+        assert_eq!(batch.fresh, 2);
+        assert_eq!(batch.nodes[0].id, Id([3; 20]));
+        assert_eq!(batch.nodes[1].id, Id([2; 20]));
     }
 }

@@ -403,7 +403,10 @@ impl Crawler {
                 METADATA_SEEN_ROTATION,
                 Box::new(Instant::now),
             ),
-            frontier: SampleFrontier::new_default(),
+            frontier: SampleFrontier::new_configured(
+                config.frontier_queue_cap,
+                config.frontier_lifo,
+            ),
             target_gen: SpliderTargetGen::new(),
             output_tx,
             discovered_tx,

@@ -58,6 +58,12 @@ struct CrawlArgs {
     dht_query_timeout_ms: Option<u64>,
     #[arg(long, help = "Override Frontier direct sample_infohashes timeout in ms")]
     frontier_sample_timeout_ms: Option<u64>,
+    #[arg(long, help = "Override Frontier queue capacity")]
+    frontier_queue_cap: Option<usize>,
+    #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
+    frontier_lifo: bool,
+    #[arg(long, help = "Use FIFO pop order for Frontier fresh queue")]
+    frontier_fifo: bool,
     #[arg(long, help = "Use legacy KTable-only sampling mode instead of SampleFrontier")]
     legacy_ktable_mode: bool,
     #[arg(long)]
@@ -555,6 +561,15 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     }
     if let Some(ms) = args.frontier_sample_timeout_ms {
         config.frontier_sample_timeout = Duration::from_millis(ms.max(1));
+    }
+    if let Some(cap) = args.frontier_queue_cap {
+        config.frontier_queue_cap = cap.max(1);
+    }
+    if args.frontier_lifo {
+        config.frontier_lifo = true;
+    }
+    if args.frontier_fifo {
+        config.frontier_lifo = false;
     }
     if !args.bootstrap.is_empty() {
         config.bootstrap_nodes = args.bootstrap.clone();
