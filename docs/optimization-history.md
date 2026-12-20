@@ -97,11 +97,14 @@
     '31.25 NODES_K 640',
     '32.95 采样间隔收紧，120s 实测',
     '43.14 Phase 2 Frontier 120s',
-    '46.66 Phase 2 Frontier 30min'
+    '46.66 Phase 2 Frontier 30min',
+    '54.92 Phase 2.5 30min',
+    '50.91 Phase 2.5 4h',
+    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -168,6 +171,14 @@
 - `5dc10be`（Item 2）：Frontier 队列从 32,768 缩至 **4,096** 并默认 **LIFO** 出队（120s ×2 A/B 胜过 4096 FIFO），消除 ~6.6 分钟排队老化。1800s **55.16 条/s（+18.2% vs 46.66）**，峰值 RSS 降至 **150.7 MiB**。
 - `ccdf85f`（Item 3a）：修复 `get_peers_request` 在 Frontier 模式下无条件写 KTable，将节点数限制在 `< 2,048`（实测 12.9k → **2,048**）。
 - `095f3c8`（Item 3b）：`IgnoreHashes` 默认 Bloom 扩至 **16M / 0.5% FP / 24h**（单代 ~22.1 MiB），消除 24h 内 4–6 次轮换穿透。全量 1800s **54.92 条/s（+17.7%）**；**4h 长跑 50.91 条/s（733,125 unique，+29.4% vs Phase 2 39.35，末 5m 40.89，CPU 70.2%，峰值 RSS 191.4 MiB，`ktable=2,048`，`ig_rot=0`）**。原始数据：`docs/data/phase25-4h.json`。
+
+### 阶段六（Phase 3 Step 1）：双栈 IPv4+IPv6 `DhtServer` + 入站 `announce_peer` 直连 + `get_peers` 2s 短超时（`dfa6745`）
+
+打通公网 IPv6 双栈主动/被动发现通道，并解除 `get_peers` 4s 超时占坑反压：
+
+- `DhtServer` 在 `allow_ipv6=true` 时独立绑定 `0.0.0.0:port` 与 `[::]:port`（`IPV6_V6ONLY=1`），按目标地址族路由 UDP 收发，彻底消除单 socket 跨族 `EAFNOSUPPORT`；
+- 将 `Responder` 校验通过的入站 `announce_peer` 经有界非阻塞通道接通至 `direct_peer` metadata 流水线，并新增 `v6_*` / `inbound_direct_peer_*` 诊断计数器及 `--get-peers-timeout-ms` 参数；
+- 实测：120s 探针 A（`--allow-ipv6`, `gp=4s`）**46.93 条/s（v6 946 / 16.8%）** → 探针 B（`--allow-ipv6 --get-peers-timeout-ms 2000`）**49.89 条/s（v6 1,024 / 17.1%，`hash_queue_dropped` 降 36.5%）**；**4h 长跑 55.31 条/s（796,483 unique，+8.64% vs Phase 2.5 50.91，4.31× v0.2.12，逐小时 54.8→59.8→57.9→48.3，末 5m 43.68，v6 贡献 144,391 条 / 18.1%，入站 `direct_peer` 转化 710/2,677 = 26.5%，CPU 76.6%，峰值 RSS 194.8 MiB，`udp_rcvbuf_errors_delta=0`）**。原始数据：`docs/data/step1-v6-4h.json`。
 
 ## 无效与回退方向
 

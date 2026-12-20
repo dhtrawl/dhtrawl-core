@@ -44,7 +44,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   <div class="chart-card wide">
     <h3>优化里程碑 / Optimization milestones (torrents/s)</h3>
     <div class="chart-box"><canvas id="indexMilestoneChart"></canvas></div>
-    <p class="chart-note">2.16 → 32.95 torrents/s on 1 vCPU / 512 MiB; details in benchmark docs.</p>
+    <p class="chart-note">2.16 → 55.31 torrents/s (4h dual-stack IPv6 + 2s get_peers) on 1 vCPU / 512 MiB; details in benchmark docs.</p>
   </div>
   <div class="chart-card wide">
     <h3>660s 长跑修复前后 / 660s long-run before vs after (torrents/s)</h3>
@@ -67,8 +67,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   new Chart(document.getElementById('indexMilestoneChart'), {
     type: 'line',
     data: {
-      labels: ['2.16 original','5.74 send_hash/concurrency','6.18 sample semaphore/dedup','13.44 full concurrency','17.00 concurrency 850','17.45 peer filter','19.61 cache/sample/NODES_K320','23.87 metadata retry','28.13 UDP rcvbuf 8MB','31.25 NODES_K640','32.95 120s run'],
-      datasets: [{ label: 'torrents/s', data: [2.16,5.74,6.18,13.44,17.00,17.45,19.61,23.87,28.13,31.25,32.95], borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.18)', pointBackgroundColor: '#38bdf8', pointRadius: 4, tension: 0.25, fill: false }]
+      labels: ['2.16 original','5.74 send_hash/concurrency','6.18 sample semaphore/dedup','13.44 full concurrency','17.00 concurrency 850','17.45 peer filter','19.61 cache/sample/NODES_K320','23.87 metadata retry','28.13 UDP rcvbuf 8MB','31.25 NODES_K640','32.95 120s run','46.66 Phase 2 30m','54.92 Phase 2.5 30m','50.91 Phase 2.5 4h','55.31 Phase 3 Step 1 4h'],
+      datasets: [{ label: 'torrents/s', data: [2.16,5.74,6.18,13.44,17.00,17.45,19.61,23.87,28.13,31.25,32.95,46.66,54.92,50.91,55.31], borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.18)', pointBackgroundColor: '#38bdf8', pointRadius: 4, tension: 0.25, fill: false }]
     },
     options: {
       responsive: true, maintainAspectRatio: false,

@@ -97,11 +97,14 @@ See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curv
     '31.25 NODES_K 640',
     '32.95 Tighter sample interval, 120s run',
     '43.14 Phase 2 Frontier 120s',
-    '46.66 Phase 2 Frontier 30min'
+    '46.66 Phase 2 Frontier 30min',
+    '54.92 Phase 2.5 30min',
+    '50.91 Phase 2.5 4h',
+    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -168,6 +171,14 @@ Targeted the `sample_sem` 4s-timeout saturation, 32k FIFO queue aging, and two l
 - `5dc10be` (Item 2): Shrank Frontier queue from 32,768 to **4,096** and defaulted to **LIFO** pop order (winning 120s ×2 A/B vs 4096 FIFO), eliminating ~6.6 min queue aging. 1800s **55.16 torrents/s (+18.2% vs 46.66)**, peak RSS down to **150.7 MiB**.
 - `ccdf85f` (Item 3a): Gated `get_peers_request` KTable writes to `< 2,048` in frontier mode, cutting `ktable_nodes_end` from 12.9k down to **2,048**.
 - `095f3c8` (Item 3b): Expanded `IgnoreHashes` default Bloom filter to **16M / 0.5% FP / 24h** (~22.1 MiB per generation), eliminating 4–6 rotations per 24h. Full 1800s **54.92 torrents/s (+17.7%)**; **4h long run 50.91 torrents/s (733,125 unique, +29.4% vs Phase 2's 39.35, last 5m 40.89, CPU 70.2%, peak RSS 191.4 MiB, `ktable=2,048`, `ig_rot=0`)**. Raw data: `docs/data/phase25-4h.json`.
+
+### Phase 6 (Phase 3 Step 1): Dual-stack IPv4+IPv6 `DhtServer` + Inbound `announce_peer` Direct-Peer Wiring + 2s `get_peers` Timeout (`dfa6745`)
+
+Unlocked public IPv6 active/passive discovery and relieved 4s `get_peers` timeout occupancy:
+
+- Bound independent `0.0.0.0:port` and `[::]:port` (`IPV6_V6ONLY=1`) UDP sockets in `DhtServer` when `allow_ipv6=true`, routing sends/receives by address family to eliminate single-socket cross-family `EAFNOSUPPORT`;
+- Wired validated `Responder` inbound `announce_peer` events via a bounded non-blocking channel into the `direct_peer` metadata pipeline, added `v6_*` / `inbound_direct_peer_*` diagnostic counters, and exposed `--get-peers-timeout-ms`;
+- Results: 120s Probe A (`--allow-ipv6`, `gp=4s`) **46.93 torrents/s (v6 946 / 16.8%)** → Probe B (`--allow-ipv6 --get-peers-timeout-ms 2000`) **49.89 torrents/s (v6 1,024 / 17.1%, `hash_queue_dropped` -36.5%)**; **4h long run 55.31 torrents/s (796,483 unique, +8.64% vs Phase 2.5's 50.91, 4.31× v0.2.12, hourly 54.8→59.8→57.9→48.3, last 5m 43.68, v6 contributed 144,391 / 18.1%, inbound `direct_peer` converted 710/2,677 = 26.5%, CPU 76.6%, peak RSS 194.8 MiB, `udp_rcvbuf_errors_delta=0`)**. Raw data: `docs/data/step1-v6-4h.json`.
 
 ## Ineffective and rollback directions
 

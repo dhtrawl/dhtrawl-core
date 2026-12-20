@@ -34,7 +34,9 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-20 | `5dc10be` (Phase 2.5 Item 2) | 120s ×2 / 30min | same (Frontier queue 4,096 + LIFO) | 120s LIFO: **48.80** / **47.65** (FIFO: 45.68 / 50.67); 30m: **55.16** (99,290 unique) | kept (+18.2% vs 46.66, peak RSS 150.7 MiB) |
 | 2026-12-20 | `ccdf85f` (Phase 2.5 Item 3a) | 120s ×2 | same (cap `get_peers` KTable writes to 2,048) | **48.33** / **47.04** | kept (`ktable_nodes_end` 12.9k → 2,048) |
 | 2026-12-20 | `095f3c8` (Phase 2.5 full) | 120s ×2 / 30min | same (+ `IgnoreHashes` 16M/0.5%/24h) | 120s: **48.40** / **51.72**; 30m: **54.92** (98,858 unique) | **kept (new best full 30min baseline, +17.7% vs 46.66)** |
-| 2026-12-20 | `095f3c8` (Phase 2.5 full) | 4h | same (14400s, 237 × 60s samples) | **50.91** (733,125 unique; hourly 50.3→57.7→51.9→43.9, last 5m 40.89) | **kept (new best 4h baseline, +29.4% vs Phase 2, 3.97× v0.2.12)** |
+| 2026-12-20 | `095f3c8` (Phase 2.5 full) | 4h | same (14400s, 237 × 60s samples) | **50.91** (733,125 unique; hourly 50.3→57.7→51.9→43.9, last 5m 40.89) | kept (+29.4% vs Phase 2, 3.97× v0.2.12) |
+| 2026-12-20 | `dfa6745` (Phase 3 Step 1) | 120s ×2 | same (dual-stack IPv4+IPv6 + inbound `announce_peer` + `gp=4s/2s` probes) | gp=4s: **46.93** (5,632, v6 946); gp=2s: **49.89** (5,988, v6 1,024) | kept (IPv6 peer yield 2.45× IPv4, inbound IPv6 verified) |
+| 2026-12-20 | `dfa6745` (Phase 3 Step 1) | 4h | same (14400s, 237 × 60s samples, `--allow-ipv6 --get-peers-timeout-ms 2000`) | **55.31** (796,483 unique; hourly 54.8→59.8→57.9→48.3, last 5m 43.68) | **kept (new best 4h baseline, +8.64% vs Phase 2.5, 4.31× v0.2.12)** |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
@@ -308,6 +310,19 @@ Landed via strict per-item A/B commits on `nathk1` (120s ×2 → 1800s gate ≥ 
   - `disp=1,695,434` (117.7/s, +42.5%), `sample_ok=696,319` (48.4/s, +26.7%), `sample_fail_timeout=967,443`, `sample_sem_skipped=10`, `sample_hashes_new=5,656,268` (392.8/s), `get_peers_ok=11,091,752`, CPU **70.2%**, peak RSS **191.4 MiB** (ending 168.8 MiB), `ktable=2,048`, `ignore_hashes_rotations=0`.
   - **Remaining unexplained 24h decay**: even with LIFO removing queue aging and 2s timeout raising `disp/s` to 130/s, `ok%` still declines 50.2% → 34.3% over 4h (connectivity stratification as high-degree live IPs are absorbed by `visited_ips`, leaving more NATed/stale routing-table entries), alongside natural pool depletion (`new%` 76.2% → 51.7%); a Phase 2.5 24h run is pending validation.
 
+### Phase 3 Step 1: Dual-stack IPv4+IPv6 `DhtServer` + Inbound `announce_peer` Direct-Peer Wiring + 2s `get_peers` Timeout (`dfa6745`)
+
+Fixed single-socket `DhtServer` failing cross-family UDP sends (`EAFNOSUPPORT`) by binding independent `0.0.0.0:3334` and `[::]:3334` (`IPV6_V6ONLY=1`) sockets when `--allow-ipv6` is enabled and routing packets by address family. Wired validated inbound `Responder` `announce_peer` events through a bounded non-blocking channel into the `direct_peer` metadata pipeline, added IPv6/passive diagnostic counters, and exposed `--get-peers-timeout-ms`.
+
+- **120s Probe A (`--allow-ipv6`, `gp=4000ms`)**: **46.93 torrents/s (5,632 unique)**, `listen_v6=[::]:3334`, `v6_metadata_success=946` (16.8%), IPv6 peer yield 6.99% vs IPv4 2.92% (2.40×), `hash_queue_dropped=15,170`, CPU 75.6%, peak RSS 125.3 MiB, `udp_rcvbuf_errors_delta=0`.
+- **120s Probe B (`--allow-ipv6 --get-peers-timeout-ms 2000`)**: **49.89 torrents/s (5,988 unique, +6.3% vs A)**, `v6_metadata_success=1,024` (17.1%), IPv6 peer yield 7.03% vs IPv4 2.87% (2.45×), `get_peers_ok` 915.2 → **1,008.4/s (+10.2%)**, `hash_queue_dropped` 15,170 → **9,637 (-36.5%)**, confirmed inbound IPv6 (`inbound_direct_peer_v6_enqueued=1`), CPU 78.7%, peak RSS 136.2 MiB.
+- **4h long run (`--allow-ipv6 --get-peers-timeout-ms 2000`)** (raw data [`docs/data/step1-v6-4h.json`](./data/step1-v6-4h.json)):
+  - **55.31 torrents/s (796,483 unique, duplicate=0, +8.64% / +63,358 torrents vs Phase 2.5 4h 50.91, 4.31× v0.2.12 4h 12.83)**;
+  - Hourly: **54.81 → 59.82 → 57.86 → 48.31** (hour 4 **+11.0%** vs Phase 2.5's 43.54), last 5 min **43.68 torrents/s** (+6.8%);
+  - IPv6 contribution: `v6_sample_ok=142,432 / 330,140`, `v6_get_peers_ok=1,338,657`, `v6_get_peers_values=1,757,702` (10.6% of returned peers), **`v6_metadata_success=144,391` (18.1% of all torrents; 8.21% per-peer yield vs IPv4 4.39% = 1.87×)**;
+  - Public IPv6 inbound surge: `inbound_ping=140,907` (12.4×), `inbound_find_node=51,758` (6.8×), `inbound_get_peers=235,990` (5.4×), `inbound_announce_peer=6,026` (valid 5,819, 2.5×); `inbound_direct_peer_enqueued=2,677` (v6 1,188) → **`inbound_direct_peer_success=710` (26.5% conversion)**;
+  - Pipeline & resources: `sample_ok=810,783` (56.3/s, +16.4%), `sample_hashes_new=6,482,741` (450.2/s, +14.6%), `get_peers_ok=12,067,004` (838.0/s), `hash_queue_dropped=376,213`, CPU **76.6%**, peak RSS **194.8 MiB** (ending 165.9 MiB), `ktable=2,048`, `ignore_hashes_rotations=0`, `udp_rcvbuf_errors_delta=0`; 24h validation pending.
+
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
 .chart-card{background:#0b1220;border:1px solid #26344a;border-radius:12px;padding:14px 14px 10px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
@@ -381,11 +396,14 @@ Landed via strict per-item A/B commits on `nathk1` (120s ×2 → 1800s gate ≥ 
     '31.25 NODES_K 640',
     '32.95 Tighter sample interval, 120s run',
     '43.14 Phase 2 Frontier 120s',
-    '46.66 Phase 2 Frontier 30min'
+    '46.66 Phase 2 Frontier 30min',
+    '54.92 Phase 2.5 30min',
+    '50.91 Phase 2.5 4h',
+    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',

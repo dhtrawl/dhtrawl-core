@@ -34,7 +34,9 @@
 | 2026-12-20 | `5dc10be` (Phase 2.5 Item 2) | 120s ×2 / 30min | 同上（Frontier 队列 4,096 + LIFO） | 120s LIFO: **48.80** / **47.65**（FIFO: 45.68 / 50.67）；30m: **55.16**（99,290 unique） | kept（+18.2% vs 46.66，峰值 RSS 150.7 MiB） |
 | 2026-12-20 | `ccdf85f` (Phase 2.5 Item 3a) | 120s ×2 | 同上（`get_peers` 写入 KTable 限 2,048） | **48.33** / **47.04** | kept（`ktable_nodes_end` 12.9k → 2,048） |
 | 2026-12-20 | `095f3c8` (Phase 2.5 全量) | 120s ×2 / 30min | 同上（+ `IgnoreHashes` 16M/0.5%/24h） | 120s: **48.40** / **51.72**；30m: **54.92**（98,858 unique） | **kept（新最佳 30min 全量基线，+17.7% vs 46.66）** |
-| 2026-12-20 | `095f3c8` (Phase 2.5 全量) | 4h | 同上（14400s，60s 分桶 237 样本） | **50.91**（733,125 unique；逐小时 50.3→57.7→51.9→43.9，末 5m 40.89） | **kept（新最佳 4h 基线，+29.4% vs Phase 2，3.97× v0.2.12）** |
+| 2026-12-20 | `095f3c8` (Phase 2.5 全量) | 4h | 同上（14400s，60s 分桶 237 样本） | **50.91**（733,125 unique；逐小时 50.3→57.7→51.9→43.9，末 5m 40.89） | kept（+29.4% vs Phase 2，3.97× v0.2.12） |
+| 2026-12-20 | `dfa6745` (Phase 3 Step 1) | 120s ×2 | 同上（双栈 IPv4+IPv6 + `announce_peer` 直连 + `gp=4s/2s` 探针） | gp=4s: **46.93**（5,632，v6 946）；gp=2s: **49.89**（5,988，v6 1,024） | kept（IPv6 peer 转化率 2.45×，入站畅通） |
+| 2026-12-20 | `dfa6745` (Phase 3 Step 1) | 4h | 同上（14400s，60s 分桶 237 样本，`--allow-ipv6 --get-peers-timeout-ms 2000`） | **55.31**（796,483 unique；逐小时 54.8→59.8→57.9→48.3，末 5m 43.68） | **kept（新最佳 4h 基线，+8.64% vs Phase 2.5，4.31× v0.2.12）** |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 
@@ -308,6 +310,19 @@
   - `disp=1,695,434`（117.7/s，+42.5%），`sample_ok=696,319`（48.4/s，+26.7%），`sample_fail_timeout=967,443`，`sample_sem_skipped=10`，`sample_hashes_new=5,656,268`（392.8/s），`get_peers_ok=11,091,752`，CPU **70.2%**，峰值 RSS **191.4 MiB**（结束 168.8 MiB），`ktable=2,048`，`ignore_hashes_rotations=0`。
   - **24h 衰减剩余未解部分**：即使 LIFO 消除排队老化、2s 超时让 `disp/s` 爬升至 130/s，4h 内 `ok%` 仍从 50.2% 降至 34.3%（高连通超节点先被 `visited_ips` 消耗后，剩余未访 IP 中 NAT/失活路由表项占比自然上升），叠加全网存量自然去重（`new%` 76.2% → 51.7%）；Phase 2.5 的 24h 实测待验证。
 
+### Phase 3 Step 1：双栈 IPv4+IPv6 `DhtServer` + 入站 `announce_peer` 直连 + `get_peers` 2s 短超时（`dfa6745`）
+
+修复单 socket `DhtServer` 无法同时收发 IPv4 与 IPv6 UDP 的缺陷（在 `--allow-ipv6` 时分别绑定 `0.0.0.0:3334` 与 `[::]:3334` 且设置 `IPV6_V6ONLY=1`，按地址族路由收发），将 `Responder` 校验通过的入站 `announce_peer` 通过有界非阻塞通道接通至 `direct_peer` metadata 抓取，并新增 IPv6/被动诊断计数器与 `--get-peers-timeout-ms` 参数。
+
+- **120s 探针 A（`--allow-ipv6`，`gp=4000ms`）**：**46.93 条/s（5,632 unique）**，`listen_v6=[::]:3334`，`v6_metadata_success=946`（16.8%），IPv6 peer 转化率 6.99% vs IPv4 2.92%（2.40×），`hash_queue_dropped=15,170`，CPU 75.6%，峰值 RSS 125.3 MiB，`udp_rcvbuf_errors_delta=0`。
+- **120s 探针 B（`--allow-ipv6 --get-peers-timeout-ms 2000`）**：**49.89 条/s（5,988 unique，+6.3% vs A）**，`v6_metadata_success=1,024`（17.1%），IPv6 peer 转化率 7.03% vs IPv4 2.87%（2.45×），`get_peers_ok` 915.2 → **1,008.4/s（+10.2%）**，`hash_queue_dropped` 15,170 → **9,637（-36.5%）**，首次在 120s 内观测到 `inbound_direct_peer_v6_enqueued=1`，CPU 78.7%，峰值 RSS 136.2 MiB。
+- **4h 长跑（`--allow-ipv6 --get-peers-timeout-ms 2000`）**（原始数据 [`docs/data/step1-v6-4h.json`](./data/step1-v6-4h.json)）：
+  - **55.31 条/s（796,483 unique，duplicate=0，较 Phase 2.5 4h 50.91 +8.64%，+63,358 条，为 v0.2.12 4h 12.83 的 4.31×）**；
+  - 逐小时：**54.81 → 59.82 → 57.86 → 48.31**（第 4 小时较 Phase 2.5 的 43.54 **+11.0%**），末 5 分钟 **43.68 条/s**（+6.8%）；
+  - IPv6 贡献：`v6_sample_ok=142,432 / 330,140`、`v6_get_peers_ok=1,338,657`、`v6_get_peers_values=1,757,702`（占全部 peer 10.6%）、**`v6_metadata_success=144,391`（占总产出 18.1%，单 peer 转化率 8.21% vs IPv4 4.39% = 1.87×）**；
+  - 公网 IPv6 入站放量：`inbound_ping=140,907`（12.4×）、`inbound_find_node=51,758`（6.8×）、`inbound_get_peers=235,990`（5.4×）、`inbound_announce_peer=6,026`（valid 5,819，2.5×）；`inbound_direct_peer_enqueued=2,677`（v6 1,188）→ **`inbound_direct_peer_success=710`（转化率 26.5%）**；
+  - 全链路与资源：`sample_ok=810,783`（56.3/s，+16.4%）、`sample_hashes_new=6,482,741`（450.2/s，+14.6%）、`get_peers_ok=12,067,004`（838.0/s）、`hash_queue_dropped=376,213`、CPU **76.6%**、峰值 RSS **194.8 MiB**（结束 165.9 MiB）、`ktable=2,048`、`ignore_hashes_rotations=0`、`udp_rcvbuf_errors_delta=0`；24h 实测待验证。
+
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
 .chart-card{background:#0b1220;border:1px solid #26344a;border-radius:12px;padding:14px 14px 10px;box-shadow:0 8px 24px rgba(0,0,0,.28)}
@@ -381,11 +396,14 @@
     '31.25 NODES_K 640',
     '32.95 采样间隔收紧，120s 实测',
     '43.14 Phase 2 Frontier 120s',
-    '46.66 Phase 2 Frontier 30min'
+    '46.66 Phase 2 Frontier 30min',
+    '54.92 Phase 2.5 30min',
+    '50.91 Phase 2.5 4h',
+    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
