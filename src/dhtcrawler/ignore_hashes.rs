@@ -1,9 +1,9 @@
 use crate::protocol::id::Id;
 use std::time::{Duration, Instant};
 
-const DEFAULT_CAPACITY: usize = 4_000_000;
-const DEFAULT_FP_RATE: f64 = 0.001;
-const DEFAULT_ROTATION_INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
+const DEFAULT_CAPACITY: usize = 16_000_000;
+const DEFAULT_FP_RATE: f64 = 0.005;
+const DEFAULT_ROTATION_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct BloomFilter {
     bits: Vec<u64>,
