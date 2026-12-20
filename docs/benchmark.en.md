@@ -30,6 +30,11 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-18 | `78309ad` (Phase 2) | 30min | same (1800s) | **46.66** (83,988 unique, tail 44.84) | **kept (new best 30min baseline, +110.9% vs 22.12)** |
 | 2026-12-19 | `78309ad` (Phase 2) | 4h | same (14400s) | **39.35** (566,650 unique; last hour 30.8) | kept (3.07× v0.2.12 4h) |
 | 2026-12-19 | `78309ad` (Phase 2) | 24h | same (86400s, 1426 × 60s samples) | **19.75** (1,706,336 unique; last hour 9.6) | **kept (new best 24h baseline, 2.91× v0.2.9)** |
+| 2026-12-20 | `9d59dab` (Phase 2.5 Item 1) | 120s ×2 / 30min | same (Frontier 2s sample timeout + batch 64) | 120s: **46.51** / **49.16**; 30m: **53.93** (97,070 unique) | kept (+15.6% vs 46.66, `sample_ok` 49.3/s, `sem_skip=0`) |
+| 2026-12-20 | `5dc10be` (Phase 2.5 Item 2) | 120s ×2 / 30min | same (Frontier queue 4,096 + LIFO) | 120s LIFO: **48.80** / **47.65** (FIFO: 45.68 / 50.67); 30m: **55.16** (99,290 unique) | kept (+18.2% vs 46.66, peak RSS 150.7 MiB) |
+| 2026-12-20 | `ccdf85f` (Phase 2.5 Item 3a) | 120s ×2 | same (cap `get_peers` KTable writes to 2,048) | **48.33** / **47.04** | kept (`ktable_nodes_end` 12.9k → 2,048) |
+| 2026-12-20 | `095f3c8` (Phase 2.5 full) | 120s ×2 / 30min | same (+ `IgnoreHashes` 16M/0.5%/24h) | 120s: **48.40** / **51.72**; 30m: **54.92** (98,858 unique) | **kept (new best full 30min baseline, +17.7% vs 46.66)** |
+| 2026-12-20 | `095f3c8` (Phase 2.5 full) | 4h | same (14400s, 237 × 60s samples) | **50.91** (733,125 unique; hourly 50.3→57.7→51.9→43.9, last 5m 40.89) | **kept (new best 4h baseline, +29.4% vs Phase 2, 3.97× v0.2.12)** |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
@@ -282,6 +287,26 @@ Decoupled the KTable routing table from the BEP-51 cross-keyspace sampling front
 - **4h** (raw data [`docs/data/phase2-4h.json`](./data/phase2-4h.json)): **39.35 torrents/s (566,650 unique, 3.07× v0.2.12 4h 12.83)**; hourly 44.4 → 44.9 → 37.5 → 30.8, last 5 min 27.9; CPU 62.0%, peak RSS 188.7 MiB; `sample_fallback_total=0`, `ktable_rejected=889`.
 - **24h** (raw data [`docs/data/phase2-24h.json`](./data/phase2-24h.json)): **19.75 torrents/s (1,706,336 unique, 2.91× v0.2.9's 6.78)**; hourly 50.6 → 41.1 → 33.5 → 27.8 → … → 9.6 (hour 24), last 5 min 9.05; CPU 37.2%, peak RSS 239.2 MiB. `sample_ok` 2,153,701 / dispatched 6,199,960 (34.7%), `sample_fail_timeout` 3,967,182 (98% of failures), `metadata_success` 1,706,336 / processed 11,876,660, `IgnoreHashes` rotations 4, `frontier_dropped_full` 177,638,447, `sample_fallback_total` still 0.
 - **Decay remains**: 4h falls 44.9 → 30.8 and 24h 50.6 → 9.6 — upstream `sample_ok/s` erosion (4s timeouts pinning `sample_sem=200` 86%→89%) plus falling per-sample freshness (4.5M new hashes in the first 4h). Phase 2.5 targets this with a 2s sampling short timeout and a shallower Frontier queue.
+
+### Phase 2.5: 2s Sampling Short Timeout + 4,096 LIFO Frontier + KTable/Bloom Fixes (`9d59dab` / `5dc10be` / `ccdf85f` / `095f3c8`)
+
+Landed via strict per-item A/B commits on `nathk1` (120s ×2 → 1800s gate ≥ 46.66 torrents/s → 4h gate ≥ 39.35 torrents/s):
+
+- **Item 1 (`9d59dab`): Independent 2s timeout for Frontier direct `sample_infohashes`** (configurable via `--frontier-sample-timeout-ms`, preserving default 4s `query_timeout` for other RPCs; non-pressured tick `max_batch` 40 → 64):
+  - 120s ×2: **46.51 / 49.16 torrents/s** (`sample_ok` 49.8 / 49.1 /s, CPU 71.8% / 72.8%);
+  - 1800s: **53.93 torrents/s (97,070 unique, +15.6% vs 46.66)**, `sample_ok=88,688` (49.3/s), `sample_fail_timeout=77,669`, `sample_sem_skipped=0`, `sample_hashes_new=976,891`, CPU 76.9%, peak RSS 160.8 MiB.
+- **Item 2 (`5dc10be`): Shrink Frontier queue 32,768 → 4,096 + LIFO pop order** (eliminates ~6.6 min FIFO queue aging; 120s ×2 A/B: `4096 LIFO` 48.80 / 47.65 mean 48.23 edged out `4096 FIFO` 45.68 / 50.67 mean 48.18 with lower variance):
+  - 1800s (4096 LIFO): **55.16 torrents/s (99,290 unique, +18.2% vs 46.66)**, `sample_ok=89,515` (49.7/s), `sample_fail_timeout=80,110`, `sample_sem_skipped=0`, `sample_hashes_new=987,737`, CPU 79.1%, peak RSS **150.7 MiB**.
+- **Item 3a (`ccdf85f`): Cap `get_peers_request` KTable writes to `< 2,048` in frontier mode**:
+  - 120s ×2: **48.33 / 47.04 torrents/s**, `ktable_nodes_end` reduced from 6.6k–12.9k down to **2,048 / 2,065**, eliminating ~628/s unnecessary KTable write locks.
+- **Item 3b (`095f3c8`): Expand `IgnoreHashes` default Bloom filter to 16M / 0.5% FP / 24h** (~22.1 MiB per generation, eliminating 4–6 rotations per 24h):
+  - Full Phase 2.5 120s ×2: **48.40 / 51.72 torrents/s** (`ktable=2,048`, peak RSS 123.0 / 123.2 MiB);
+  - Full Phase 2.5 1800s: **54.92 torrents/s (98,858 unique, +17.7% vs 46.66)**, `sample_ok=87,520` (48.6/s), `sample_fail_timeout=79,005`, `sample_sem_skipped=0`, `sample_hashes_new=968,783`, CPU 78.1%, peak RSS **159.8 MiB**, `ktable=2,048`, `ignore_hashes_rotations=0`.
+- **Full Phase 2.5 4h long run** (raw data [`docs/data/phase25-4h.json`](./data/phase25-4h.json)):
+  - **50.91 torrents/s (733,125 unique, +29.4% vs Phase 2 4h 39.35, 3.97× v0.2.12 4h 12.83 — 4-hour yield now exceeds legacy v0.2.9's entire 24-hour total by 25%)**;
+  - Hourly: **50.26 → 57.72 → 51.91 → 43.85**, last 5 min **40.89 torrents/s** (**+47.7%** vs Phase 2's 27.68);
+  - `disp=1,695,434` (117.7/s, +42.5%), `sample_ok=696,319` (48.4/s, +26.7%), `sample_fail_timeout=967,443`, `sample_sem_skipped=10`, `sample_hashes_new=5,656,268` (392.8/s), `get_peers_ok=11,091,752`, CPU **70.2%**, peak RSS **191.4 MiB** (ending 168.8 MiB), `ktable=2,048`, `ignore_hashes_rotations=0`.
+  - **Remaining unexplained 24h decay**: even with LIFO removing queue aging and 2s timeout raising `disp/s` to 130/s, `ok%` still declines 50.2% → 34.3% over 4h (connectivity stratification as high-degree live IPs are absorbed by `visited_ips`, leaving more NATed/stale routing-table entries), alongside natural pool depletion (`new%` 76.2% → 51.7%); a Phase 2.5 24h run is pending validation.
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}

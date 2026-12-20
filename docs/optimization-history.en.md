@@ -160,6 +160,15 @@ Eliminated single-origin KTable rejection (`ktable_rejected > 1,000/s`) and the 
 - Results: 120s ×2 **42.07 / 43.14 torrents/s**; 1800s **46.66 torrents/s (83,988 unique, +110.9% vs 22.12 baseline, tail 44.84/s — cliff eliminated)**, peak RSS **163.3 MiB** (flat ~150 MiB), 96.5% fewer pings, `udp_rcvbuf_errors` delta 0.
 - Long runs: 4h **39.35 torrents/s (566,650 unique, hourly 44.4→44.9→37.5→30.8)**; 24h **19.75 torrents/s (1,706,336 unique, 2.91× v0.2.9, hourly 50.6→…→9.6, last 5 min 9.05)**, CPU 37.2%, peak RSS 239.2 MiB, `sample_fallback_total=0`. Decay remains (upstream `sample_ok/s` and per-sample freshness erosion); next is Phase 2.5. Raw data: `docs/data/phase2-4h.json`, `docs/data/phase2-24h.json`.
 
+### Phase 5 (Phase 2.5): 2s Sampling Short Timeout + 4,096 LIFO Frontier + KTable/Bloom Fixes (`9d59dab`, `5dc10be`, `ccdf85f`, `095f3c8`)
+
+Targeted the `sample_sem` 4s-timeout saturation, 32k FIFO queue aging, and two latent overhead issues uncovered by the Phase 2 4h/24h runs via strict per-commit A/B validation:
+
+- `9d59dab` (Item 1): Added `DhtClient::sample_infohashes_with_timeout` and configurable `frontier_sample_timeout=2s` (preserving 4s default `query_timeout`), raising non-pressured tick `max_batch` from 40 to 64. 1800s **53.93 torrents/s (+15.6% vs 46.66)**, `sample_ok` 39.1 → **49.3/s**.
+- `5dc10be` (Item 2): Shrank Frontier queue from 32,768 to **4,096** and defaulted to **LIFO** pop order (winning 120s ×2 A/B vs 4096 FIFO), eliminating ~6.6 min queue aging. 1800s **55.16 torrents/s (+18.2% vs 46.66)**, peak RSS down to **150.7 MiB**.
+- `ccdf85f` (Item 3a): Gated `get_peers_request` KTable writes to `< 2,048` in frontier mode, cutting `ktable_nodes_end` from 12.9k down to **2,048**.
+- `095f3c8` (Item 3b): Expanded `IgnoreHashes` default Bloom filter to **16M / 0.5% FP / 24h** (~22.1 MiB per generation), eliminating 4–6 rotations per 24h. Full 1800s **54.92 torrents/s (+17.7%)**; **4h long run 50.91 torrents/s (733,125 unique, +29.4% vs Phase 2's 39.35, last 5m 40.89, CPU 70.2%, peak RSS 191.4 MiB, `ktable=2,048`, `ig_rot=0`)**. Raw data: `docs/data/phase25-4h.json`.
+
 ## Ineffective and rollback directions
 
 The following directions were verified during iteration to have limited benefit or negative returns; avoid reverting to them:

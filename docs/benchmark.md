@@ -30,6 +30,11 @@
 | 2026-12-18 | `78309ad` (Phase 2) | 30min | 同上（1800s） | **46.66**（83,988 unique，末段 44.84） | **kept（新最佳 30min 基线，+110.9% vs 22.12）** |
 | 2026-12-19 | `78309ad` (Phase 2) | 4h | 同上（14400s） | **39.35**（566,650 unique；末小时 30.8） | kept（v0.2.12 4h 的 3.07×） |
 | 2026-12-19 | `78309ad` (Phase 2) | 24h | 同上（86400s，60s 分桶 1426 样本） | **19.75**（1,706,336 unique；末小时 9.6） | **kept（新最佳 24h 基线，2.91× v0.2.9）** |
+| 2026-12-20 | `9d59dab` (Phase 2.5 Item 1) | 120s ×2 / 30min | 同上（Frontier 采样短超时 2s + 批限 64） | 120s: **46.51** / **49.16**；30m: **53.93**（97,070 unique） | kept（+15.6% vs 46.66，`sample_ok` 49.3/s，`sem_skip=0`） |
+| 2026-12-20 | `5dc10be` (Phase 2.5 Item 2) | 120s ×2 / 30min | 同上（Frontier 队列 4,096 + LIFO） | 120s LIFO: **48.80** / **47.65**（FIFO: 45.68 / 50.67）；30m: **55.16**（99,290 unique） | kept（+18.2% vs 46.66，峰值 RSS 150.7 MiB） |
+| 2026-12-20 | `ccdf85f` (Phase 2.5 Item 3a) | 120s ×2 | 同上（`get_peers` 写入 KTable 限 2,048） | **48.33** / **47.04** | kept（`ktable_nodes_end` 12.9k → 2,048） |
+| 2026-12-20 | `095f3c8` (Phase 2.5 全量) | 120s ×2 / 30min | 同上（+ `IgnoreHashes` 16M/0.5%/24h） | 120s: **48.40** / **51.72**；30m: **54.92**（98,858 unique） | **kept（新最佳 30min 全量基线，+17.7% vs 46.66）** |
+| 2026-12-20 | `095f3c8` (Phase 2.5 全量) | 4h | 同上（14400s，60s 分桶 237 样本） | **50.91**（733,125 unique；逐小时 50.3→57.7→51.9→43.9，末 5m 40.89） | **kept（新最佳 4h 基线，+29.4% vs Phase 2，3.97× v0.2.12）** |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 
@@ -282,6 +287,26 @@
 - **4h**（原始数据 [`docs/data/phase2-4h.json`](./data/phase2-4h.json)）：**39.35 条/s（566,650 unique，为 v0.2.12 4h 12.83 的 3.07×）**；逐小时 44.4 → 44.9 → 37.5 → 30.8，末 5 分钟 27.9；CPU 62.0%，峰值 RSS 188.7 MiB；`sample_fallback_total=0`，`ktable_rejected=889`。
 - **24h**（原始数据 [`docs/data/phase2-24h.json`](./data/phase2-24h.json)）：**19.75 条/s（1,706,336 unique，2.91× v0.2.9 的 6.78）**；逐小时 50.6 → 41.1 → 33.5 → 27.8 → … → 9.6（第 24 小时），末 5 分钟 9.05；CPU 37.2%，峰值 RSS 239.2 MiB。`sample_ok` 2,153,701 / 派发 6,199,960（34.7%），`sample_fail_timeout` 3,967,182（占 fail 98%），`metadata_success` 1,706,336 / processed 11,876,660，`IgnoreHashes` 轮换 4 次，`frontier_dropped_full` 177,638,447，`sample_fallback_total` 仍为 0。
 - **衰减仍在**：4h 从 44.9 掉到 30.8、24h 从 50.6 掉到 9.6 —— 上游 `sample_ok/s` 滑坡（4s 超时把 `sample_sem=200` 占满 86%→89%）叠加单样本新鲜度下降（前 4h 采出 450 万新 hash）。下一步 Phase 2.5 计划用 2s 采样短超时 + 更浅的 Frontier 队列针对修复。
+
+### Phase 2.5：2s 采样短超时 + 4,096 LIFO Frontier + KTable/Bloom 隐性瑕疵修复（`9d59dab` / `5dc10be` / `ccdf85f` / `095f3c8`）
+
+按严格逐项 A/B（每项独立 commit，120s ×2 → 1800s 门禁 ≥ 46.66 条/s → 4h 长跑 ≥ 39.35 条/s）在 `nathk1` 实测落地：
+
+- **Item 1（`9d59dab`）：Frontier 直采 `sample_infohashes` 独立短超时 4s → 2s**（可配置 `--frontier-sample-timeout-ms`，保留默认 4s `query_timeout` 供其他请求使用；非拥塞 tick `max_batch` 40 → 64）：
+  - 120s ×2：**46.51 / 49.16 条/s**（`sample_ok` 49.8 / 49.1 /s，CPU 71.8% / 72.8%）；
+  - 1800s：**53.93 条/s（97,070 unique，+15.6% vs 46.66）**，`sample_ok=88,688`（49.3/s），`sample_fail_timeout=77,669`，`sample_sem_skipped=0`，`sample_hashes_new=976,891`，CPU 76.9%，峰值 RSS 160.8 MiB。
+- **Item 2（`5dc10be`）：Frontier 队列 32,768 → 4,096 + LIFO 出队**（消除 ~6.6 分钟 FIFO 排队老化；120s ×2 A/B：`4096 LIFO` 48.80 / 47.65 均值 48.23 略优于 `4096 FIFO` 45.68 / 50.67 均值 48.18 且方差更小）：
+  - 1800s（4096 LIFO）：**55.16 条/s（99,290 unique，+18.2% vs 46.66）**，`sample_ok=89,515`（49.7/s），`sample_fail_timeout=80,110`，`sample_sem_skipped=0`，`sample_hashes_new=987,737`，CPU 79.1%，峰值 RSS **150.7 MiB**。
+- **Item 3a（`ccdf85f`）：`get_peers_request` 在 Frontier 模式下限写 KTable（`< 2,048`）**：
+  - 120s ×2：**48.33 / 47.04 条/s**，`ktable_nodes_end` 从 6.6k–12.9k 稳定回落至 **2,048 / 2,065**，消除 ~628/s 无效 KTable 写锁。
+- **Item 3b（`095f3c8`）：`IgnoreHashes` 默认 Bloom 扩至 16M / 0.5% FP / 24h**（单代 ~22.1 MiB，消除 24h 内 4–6 次轮换穿透）：
+  - 全量 Phase 2.5 120s ×2：**48.40 / 51.72 条/s**（`ktable=2,048`，峰值 RSS 123.0 / 123.2 MiB）；
+  - 全量 Phase 2.5 1800s：**54.92 条/s（98,858 unique，+17.7% vs 46.66）**，`sample_ok=87,520`（48.6/s），`sample_fail_timeout=79,005`，`sample_sem_skipped=0`，`sample_hashes_new=968,783`，CPU 78.1%，峰值 RSS **159.8 MiB**，`ktable=2,048`，`ignore_hashes_rotations=0`。
+- **全量 Phase 2.5 4h 长跑**（原始数据 [`docs/data/phase25-4h.json`](./data/phase25-4h.json)）：
+  - **50.91 条/s（733,125 unique，较 Phase 2 4h 39.35 +29.4%，为 v0.2.12 4h 12.83 的 3.97×，4 小时单机产出已超老版 v0.2.9 24 小时总量的 25%）**；
+  - 逐小时：**50.26 → 57.72 → 51.91 → 43.85**，末 5 分钟 **40.89 条/s**（较 Phase 2 末 5 分钟 27.68 **+47.7%**）；
+  - `disp=1,695,434`（117.7/s，+42.5%），`sample_ok=696,319`（48.4/s，+26.7%），`sample_fail_timeout=967,443`，`sample_sem_skipped=10`，`sample_hashes_new=5,656,268`（392.8/s），`get_peers_ok=11,091,752`，CPU **70.2%**，峰值 RSS **191.4 MiB**（结束 168.8 MiB），`ktable=2,048`，`ignore_hashes_rotations=0`。
+  - **24h 衰减剩余未解部分**：即使 LIFO 消除排队老化、2s 超时让 `disp/s` 爬升至 130/s，4h 内 `ok%` 仍从 50.2% 降至 34.3%（高连通超节点先被 `visited_ips` 消耗后，剩余未访 IP 中 NAT/失活路由表项占比自然上升），叠加全网存量自然去重（`new%` 76.2% → 51.7%）；Phase 2.5 的 24h 实测待验证。
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}

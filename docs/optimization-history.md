@@ -160,6 +160,15 @@
 - 实测：120s ×2 **42.07 / 43.14 条/s**；1800s **46.66 条/s（83,988 unique，+110.9% vs 22.12 基线，末段 44.84/s，彻底消除 t≈600s 断崖）**，峰值 RSS **163.3 MiB**（平稳 ~150 MiB），`ping` 削减 96.5%，`udp_rcvbuf_errors` 增量 0。
 - 长跑验证：4h **39.35 条/s（566,650 unique，逐小时 44.4→44.9→37.5→30.8）**；24h **19.75 条/s（1,706,336 unique，2.91× v0.2.9，逐小时 50.6→…→9.6，末 5 分钟 9.05）**，CPU 37.2%，峰值 RSS 239.2 MiB，`sample_fallback_total=0`。衰减尚未消除（上游 `sample_ok/s` 与单样本新鲜度下滑），下一步 Phase 2.5。原始数据：`docs/data/phase2-4h.json`、`docs/data/phase2-24h.json`。
 
+### 阶段五（Phase 2.5）：2s 采样短超时 + 4,096 LIFO Frontier + KTable/Bloom 修复（`9d59dab`、`5dc10be`、`ccdf85f`、`095f3c8`）
+
+针对 Phase 2 4h/24h 暴露的 `sample_sem` 超时占坑、32k FIFO 排队老化以及两处隐性损耗，按严格单 commit A/B 落地：
+
+- `9d59dab`（Item 1）：新增 `DhtClient::sample_infohashes_with_timeout` 与可配置 `frontier_sample_timeout=2s`（保留 4s 默认 `query_timeout`），非拥塞 tick 批限 40 → 64。1800s **53.93 条/s（+15.6% vs 46.66）**，`sample_ok` 39.1 → **49.3/s**。
+- `5dc10be`（Item 2）：Frontier 队列从 32,768 缩至 **4,096** 并默认 **LIFO** 出队（120s ×2 A/B 胜过 4096 FIFO），消除 ~6.6 分钟排队老化。1800s **55.16 条/s（+18.2% vs 46.66）**，峰值 RSS 降至 **150.7 MiB**。
+- `ccdf85f`（Item 3a）：修复 `get_peers_request` 在 Frontier 模式下无条件写 KTable，将节点数限制在 `< 2,048`（实测 12.9k → **2,048**）。
+- `095f3c8`（Item 3b）：`IgnoreHashes` 默认 Bloom 扩至 **16M / 0.5% FP / 24h**（单代 ~22.1 MiB），消除 24h 内 4–6 次轮换穿透。全量 1800s **54.92 条/s（+17.7%）**；**4h 长跑 50.91 条/s（733,125 unique，+29.4% vs Phase 2 39.35，末 5m 40.89，CPU 70.2%，峰值 RSS 191.4 MiB，`ktable=2,048`，`ig_rot=0`）**。原始数据：`docs/data/phase25-4h.json`。
+
 ## 无效与回退方向
 
 以下方向在迭代中已被验证收益有限或会引入负收益，不建议回退到这些做法：
