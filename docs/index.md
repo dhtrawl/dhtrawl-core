@@ -24,8 +24,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
 ## 性能测试与优化 / Benchmarks & Optimization
 
-- [性能测试（简体中文）](./benchmark.md) — 真实 DHT 测试条件、标准命令、120s、660s 与 5 小时长跑结果、公开数据对比
-- [Performance Testing (English)](./benchmark.en.md) — real-DHT test conditions, standard commands, 120s, 660s and 5-hour long-run results, public data comparison
+- [性能测试（简体中文）](./benchmark.md) — 真实 DHT 测试条件、标准命令、120s、30 分钟、4 小时与 24 小时长跑结果、公开数据对比
+- [Performance Testing (English)](./benchmark.en.md) — real-DHT test conditions, standard commands, 120s, 30-min, 4-hour and 24-hour long-run results, public data comparison
 - [优化历程与测试脚本（简体中文）](./optimization-history.md) — 优化里程碑、无效/回退方向、bench/观测脚本用法
 - [Optimization History & Benchmark Scripts (English)](./optimization-history.en.md) — optimization milestones, ineffective/rollback directions, bench and observation script usage
 
@@ -44,31 +44,33 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   <div class="chart-card wide">
     <h3>优化里程碑 / Optimization milestones (torrents/s)</h3>
     <div class="chart-box"><canvas id="indexMilestoneChart"></canvas></div>
-    <p class="chart-note">2.16 → 55.31 torrents/s (4h dual-stack IPv6 + 2s get_peers) on 1 vCPU / 512 MiB; details in benchmark docs.</p>
+    <p class="chart-note">2.16 → 55.31 torrents/s (Phase 3 Step 1 4h, dual-stack IPv6 + 2s get_peers, 796,483 unique) on 1 vCPU / 512 MiB; details in benchmark docs.</p>
   </div>
   <div class="chart-card wide">
-    <h3>660s 长跑修复前后 / 660s long-run before vs after (torrents/s)</h3>
-    <div class="chart-box"><canvas id="indexLongrunChart"></canvas></div>
-    <p class="chart-note">Before fix fell to 7.4 torrents/s; within the 660s window after fix stayed at 22–28 torrents/s; see the 5-hour result below for longer-term decay.</p>
+    <h3>最新 4 小时长跑对比（15 分钟滑动平均） / Latest 4-hour long-run comparison (15-min MA, torrents/s)</h3>
+    <div class="chart-box"><canvas id="indexLong4hChart"></canvas></div>
+    <p class="chart-note">Phase 2 (39.35/s, 566,650 unique) → Phase 2.5 (50.91/s, 733,125 unique) → Phase 3 Step 1 IPv6+gp2s (55.31/s, 796,483 unique); loaded live from docs/data/*.json.</p>
   </div>
   <div class="chart-card wide">
-    <h3>5 小时长跑：每 5 分钟平均吞吐 / 5-hour run: 5-minute average (torrents/s)</h3>
-    <div class="chart-box"><canvas id="indexLong5hChart"></canvas></div>
-    <p class="chart-note">210,421 unique torrents / 5h = 11.69 torrents/s (701/min); gradual decay from duplicate hash saturation, not sampling starvation.</p>
+    <h3>24 小时长跑对比：每小时平均吞吐 / 24-hour long-run comparison: hourly average (torrents/s)</h3>
+    <div class="chart-box"><canvas id="indexLong24hChart"></canvas></div>
+    <p class="chart-note">Latest 24h run: Phase 2 (19.75/s, 1,706,336 unique, last hour 9.58/s) vs v0.2.9 baseline (6.78/s, 585,936 unique, last hour 4.25/s) — 2.91×; Phase 2.5 / Phase 3 24h runs pending validation.</p>
   </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 <script>
 (function () {
+  if (typeof Chart === 'undefined') return;
   Chart.defaults.color = '#cbd5e1';
   Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
   const grid = 'rgba(148,163,184,0.16)';
   const text = '#cbd5e1';
+
   new Chart(document.getElementById('indexMilestoneChart'), {
     type: 'line',
     data: {
-      labels: ['2.16 original','5.74 send_hash/concurrency','6.18 sample semaphore/dedup','13.44 full concurrency','17.00 concurrency 850','17.45 peer filter','19.61 cache/sample/NODES_K320','23.87 metadata retry','28.13 UDP rcvbuf 8MB','31.25 NODES_K640','32.95 120s run','46.66 Phase 2 30m','54.92 Phase 2.5 30m','50.91 Phase 2.5 4h','55.31 Phase 3 Step 1 4h'],
-      datasets: [{ label: 'torrents/s', data: [2.16,5.74,6.18,13.44,17.00,17.45,19.61,23.87,28.13,31.25,32.95,46.66,54.92,50.91,55.31], borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.18)', pointBackgroundColor: '#38bdf8', pointRadius: 4, tension: 0.25, fill: false }]
+      labels: ['2.16 original','5.74 send_hash/concurrency','6.18 sample sem/dedup','13.44 full concurrency','17.00 concurrency 850','17.45 peer filter','19.61 cache/NODES_K320','23.87 metadata retry','28.13 UDP rcvbuf 8MB','31.25 NODES_K640','32.95 120s run','43.14 Phase 2 120s','46.66 Phase 2 30m','54.92 Phase 2.5 30m','50.91 Phase 2.5 4h','55.31 Phase 3 Step 1 4h'],
+      datasets: [{ label: 'torrents/s', data: [2.16,5.74,6.18,13.44,17.00,17.45,19.61,23.87,28.13,31.25,32.95,43.14,46.66,54.92,50.91,55.31], borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.18)', pointBackgroundColor: '#38bdf8', pointRadius: 4, tension: 0.25, fill: false }]
     },
     options: {
       responsive: true, maintainAspectRatio: false,
@@ -76,48 +78,181 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
       scales: { x: { ticks: { color: text, maxRotation: 45 }, grid: { color: grid } }, y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } } }
     }
   });
-  new Chart(document.getElementById('indexLongrunChart'), {
-    type: 'line',
-    data: {
-      labels: ['60s','120s','180s','240s','300s','360s','420s','480s','540s','600s'],
-      datasets: [
-        { label: 'Before fix', data: [31.5,33.1,32.0,22.1,19.9,13.2,11.9,11.0,10.0,7.4], borderColor: '#f87171', backgroundColor: 'rgba(248,113,113,0.15)', pointBackgroundColor: '#f87171', pointRadius: 3, tension: 0.25, fill: false },
-        { label: 'After fix', data: [29.8,31.7,38.7,30.6,29.4,27.4,27.3,22.7,23.2,27.7], borderColor: '#34d399', backgroundColor: 'rgba(52,211,153,0.15)', pointBackgroundColor: '#34d399', pointRadius: 3, tension: 0.25, fill: false }
-      ]
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { labels: { color: text } }, tooltip: { callbacks: { label: function (ctx) { return ctx.dataset.label + ': ' + ctx.parsed.y.toFixed(1) + ' torrents/s'; } } } },
-      scales: { x: { title: { display: true, text: 'Bucket', color: text }, ticks: { color: text }, grid: { color: grid } }, y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } } }
+
+  function movingAverage(samples, windowSecs) {
+    const out = [];
+    let left = 0;
+    let sum = 0;
+    for (let i = 0; i < samples.length; i++) {
+      sum += samples[i].interval_torrents_per_sec;
+      while (samples[i].elapsed_s - samples[left].elapsed_s > windowSecs) {
+        sum -= samples[left].interval_torrents_per_sec;
+        left++;
+      }
+      out.push({ x: +(samples[i].elapsed_s / 3600).toFixed(4), y: +(sum / (i - left + 1)).toFixed(2) });
     }
-  });
-  new Chart(document.getElementById('indexLong5hChart'), {
-    type: 'line',
-    data: {
-      datasets: [{
-        label: 'torrents/s (5-minute average)',
-        data: [34.3,36.5,18.4,18.0,14.7,11.7,14.5,15.6,15.1,12.2,11.2,13.4,13.2,12.1,12.7,11.1,12.5,12.1,11.1,12.0,10.9,10.8,10.8,11.5,10.8,10.2,11.8,11.0,10.6,10.7,10.1,11.0,10.5,9.8,9.8,9.2,9.6,9.5,11.1,9.9,10.4,8.8,9.8,9.2,10.5,9.5,9.1,7.6,9.7,10.1,8.2,9.5,7.3,9.1,8.7,8.6,8.9,8.7,8.7,7.0].map(function (v, i) { return { x: (i + 1) * 5, y: v }; }),
-        borderColor: '#fbbf24',
-        backgroundColor: 'rgba(251,191,36,0.15)',
-        pointBackgroundColor: '#fbbf24',
-        pointRadius: 1.5,
-        borderWidth: 2,
-        tension: 0.2,
-        fill: false
-      }]
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { labels: { color: text } }, tooltip: { callbacks: { title: function (items) { return 'Minute ' + items[0].parsed.x; }, label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; } } } },
-      scales: { x: { type: 'linear', min: 0, max: 300, title: { display: true, text: 'Time (minutes)', color: text }, ticks: { color: text, stepSize: 30 }, grid: { color: grid } }, y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } } }
+    return out;
+  }
+
+  function hourlyRates(samples, hours) {
+    const totals = new Array(hours).fill(0);
+    for (const s of samples) {
+      const h = Math.min(hours - 1, Math.max(0, Math.floor(s.elapsed_s / 3600)));
+      totals[h] += s.interval_torrents;
     }
-  });
+    return totals.map(function (v) { return +(v / 3600).toFixed(2); });
+  }
+
+  async function fetchJson(url) {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status + ' for ' + url);
+    return resp.json();
+  }
+
+  (async function () {
+    try {
+      const [p2, p25, s1] = await Promise.all([
+        fetchJson('./data/phase2-4h.json'),
+        fetchJson('./data/phase25-4h.json'),
+        fetchJson('./data/step1-v6-4h.json')
+      ]);
+      const s1Samples = s1.samples || [];
+      const p25Samples = p25.samples || [];
+      const p2Samples = p2.samples || [];
+      new Chart(document.getElementById('indexLong4hChart'), {
+        type: 'line',
+        data: {
+          datasets: [
+            {
+              label: 'Phase 3 Step 1 IPv6+gp2s (avg 55.31/s, 15m MA)',
+              data: movingAverage(s1Samples, 900),
+              borderColor: '#34d399',
+              backgroundColor: 'rgba(52,211,153,0.15)',
+              borderWidth: 2.5,
+              pointRadius: 0,
+              tension: 0.2,
+              fill: false
+            },
+            {
+              label: 'Phase 3 Step 1 (1m raw)',
+              data: s1Samples.map(function (s) { return { x: +(s.elapsed_s / 3600).toFixed(4), y: s.interval_torrents_per_sec }; }),
+              borderColor: 'rgba(52,211,153,0.28)',
+              borderWidth: 1,
+              pointRadius: 0,
+              tension: 0,
+              fill: false
+            },
+            {
+              label: 'Phase 2.5 (avg 50.91/s, 15m MA)',
+              data: movingAverage(p25Samples, 900),
+              borderColor: '#38bdf8',
+              backgroundColor: 'rgba(56,189,248,0.15)',
+              borderWidth: 2,
+              pointRadius: 0,
+              tension: 0.2,
+              fill: false
+            },
+            {
+              label: 'Phase 2 (avg 39.35/s, 15m MA)',
+              data: movingAverage(p2Samples, 900),
+              borderColor: '#fbbf24',
+              backgroundColor: 'rgba(251,191,36,0.15)',
+              borderWidth: 2,
+              pointRadius: 0,
+              tension: 0.2,
+              fill: false
+            }
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          animation: false,
+          interaction: { mode: 'nearest', axis: 'x', intersect: false },
+          plugins: {
+            legend: { labels: { color: text } },
+            tooltip: {
+              callbacks: {
+                title: function (items) { return 'Elapsed ' + Number(items[0].parsed.x).toFixed(2) + ' h'; },
+                label: function (ctx) { return ctx.dataset.label + ': ' + Number(ctx.parsed.y).toFixed(2) + ' torrents/s'; }
+              }
+            }
+          },
+          scales: {
+            x: { type: 'linear', min: 0, max: 4, title: { display: true, text: 'Time (hours)', color: text }, ticks: { color: text, stepSize: 0.5 }, grid: { color: grid } },
+            y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } }
+          }
+        }
+      });
+    } catch (err) {
+      console.error('index 4h chart load failed', err);
+    }
+  })();
+
+  (async function () {
+    try {
+      const [p2_24h, base24h] = await Promise.all([
+        fetchJson('./data/phase2-24h.json'),
+        fetchJson('./data/long24h.json')
+      ]);
+      const labels = Array.from({ length: 24 }, function (_, i) { return 'h' + String(i).padStart(2, '0'); });
+      new Chart(document.getElementById('indexLong24hChart'), {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [
+            {
+              label: 'Phase 2 24h (avg 19.75/s, 1.71M unique)',
+              data: hourlyRates(p2_24h.samples || [], 24),
+              borderColor: '#38bdf8',
+              backgroundColor: 'rgba(56,189,248,0.16)',
+              pointBackgroundColor: '#38bdf8',
+              pointRadius: 3,
+              borderWidth: 2.5,
+              tension: 0.2,
+              fill: false
+            },
+            {
+              label: 'v0.2.9 baseline 24h (avg 6.78/s, 586k unique)',
+              data: hourlyRates(base24h.samples || [], 24),
+              borderColor: '#f87171',
+              backgroundColor: 'rgba(248,113,113,0.15)',
+              pointBackgroundColor: '#f87171',
+              pointRadius: 2.5,
+              borderWidth: 2,
+              borderDash: [5, 4],
+              tension: 0.2,
+              fill: false
+            }
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { labels: { color: text } },
+            tooltip: {
+              callbacks: {
+                title: function (items) { return items[0].label; },
+                label: function (ctx) { return ctx.dataset.label + ': ' + Number(ctx.parsed.y).toFixed(2) + ' torrents/s'; }
+              }
+            }
+          },
+          scales: {
+            x: { title: { display: true, text: 'Hour', color: text }, ticks: { color: text, maxRotation: 45 }, grid: { color: grid } },
+            y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } }
+          }
+        }
+      });
+    } catch (err) {
+      console.error('index 24h chart load failed', err);
+    }
+  })();
 })();
 </script>
 
 ## Repository / 仓库
 
-- [GitHub Repository](https://github.com/zerokaze420/bitmagnet-rs)
+- [GitHub Repository](https://github.com/dhtrawl/dhtrawl-core)
 - [Upstream bitmagnet](https://github.com/bitmagnet-io/bitmagnet)
 - [bitmagnet FAQ](https://bitmagnet.io/faq.html)
 
