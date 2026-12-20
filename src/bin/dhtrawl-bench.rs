@@ -56,6 +56,8 @@ struct CrawlArgs {
     meta_info_timeout_ms: Option<u64>,
     #[arg(long)]
     dht_query_timeout_ms: Option<u64>,
+    #[arg(long, help = "Override Frontier direct sample_infohashes timeout in ms")]
+    frontier_sample_timeout_ms: Option<u64>,
     #[arg(long, help = "Use legacy KTable-only sampling mode instead of SampleFrontier")]
     legacy_ktable_mode: bool,
     #[arg(long)]
@@ -550,6 +552,9 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     }
     if let Some(ms) = args.dht_query_timeout_ms {
         config.dht_server.query_timeout = Duration::from_millis(ms.max(1));
+    }
+    if let Some(ms) = args.frontier_sample_timeout_ms {
+        config.frontier_sample_timeout = Duration::from_millis(ms.max(1));
     }
     if !args.bootstrap.is_empty() {
         config.bootstrap_nodes = args.bootstrap.clone();

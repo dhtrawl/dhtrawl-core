@@ -1,6 +1,8 @@
 use crate::protocol::dht::server::ServerConfig;
 use std::time::Duration;
 
+pub const DEFAULT_FRONTIER_SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Debug)]
 pub struct CrawlerConfig {
     pub scaling_factor: usize,
@@ -16,6 +18,7 @@ pub struct CrawlerConfig {
     pub get_oldest_nodes_interval: Duration,
     pub metadata_requester_timeout: Duration,
     pub frontier_mode: bool,
+    pub frontier_sample_timeout: Duration,
 }
 
 impl Default for CrawlerConfig {
@@ -34,6 +37,7 @@ impl Default for CrawlerConfig {
             get_oldest_nodes_interval: Duration::from_secs(10),
             metadata_requester_timeout: Duration::from_secs(6),
             frontier_mode: true,
+            frontier_sample_timeout: DEFAULT_FRONTIER_SAMPLE_TIMEOUT,
         }
     }
 }

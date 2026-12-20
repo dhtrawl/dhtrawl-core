@@ -910,7 +910,11 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
 
 async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
     let target = inner.current_sought_id();
-    match inner.client.sample_infohashes(node.addr, target).await {
+    match inner
+        .client
+        .sample_infohashes_with_timeout(node.addr, target, inner.config.frontier_sample_timeout)
+        .await
+    {
         Ok(res) => {
             inner.counters.sample_ok.fetch_add(1, Ordering::Relaxed);
             let sample_len = res.samples.len() as u64;
@@ -1022,7 +1026,7 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
             }
             let queued_pressure = inner.get_peers_tx.capacity() < 200
                 || inner.metadata_tx.capacity() < 200;
-            let max_batch = if queued_pressure { 16 } else { 40 };
+            let max_batch = if queued_pressure { 16 } else { 64 };
             let avail = inner.sample_sem.available_permits();
             let batch_size = avail.min(max_batch);
             if batch_size == 0 {

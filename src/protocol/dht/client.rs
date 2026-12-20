@@ -6,6 +6,7 @@ use super::{Q_FIND_NODE, Q_GET_PEERS, Q_PING, Q_SAMPLE_INFOHASHES, WANT_NODES, W
 use crate::protocol::id::Id;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeInfo {
@@ -89,6 +90,26 @@ impl DhtClient {
         args: MsgArgs,
     ) -> Result<RecvMsg, ClientError> {
         let res = self.server.query(addr, method, args).await?;
+        if let Some(err) = res.msg.e.clone() {
+            return Err(ClientError::Krpc(err));
+        }
+        if res.msg.r.is_none() {
+            return Err(ClientError::MissingReturn);
+        }
+        Ok(res)
+    }
+
+    async fn query_with_timeout(
+        &self,
+        addr: SocketAddr,
+        method: &str,
+        args: MsgArgs,
+        timeout: Duration,
+    ) -> Result<RecvMsg, ClientError> {
+        let res = self
+            .server
+            .query_with_timeout(addr, method, args, timeout)
+            .await?;
         if let Some(err) = res.msg.e.clone() {
             return Err(ClientError::Krpc(err));
         }
@@ -212,16 +233,42 @@ impl DhtClient {
                 },
             )
             .await?;
-        let ret = res.msg.r.as_ref().ok_or(ClientError::MissingReturn)?;
-        let samples = ret.samples.clone().unwrap_or_default();
-        Ok(SampleInfoHashesResult {
-            id: ret.id,
-            samples,
-            nodes: extract_nodes(&res.msg),
-            num: ret.num.unwrap_or(0),
-            interval: ret.interval.unwrap_or(0),
-        })
+        parse_sample_infohashes_result(&res)
     }
+
+    pub async fn sample_infohashes_with_timeout(
+        &self,
+        addr: SocketAddr,
+        target: Id,
+        timeout: Duration,
+    ) -> Result<SampleInfoHashesResult, ClientError> {
+        let res = self
+            .query_with_timeout(
+                addr,
+                Q_SAMPLE_INFOHASHES,
+                MsgArgs {
+                    id: self.node_id,
+                    target: Some(target),
+                    want: self.want.clone(),
+                    ..Default::default()
+                },
+                timeout,
+            )
+            .await?;
+        parse_sample_infohashes_result(&res)
+    }
+}
+
+fn parse_sample_infohashes_result(res: &RecvMsg) -> Result<SampleInfoHashesResult, ClientError> {
+    let ret = res.msg.r.as_ref().ok_or(ClientError::MissingReturn)?;
+    let samples = ret.samples.clone().unwrap_or_default();
+    Ok(SampleInfoHashesResult {
+        id: ret.id,
+        samples,
+        nodes: extract_nodes(&res.msg),
+        num: ret.num.unwrap_or(0),
+        interval: ret.interval.unwrap_or(0),
+    })
 }
 
 fn response_id(msg: &Msg) -> Result<Id, ClientError> {
@@ -392,6 +439,44 @@ mod tests {
         let res = client.get_peers(addr, Id::random()).await.unwrap();
         assert!(res.values.is_empty());
         assert_eq!(res.nodes.len(), 1);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn sample_infohashes_with_timeout_honors_short_timeout() {
+        let node_id = Id::random();
+        let kt = Arc::new(KTable::new(node_id));
+        let responder = Arc::new(Responder::new(node_id, kt));
+        let server = DhtServer::bind(
+            &ServerConfig {
+                addr: "127.0.0.1:0".parse().unwrap(),
+                query_workers: 1,
+                query_queue_size: 8,
+                query_timeout: Duration::from_secs(4),
+            },
+            Arc::clone(&responder),
+        )
+        .await
+        .unwrap();
+        let handle = server.start().unwrap();
+        let client = DhtClient::new(server, Id::random(), false);
+
+        // Bind a silent UDP socket that never replies
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let silent_addr = silent.local_addr().unwrap();
+
+        let started = std::time::Instant::now();
+        let err = client
+            .sample_infohashes_with_timeout(silent_addr, Id::random(), Duration::from_millis(120))
+            .await
+            .unwrap_err();
+        let elapsed = started.elapsed();
+
+        assert!(matches!(err, ClientError::Timeout));
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "expected short timeout (<1s), got {elapsed:?}"
+        );
         handle.abort();
     }
 }
