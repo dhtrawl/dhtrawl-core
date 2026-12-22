@@ -106,6 +106,30 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/crawler/status:
+    get:
+      tags: [crawler]
+      summary: Read crawler lifecycle state
+      responses:
+        "200": { description: Lifecycle status }
+  /api/v1/crawler/pause:
+    post:
+      tags: [crawler]
+      summary: Soft pause crawler
+      responses:
+        "200": { description: Lifecycle status }
+  /api/v1/crawler/resume:
+    post:
+      tags: [crawler]
+      summary: Resume crawler
+      responses:
+        "200": { description: Lifecycle status }
+  /api/v1/crawler/stop:
+    post:
+      tags: [crawler]
+      summary: Gracefully stop crawler
+      responses:
+        "200": { description: Lifecycle status }
   /api/v1/torrents:
     get:
       tags: [torrents]

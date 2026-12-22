@@ -58,7 +58,10 @@ struct CrawlArgs {
     dht_query_timeout_ms: Option<u64>,
     #[arg(long, help = "Override get_peers DHT query timeout in ms")]
     get_peers_timeout_ms: Option<u64>,
-    #[arg(long, help = "Override Frontier direct sample_infohashes timeout in ms")]
+    #[arg(
+        long,
+        help = "Override Frontier direct sample_infohashes timeout in ms"
+    )]
     frontier_sample_timeout_ms: Option<u64>,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
@@ -66,7 +69,10 @@ struct CrawlArgs {
     frontier_lifo: bool,
     #[arg(long, help = "Use FIFO pop order for Frontier fresh queue")]
     frontier_fifo: bool,
-    #[arg(long, help = "Use legacy KTable-only sampling mode instead of SampleFrontier")]
+    #[arg(
+        long,
+        help = "Use legacy KTable-only sampling mode instead of SampleFrontier"
+    )]
     legacy_ktable_mode: bool,
     #[arg(long)]
     json: bool,
@@ -585,14 +591,13 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     let (crawler, mut rx) = Crawler::bind(config)
         .await
         .map_err(|e| format!("failed to bind crawler: {e}"))?;
-    let listen_v6 = crawler
-        .server()
-        .local_addr_v6()
-        .map(|a| a.to_string());
+    let server = crawler.server();
+    let listen_v6 = server.local_addr_v6().map(|a| a.to_string());
+    let udp_buffer_diag = server.udp_buffer_diag();
     let shutdown = CancellationToken::new();
     let counters = crawler.counters();
     let ktable = crawler.ktable();
-    let responder = crawler.server().responder();
+    let responder = server.responder();
     let handles = crawler.start(shutdown.clone());
     let started = Instant::now();
     let cpu_start = proc_cpu_ticks().unwrap_or(0);
@@ -660,6 +665,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                         "ktable_diag": ktable.diag_stats(),
                         "responder_stats": responder.stats(),
                         "crawl_stats": counters.snapshot(),
+                        "udp_server_stats": server.udp_stats(),
                         "socket_stats": socket_snapshot(),
                     });
                     if !args.json {
@@ -695,6 +701,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     let ktable_hashes = ktable.hash_count();
     let ktable_diag = ktable.diag_stats();
     let responder_stats = responder.stats();
+    let udp_server_stats = server.udp_stats();
     let socket_stats_end = socket_snapshot();
     let udp_rcvbuf_errors_end = socket_stats_end
         .get("udp_rcvbuf_errors")
@@ -737,6 +744,8 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             "ktable_hashes_end": ktable_hashes,
             "ktable_diag_end": ktable_diag,
             "responder_stats": responder_stats,
+            "udp_buffer_diag": udp_buffer_diag,
+            "udp_server_stats": udp_server_stats,
             "socket_stats_start": socket_stats_start,
             "socket_stats_end": socket_stats_end,
             "udp_rcvbuf_errors_delta": udp_rcvbuf_errors_delta,

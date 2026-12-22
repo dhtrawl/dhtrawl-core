@@ -4,16 +4,84 @@ use super::responder::Responder;
 use super::{Y_ERROR, Y_QUERY, Y_RESPONSE};
 use dashmap::DashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 pub const DEFAULT_QUERY_WORKERS: usize = 64;
 pub const DEFAULT_QUERY_QUEUE_SIZE: usize = 1024;
 pub const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(4);
+pub const UDP_REQUESTED_BUF_BYTES: usize = 8 * 1024 * 1024;
+const UDP_RAW_QUEUE_CAP: usize = 4096;
+const UDP_RECV_BATCH_LIMIT: usize = 64;
+const UDP_DECODE_BATCH_LIMIT: usize = 64;
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct UdpSocketBufferStats {
+    pub requested_rcvbuf: usize,
+    pub requested_sndbuf: usize,
+    pub setsockopt_rcvbuf_ok: bool,
+    pub setsockopt_rcvbuf_errno: Option<i32>,
+    pub setsockopt_sndbuf_ok: bool,
+    pub setsockopt_sndbuf_errno: Option<i32>,
+    pub actual_rcvbuf: Option<usize>,
+    pub actual_sndbuf: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct UdpBufferDiag {
+    pub sysctl_rmem_max: Option<u64>,
+    pub sysctl_rmem_default: Option<u64>,
+    pub sysctl_wmem_max: Option<u64>,
+    pub sysctl_wmem_default: Option<u64>,
+    pub v4: Option<UdpSocketBufferStats>,
+    pub v6: Option<UdpSocketBufferStats>,
+}
+
+#[derive(Default)]
+struct UdpServerCounters {
+    packets_received: AtomicU64,
+    raw_queue_dropped: AtomicU64,
+    raw_queue_peak: AtomicU64,
+    query_queue_dropped: AtomicU64,
+    decode_errors: AtomicU64,
+    recv_batches: AtomicU64,
+    recv_max_batch: AtomicU64,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct UdpServerStats {
+    pub packets_received: u64,
+    pub raw_queue_dropped: u64,
+    pub raw_queue_peak: u64,
+    pub query_queue_dropped: u64,
+    pub decode_errors: u64,
+    pub recv_batches: u64,
+    pub recv_max_batch: u64,
+}
+
+impl UdpServerCounters {
+    fn snapshot(&self) -> UdpServerStats {
+        UdpServerStats {
+            packets_received: self.packets_received.load(Ordering::Relaxed),
+            raw_queue_dropped: self.raw_queue_dropped.load(Ordering::Relaxed),
+            raw_queue_peak: self.raw_queue_peak.load(Ordering::Relaxed),
+            query_queue_dropped: self.query_queue_dropped.load(Ordering::Relaxed),
+            decode_errors: self.decode_errors.load(Ordering::Relaxed),
+            recv_batches: self.recv_batches.load(Ordering::Relaxed),
+            recv_max_batch: self.recv_max_batch.load(Ordering::Relaxed),
+        }
+    }
+}
+
+struct RawUdpPacket {
+    data: Box<[u8]>,
+    from: SocketAddr,
+}
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -56,32 +124,111 @@ pub enum ClientError {
     NotStarted,
 }
 
+fn read_sysctl_u64(path: &str) -> Option<u64> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+}
+
 #[cfg(target_os = "linux")]
-fn boost_udp_socket(socket: &UdpSocket) {
+fn boost_udp_socket(socket: &UdpSocket, label: &str) -> UdpSocketBufferStats {
     use std::os::unix::io::AsRawFd;
     const SOL_SOCKET: i32 = 1;
     const SO_SNDBUF: i32 = 7;
     const SO_RCVBUF: i32 = 8;
     extern "C" {
-        fn setsockopt(
+        fn setsockopt(sockfd: i32, level: i32, optname: i32, optval: *const u8, optlen: u32)
+            -> i32;
+        fn getsockopt(
             sockfd: i32,
             level: i32,
             optname: i32,
-            optval: *const u8,
-            optlen: u32,
+            optval: *mut u8,
+            optlen: *mut u32,
         ) -> i32;
     }
-    let size: i32 = 8 * 1024 * 1024;
+    let size: i32 = UDP_REQUESTED_BUF_BYTES as i32;
     let val = (&size as *const i32) as *const u8;
     let fd = socket.as_raw_fd();
-    unsafe {
-        let _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, val, 4);
-        let _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, val, 4);
+
+    let (rcv_ok, rcv_errno) = unsafe {
+        let rc = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, val, 4);
+        if rc == 0 {
+            (true, None)
+        } else {
+            (false, std::io::Error::last_os_error().raw_os_error())
+        }
+    };
+    let (snd_ok, snd_errno) = unsafe {
+        let rc = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, val, 4);
+        if rc == 0 {
+            (true, None)
+        } else {
+            (false, std::io::Error::last_os_error().raw_os_error())
+        }
+    };
+
+    let get_buf = |optname: i32| -> Option<usize> {
+        let mut out: i32 = 0;
+        let mut len: u32 = std::mem::size_of::<i32>() as u32;
+        let rc = unsafe {
+            getsockopt(
+                fd,
+                SOL_SOCKET,
+                optname,
+                (&mut out as *mut i32) as *mut u8,
+                &mut len as *mut u32,
+            )
+        };
+        if rc == 0 && out >= 0 {
+            Some(out as usize)
+        } else {
+            None
+        }
+    };
+
+    let actual_rcvbuf = get_buf(SO_RCVBUF);
+    let actual_sndbuf = get_buf(SO_SNDBUF);
+    let stats = UdpSocketBufferStats {
+        requested_rcvbuf: UDP_REQUESTED_BUF_BYTES,
+        requested_sndbuf: UDP_REQUESTED_BUF_BYTES,
+        setsockopt_rcvbuf_ok: rcv_ok,
+        setsockopt_rcvbuf_errno: rcv_errno,
+        setsockopt_sndbuf_ok: snd_ok,
+        setsockopt_sndbuf_errno: snd_errno,
+        actual_rcvbuf,
+        actual_sndbuf,
+    };
+
+    if !rcv_ok || actual_rcvbuf.is_some_and(|v| v < UDP_REQUESTED_BUF_BYTES) {
+        warn!(
+            socket = label,
+            requested_rcvbuf = UDP_REQUESTED_BUF_BYTES,
+            actual_rcvbuf = ?actual_rcvbuf,
+            rcv_ok,
+            rcv_errno = ?rcv_errno,
+            "UDP SO_RCVBUF smaller than requested (kernel rmem_max or permission limit)"
+        );
+    } else {
+        info!(
+            socket = label,
+            requested_rcvbuf = UDP_REQUESTED_BUF_BYTES,
+            actual_rcvbuf = ?actual_rcvbuf,
+            actual_sndbuf = ?actual_sndbuf,
+            "configured UDP socket buffers"
+        );
     }
+    stats
 }
 
 #[cfg(not(target_os = "linux"))]
-fn boost_udp_socket(_socket: &UdpSocket) {}
+fn boost_udp_socket(_socket: &UdpSocket, _label: &str) -> UdpSocketBufferStats {
+    UdpSocketBufferStats {
+        requested_rcvbuf: UDP_REQUESTED_BUF_BYTES,
+        requested_sndbuf: UDP_REQUESTED_BUF_BYTES,
+        ..Default::default()
+    }
+}
 
 #[cfg(target_os = "linux")]
 fn bind_udp_v6_only(addr: SocketAddrV6) -> std::io::Result<UdpSocket> {
@@ -102,13 +249,8 @@ fn bind_udp_v6_only(addr: SocketAddrV6) -> std::io::Result<UdpSocket> {
 
     extern "C" {
         fn socket(domain: i32, ty: i32, protocol: i32) -> i32;
-        fn setsockopt(
-            sockfd: i32,
-            level: i32,
-            optname: i32,
-            optval: *const u8,
-            optlen: u32,
-        ) -> i32;
+        fn setsockopt(sockfd: i32, level: i32, optname: i32, optval: *const u8, optlen: u32)
+            -> i32;
         fn bind(sockfd: i32, addr: *const SockAddrIn6, addrlen: u32) -> i32;
     }
 
@@ -176,11 +318,14 @@ pub fn canonical_socket_addr(addr: SocketAddr) -> SocketAddr {
 struct Inner {
     socket_v4: Option<Arc<UdpSocket>>,
     socket_v6: Option<Arc<UdpSocket>>,
+    udp_buffer_diag: UdpBufferDiag,
+    udp_stats: UdpServerCounters,
     responder: Arc<Responder>,
     config: ServerConfig,
     pending: DashMap<(SocketAddr, [u8; 2]), oneshot::Sender<RecvMsg>>,
     counter: AtomicU16,
     started: AtomicBool,
+    shutdown: CancellationToken,
 }
 
 #[derive(Clone)]
@@ -190,12 +335,12 @@ pub struct DhtServer {
 
 impl DhtServer {
     pub async fn bind(config: &ServerConfig, responder: Arc<Responder>) -> std::io::Result<Self> {
-        let (socket_v4, socket_v6) = match config.addr {
+        let (socket_v4, v4_buf, socket_v6, v6_buf) = match config.addr {
             SocketAddr::V4(v4) => {
                 let s4 = UdpSocket::bind(SocketAddr::V4(v4)).await?;
-                boost_udp_socket(&s4);
+                let v4_buf = boost_udp_socket(&s4, "ipv4");
                 let bound_port = s4.local_addr()?.port();
-                let s6 = if config.enable_ipv6 {
+                let (s6, v6_buf) = if config.enable_ipv6 {
                     let v6_ip = if v4.ip().is_loopback() {
                         Ipv6Addr::LOCALHOST
                     } else {
@@ -210,46 +355,57 @@ impl DhtServer {
                         }
                     }) {
                         Ok(s) => {
-                            boost_udp_socket(&s);
-                            Some(Arc::new(s))
+                            let buf = boost_udp_socket(&s, "ipv6");
+                            (Some(Arc::new(s)), Some(buf))
                         }
                         Err(err) => {
                             warn!(addr = %v6_target, error = %err, "failed to bind IPv6 DHT UDP socket; continuing with IPv4 only");
-                            None
+                            (None, None)
                         }
                     }
                 } else {
-                    None
+                    (None, None)
                 };
-                (Some(Arc::new(s4)), s6)
+                (Some(Arc::new(s4)), Some(v4_buf), s6, v6_buf)
             }
             SocketAddr::V6(v6) => {
                 let s6 = bind_udp_v6_only(v6)?;
-                boost_udp_socket(&s6);
+                let v6_buf = boost_udp_socket(&s6, "ipv6");
                 let bound_port = s6.local_addr()?.port();
-                let s4 = if v6.ip().is_unspecified() {
+                let (s4, v4_buf) = if v6.ip().is_unspecified() {
                     let v4_target = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, bound_port);
                     match UdpSocket::bind(SocketAddr::V4(v4_target)).await {
                         Ok(s) => {
-                            boost_udp_socket(&s);
-                            Some(Arc::new(s))
+                            let buf = boost_udp_socket(&s, "ipv4");
+                            (Some(Arc::new(s)), Some(buf))
                         }
                         Err(err) => {
                             warn!(addr = %v4_target, error = %err, "failed to bind companion IPv4 DHT UDP socket; continuing with IPv6 only");
-                            None
+                            (None, None)
                         }
                     }
                 } else {
-                    None
+                    (None, None)
                 };
-                (s4, Some(Arc::new(s6)))
+                (s4, v4_buf, Some(Arc::new(s6)), Some(v6_buf))
             }
+        };
+
+        let udp_buffer_diag = UdpBufferDiag {
+            sysctl_rmem_max: read_sysctl_u64("/proc/sys/net/core/rmem_max"),
+            sysctl_rmem_default: read_sysctl_u64("/proc/sys/net/core/rmem_default"),
+            sysctl_wmem_max: read_sysctl_u64("/proc/sys/net/core/wmem_max"),
+            sysctl_wmem_default: read_sysctl_u64("/proc/sys/net/core/wmem_default"),
+            v4: v4_buf,
+            v6: v6_buf,
         };
 
         Ok(Self {
             inner: Arc::new(Inner {
                 socket_v4,
                 socket_v6,
+                udp_buffer_diag,
+                udp_stats: UdpServerCounters::default(),
                 responder,
                 config: ServerConfig {
                     query_workers: config.query_workers.max(1),
@@ -260,8 +416,17 @@ impl DhtServer {
                 pending: DashMap::new(),
                 counter: AtomicU16::new(1),
                 started: AtomicBool::new(false),
+                shutdown: CancellationToken::new(),
             }),
         })
+    }
+
+    pub fn udp_buffer_diag(&self) -> UdpBufferDiag {
+        self.inner.udp_buffer_diag.clone()
+    }
+
+    pub fn udp_stats(&self) -> UdpServerStats {
+        self.inner.udp_stats.snapshot()
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -306,6 +471,10 @@ impl DhtServer {
         }
         let inner = Arc::clone(&self.inner);
         Some(tokio::spawn(async move { run_server(inner).await }))
+    }
+
+    pub fn stop(&self) {
+        self.inner.shutdown.cancel();
     }
 
     pub async fn run_until_signal(&self) -> std::io::Result<()> {
@@ -415,18 +584,17 @@ impl Inner {
     }
 }
 
-fn dispatch_udp_packet(
-    inner: &Inner,
-    tx: &mpsc::Sender<RecvMsg>,
-    packet: &[u8],
-    from: SocketAddr,
-) {
+fn dispatch_udp_packet(inner: &Inner, tx: &mpsc::Sender<RecvMsg>, packet: &[u8], from: SocketAddr) {
     if packet.is_empty() {
         return;
     }
     let msg = match Msg::decode(packet) {
         Ok(msg) => msg,
         Err(err) => {
+            inner
+                .udp_stats
+                .decode_errors
+                .fetch_add(1, Ordering::Relaxed);
             debug!(error = %err, "could not unmarshal dht packet");
             return;
         }
@@ -439,6 +607,10 @@ fn dispatch_udp_packet(
                 from: NodeAddr::from_socket_addr(from),
             };
             if tx.try_send(recv).is_err() {
+                inner
+                    .udp_stats
+                    .query_queue_dropped
+                    .fetch_add(1, Ordering::Relaxed);
                 debug!("dht query queue full, dropping query");
             }
         }
@@ -456,6 +628,72 @@ fn dispatch_udp_packet(
             }
         }
         _ => {}
+    }
+}
+
+async fn udp_reader_loop(
+    socket: Arc<UdpSocket>,
+    raw_tx: mpsc::Sender<RawUdpPacket>,
+    inner: Arc<Inner>,
+    label: &'static str,
+) {
+    let mut buf = vec![0u8; 65507];
+    loop {
+        let readable = tokio::select! { _ = inner.shutdown.cancelled() => return, result = socket.readable() => result };
+        if let Err(err) = readable {
+            debug!(socket = label, error = %err, "dht socket readable error");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+        }
+        let mut batch_count = 0u64;
+        while batch_count < UDP_RECV_BATCH_LIMIT as u64 {
+            match socket.try_recv_from(&mut buf) {
+                Ok((n, from)) => {
+                    batch_count += 1;
+                    inner
+                        .udp_stats
+                        .packets_received
+                        .fetch_add(1, Ordering::Relaxed);
+                    if n == 0 {
+                        continue;
+                    }
+                    let pkt = RawUdpPacket {
+                        data: buf[..n].into(),
+                        from,
+                    };
+                    if raw_tx.try_send(pkt).is_err() {
+                        inner
+                            .udp_stats
+                            .raw_queue_dropped
+                            .fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        let qlen = raw_tx.max_capacity().saturating_sub(raw_tx.capacity()) as u64;
+                        inner
+                            .udp_stats
+                            .raw_queue_peak
+                            .fetch_max(qlen, Ordering::Relaxed);
+                    }
+                }
+                Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    break;
+                }
+                Err(err) => {
+                    debug!(socket = label, error = %err, "dht socket read error");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    break;
+                }
+            }
+        }
+        if batch_count > 0 {
+            inner.udp_stats.recv_batches.fetch_add(1, Ordering::Relaxed);
+            inner
+                .udp_stats
+                .recv_max_batch
+                .fetch_max(batch_count, Ordering::Relaxed);
+        }
+        if batch_count >= UDP_RECV_BATCH_LIMIT as u64 {
+            tokio::task::yield_now().await;
+        }
     }
 }
 
@@ -478,40 +716,39 @@ async fn run_server(inner: Arc<Inner>) -> std::io::Result<()> {
         });
     }
 
+    let (raw_tx, mut raw_rx) = mpsc::channel::<RawUdpPacket>(UDP_RAW_QUEUE_CAP);
+    {
+        let inner = Arc::clone(&inner);
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let mut batch = Vec::with_capacity(UDP_DECODE_BATCH_LIMIT);
+            loop {
+                batch.clear();
+                let n = raw_rx.recv_many(&mut batch, UDP_DECODE_BATCH_LIMIT).await;
+                if n == 0 {
+                    break;
+                }
+                for pkt in batch.drain(..) {
+                    dispatch_udp_packet(inner.as_ref(), &tx, &pkt.data, pkt.from);
+                }
+            }
+        });
+    }
+
     match (inner.socket_v4.clone(), inner.socket_v6.clone()) {
         (Some(s4), Some(s6)) => {
-            let mut buf4 = vec![0u8; 65507];
-            let mut buf6 = vec![0u8; 65507];
-            loop {
-                tokio::select! {
-                    res = s4.recv_from(&mut buf4) => match res {
-                        Ok((n, from)) => dispatch_udp_packet(inner.as_ref(), &tx, &buf4[..n], from),
-                        Err(err) => {
-                            debug!(error = %err, "dht IPv4 socket read error");
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
-                    },
-                    res = s6.recv_from(&mut buf6) => match res {
-                        Ok((n, from)) => dispatch_udp_packet(inner.as_ref(), &tx, &buf6[..n], from),
-                        Err(err) => {
-                            debug!(error = %err, "dht IPv6 socket read error");
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
-                    },
-                }
-            }
+            let f4 = udp_reader_loop(s4, raw_tx.clone(), Arc::clone(&inner), "ipv4");
+            let f6 = udp_reader_loop(s6, raw_tx, Arc::clone(&inner), "ipv6");
+            tokio::join!(f4, f6);
+            Ok(())
         }
-        (Some(s), None) | (None, Some(s)) => {
-            let mut buffer = vec![0u8; 65507];
-            loop {
-                match s.recv_from(&mut buffer).await {
-                    Ok((n, from)) => dispatch_udp_packet(inner.as_ref(), &tx, &buffer[..n], from),
-                    Err(err) => {
-                        debug!(error = %err, "dht socket read error");
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                }
-            }
+        (Some(s), None) => {
+            udp_reader_loop(s, raw_tx, inner, "ipv4").await;
+            Ok(())
+        }
+        (None, Some(s)) => {
+            udp_reader_loop(s, raw_tx, inner, "ipv6").await;
+            Ok(())
         }
         (None, None) => Ok(()),
     }
@@ -708,6 +945,68 @@ mod tests {
         );
         assert_eq!(res_v4.unwrap().msg.r.unwrap().id, node_id);
         assert_eq!(res_v6.unwrap().msg.r.unwrap().id, node_id);
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn udp_buffer_diag_and_batch_burst_drain() {
+        let node_id = Id::random();
+        let kt = Arc::new(KTable::new(node_id));
+        let responder = Arc::new(Responder::new(node_id, kt));
+        let server = DhtServer::bind(
+            &ServerConfig {
+                addr: "127.0.0.1:0".parse().unwrap(),
+                enable_ipv6: false,
+                query_workers: 4,
+                query_queue_size: 256,
+                query_timeout: Duration::from_secs(2),
+            },
+            Arc::clone(&responder),
+        )
+        .await
+        .unwrap();
+        let diag = server.udp_buffer_diag();
+        let v4 = diag.v4.expect("v4 socket buffer stats");
+        assert_eq!(v4.requested_rcvbuf, UDP_REQUESTED_BUF_BYTES);
+        #[cfg(target_os = "linux")]
+        {
+            assert!(v4.actual_rcvbuf.unwrap_or(0) > 0);
+            assert!(diag.sysctl_rmem_max.is_some());
+            assert!(diag.sysctl_rmem_default.is_some());
+        }
+
+        let addr = server.local_addr().unwrap();
+        let handle = server.start().unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        // Send 100 pings (> UDP_RECV_BATCH_LIMIT=64) to verify multi-batch drain.
+        let total = 100u16;
+        for i in 0..total {
+            let ping = Msg {
+                q: Some(Q_PING.to_string()),
+                a: Some(MsgArgs {
+                    id: Id::random(),
+                    ..Default::default()
+                }),
+                t: i.to_be_bytes().to_vec(),
+                y: Y_QUERY.to_string(),
+                ..Default::default()
+            };
+            client.send_to(&ping.encode().unwrap(), addr).await.unwrap();
+        }
+        let mut received = 0u16;
+        let mut buf = [0u8; 4096];
+        while received < total {
+            let (n, _) = tokio::time::timeout(Duration::from_secs(3), client.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            let res = Msg::decode(&buf[..n]).unwrap();
+            assert_eq!(res.y, Y_RESPONSE);
+            received += 1;
+        }
+        let stats = server.udp_stats();
+        assert!(stats.packets_received >= total as u64);
+        assert_eq!(stats.raw_queue_dropped, 0);
         handle.abort();
     }
 }

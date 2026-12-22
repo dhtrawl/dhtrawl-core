@@ -235,7 +235,14 @@ mod tests {
         let ptr_gen1 = ih.inner.lock().unwrap().current.bits.as_ptr();
         assert_ne!(ptr_gen0, ptr_gen1);
         assert_eq!(
-            ih.inner.lock().unwrap().previous.as_ref().unwrap().bits.as_ptr(),
+            ih.inner
+                .lock()
+                .unwrap()
+                .previous
+                .as_ref()
+                .unwrap()
+                .bits
+                .as_ptr(),
             ptr_gen0
         );
 
@@ -246,7 +253,14 @@ mod tests {
         assert!(rotated);
         assert_eq!(ih.inner.lock().unwrap().current.bits.as_ptr(), ptr_gen0);
         assert_eq!(
-            ih.inner.lock().unwrap().previous.as_ref().unwrap().bits.as_ptr(),
+            ih.inner
+                .lock()
+                .unwrap()
+                .previous
+                .as_ref()
+                .unwrap()
+                .bits
+                .as_ptr(),
             ptr_gen1
         );
         // Old gen0 entry id(1) must have been cleared

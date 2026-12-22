@@ -241,6 +241,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), Box<dyn std::error::Error + Se
     for handle in handles {
         let _ = handle.await;
     }
+    crawler.mark_stopped();
     tracing::info!(total_persisted = total, "crawler stopped");
     Ok(())
 }
@@ -277,6 +278,7 @@ async fn run_worker(args: WorkerRunArgs) -> Result<(), Box<dyn std::error::Error
         );
         let (crawler, rx) = Crawler::bind(config.clone()).await?;
         runtime = Some(CrawlerRuntime {
+            crawler: crawler.clone(),
             counters: crawler.counters(),
             ktable: crawler.ktable(),
             config: config.clone(),
@@ -321,6 +323,9 @@ async fn run_worker(args: WorkerRunArgs) -> Result<(), Box<dyn std::error::Error
     shutdown.cancel();
     for handle in handles {
         let _ = handle.await;
+    }
+    if let Some(runtime) = &runtime {
+        runtime.crawler.mark_stopped();
     }
     if let Some(task) = crawler_task {
         let _ = task.await;

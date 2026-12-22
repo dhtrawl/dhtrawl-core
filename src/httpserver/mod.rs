@@ -1,6 +1,6 @@
 use crate::auth;
 use crate::dhtcrawler::config::CrawlerConfig;
-use crate::dhtcrawler::crawler::{CrawlerCounters, CrawlerStats};
+use crate::dhtcrawler::crawler::{Crawler, CrawlerCounters, CrawlerStats};
 use crate::oidc::{sign_session_with_secret, verify_session_with_secret, AuthSession, OidcClient};
 use crate::protocol::dht::ktable::KTable;
 use axum::body::{to_bytes, Body, Bytes};
@@ -23,6 +23,7 @@ use tower_http::compression::CompressionLayer;
 
 #[derive(Clone)]
 pub struct CrawlerRuntime {
+    pub crawler: Crawler,
     pub counters: Arc<CrawlerCounters>,
     pub ktable: Arc<KTable>,
     pub config: CrawlerConfig,
@@ -89,6 +90,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/metrics", get(metrics))
         .route("/api/v1/crawler/stats", get(crawler_stats))
         .route("/api/v1/crawler/config", get(crawler_config))
+        .route("/api/v1/crawler/status", get(crawler_status))
+        .route("/api/v1/crawler/pause", post(crawler_pause))
+        .route("/api/v1/crawler/resume", post(crawler_resume))
+        .route("/api/v1/crawler/stop", post(crawler_stop))
         .route("/api/v1/torrents", get(list_torrents))
         .route("/api/v1/torrents/{info_hash}", get(torrent_detail))
         .route("/api/v1/plugins", get(list_plugins))
@@ -404,6 +409,39 @@ async fn crawler_config(State(state): State<AppState>) -> Json<Value> {
         "metaInfoTimeoutMs": config.meta_info_timeout.as_millis() as u64,
         "dhtQueryTimeoutMs": config.dht_server.query_timeout.as_millis() as u64,
     }))
+}
+
+async fn crawler_status(State(state): State<AppState>) -> Json<Value> {
+    let Some(runtime) = &state.runtime else {
+        return Json(json!({"state":"stopped","reason":"crawler unavailable"}));
+    };
+    let times = runtime.crawler.lifecycle_times();
+    let stamp = |t: Option<std::time::SystemTime>| {
+        t.and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+    };
+    let (hash, metadata, discovered) = runtime.crawler.queue_status();
+    Json(
+        json!({"state": runtime.crawler.state().as_str(), "reason": Value::Null, "started_at": stamp(times.started_at), "paused_at": stamp(times.paused_at), "stopped_at": stamp(times.stopped_at), "inflight": Value::Null, "queue": {"get_peers_available": hash, "metadata_available": metadata, "discovered_available": discovered}}),
+    )
+}
+async fn crawler_pause(State(state): State<AppState>) -> Json<Value> {
+    let Some(r) = &state.runtime else {
+        return Json(json!({"state":"stopped","reason":"crawler unavailable"}));
+    };
+    Json(json!({"state":r.crawler.pause().as_str(),"reason":"pause requested"}))
+}
+async fn crawler_resume(State(state): State<AppState>) -> Json<Value> {
+    let Some(r) = &state.runtime else {
+        return Json(json!({"state":"stopped","reason":"crawler unavailable"}));
+    };
+    Json(json!({"state":r.crawler.resume().as_str(),"reason":"resume requested"}))
+}
+async fn crawler_stop(State(state): State<AppState>) -> Json<Value> {
+    let Some(r) = &state.runtime else {
+        return Json(json!({"state":"stopped","reason":"crawler unavailable"}));
+    };
+    Json(json!({"state":r.crawler.stop().as_str(),"reason":"stop requested"}))
 }
 
 #[derive(Default, Deserialize)]

@@ -5,8 +5,7 @@ use crate::dhtcrawler::frontier::{FrontierNode, SampleFrontier, SpliderTargetGen
 use crate::dhtcrawler::ignore_hashes::IgnoreHashes;
 use crate::protocol::dht::client::DhtClient;
 use crate::protocol::dht::ktable::{
-    HashPeer, KTable, NodeOption, NodeSnapshot, MAX_SAMPLE_INTERVAL_SECS,
-    MIN_SAMPLE_INTERVAL_SECS,
+    HashPeer, KTable, NodeOption, NodeSnapshot, MAX_SAMPLE_INTERVAL_SECS, MIN_SAMPLE_INTERVAL_SECS,
 };
 use crate::protocol::dht::responder::{AnnounceEvent, Responder};
 use crate::protocol::dht::server::{ClientError, DhtServer};
@@ -16,7 +15,7 @@ use crate::protocol::metainfo::requester::{MetadataRequester, RequesterConfig, R
 use crate::protocol::metainfo::Info;
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{mpsc, Semaphore};
@@ -29,6 +28,98 @@ const METADATA_SEEN_FP_RATE: f64 = 0.001;
 const METADATA_SEEN_ROTATION: Duration = Duration::from_secs(24 * 60 * 60);
 const FRONTIER_KTABLE_TARGET: usize = 2_048;
 const FRONTIER_LOW_WATER: usize = 2_000;
+const HASH_QUEUE_PER_SCALE: usize = 400;
+const METADATA_QUEUE_PER_SCALE: usize = 200;
+const HASH_HIGH_WATER_PCT: usize = 60;
+const HASH_LOW_WATER_PCT: usize = 35;
+const METADATA_HIGH_WATER_PCT: usize = 70;
+const METADATA_LOW_WATER_PCT: usize = 40;
+const NEW_HASH_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+const ANNOUNCE_SEND_TIMEOUT: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrawlerState {
+    Running,
+    Pausing,
+    Paused,
+    Resuming,
+    Stopping,
+    Stopped,
+    Error,
+}
+
+impl CrawlerState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Pausing => "pausing",
+            Self::Paused => "paused",
+            Self::Resuming => "resuming",
+            Self::Stopping => "stopping",
+            Self::Stopped => "stopped",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WatermarkConfig {
+    hash_high: usize,
+    hash_low: usize,
+    metadata_high: usize,
+    metadata_low: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackpressureTransition {
+    None,
+    Paused,
+    Resumed,
+}
+
+struct WatermarkBackpressure {
+    config: WatermarkConfig,
+    paused: AtomicBool,
+}
+
+impl WatermarkBackpressure {
+    fn new(hash_cap: usize, metadata_cap: usize) -> Self {
+        let hash_high = ((hash_cap * HASH_HIGH_WATER_PCT) / 100).max(1);
+        let hash_low = ((hash_cap * HASH_LOW_WATER_PCT) / 100).min(hash_high.saturating_sub(1));
+        let metadata_high = ((metadata_cap * METADATA_HIGH_WATER_PCT) / 100).max(1);
+        let metadata_low =
+            ((metadata_cap * METADATA_LOW_WATER_PCT) / 100).min(metadata_high.saturating_sub(1));
+        Self {
+            config: WatermarkConfig {
+                hash_high,
+                hash_low,
+                metadata_high,
+                metadata_low,
+            },
+            paused: AtomicBool::new(false),
+        }
+    }
+
+    fn config(&self) -> WatermarkConfig {
+        self.config
+    }
+
+    fn evaluate(&self, hash_len: usize, metadata_len: usize) -> (bool, BackpressureTransition) {
+        let was_paused = self.paused.load(Ordering::Relaxed);
+        if !was_paused {
+            if hash_len >= self.config.hash_high || metadata_len >= self.config.metadata_high {
+                self.paused.store(true, Ordering::Relaxed);
+                return (true, BackpressureTransition::Paused);
+            }
+            (false, BackpressureTransition::None)
+        } else if hash_len <= self.config.hash_low && metadata_len <= self.config.metadata_low {
+            self.paused.store(false, Ordering::Relaxed);
+            (false, BackpressureTransition::Resumed)
+        } else {
+            (true, BackpressureTransition::None)
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct DiscoveredNode {
@@ -163,6 +254,14 @@ pub struct CrawlerCounters {
     peer_metadata_error: AtomicU64,
     peer_other_error: AtomicU64,
     hash_queue_dropped: AtomicU64,
+    hash_queue_new_dropped: AtomicU64,
+    hash_queue_followup_dropped: AtomicU64,
+    backpressure_pause: AtomicU64,
+    backpressure_resume: AtomicU64,
+    backpressure_sample_ticks_paused: AtomicU64,
+    hash_queue_peak: AtomicU64,
+    metadata_queue_peak: AtomicU64,
+    frontier_queue_peak: AtomicU64,
     values_filtered: AtomicU64,
     get_peers_with_values_depth0: AtomicU64,
     get_peers_with_values_depth1: AtomicU64,
@@ -245,6 +344,14 @@ pub struct CrawlerStats {
     pub peer_metadata_error: u64,
     pub peer_other_error: u64,
     pub hash_queue_dropped: u64,
+    pub hash_queue_new_dropped: u64,
+    pub hash_queue_followup_dropped: u64,
+    pub backpressure_pause: u64,
+    pub backpressure_resume: u64,
+    pub backpressure_sample_ticks_paused: u64,
+    pub hash_queue_peak: u64,
+    pub metadata_queue_peak: u64,
+    pub frontier_queue_peak: u64,
     pub values_filtered: u64,
     pub get_peers_with_values_depth0: u64,
     pub get_peers_with_values_depth1: u64,
@@ -329,6 +436,14 @@ impl CrawlerCounters {
             peer_metadata_error: get(&self.peer_metadata_error),
             peer_other_error: get(&self.peer_other_error),
             hash_queue_dropped: get(&self.hash_queue_dropped),
+            hash_queue_new_dropped: get(&self.hash_queue_new_dropped),
+            hash_queue_followup_dropped: get(&self.hash_queue_followup_dropped),
+            backpressure_pause: get(&self.backpressure_pause),
+            backpressure_resume: get(&self.backpressure_resume),
+            backpressure_sample_ticks_paused: get(&self.backpressure_sample_ticks_paused),
+            hash_queue_peak: get(&self.hash_queue_peak),
+            metadata_queue_peak: get(&self.metadata_queue_peak),
+            frontier_queue_peak: get(&self.frontier_queue_peak),
             values_filtered: get(&self.values_filtered),
             get_peers_with_values_depth0: get(&self.get_peers_with_values_depth0),
             get_peers_with_values_depth1: get(&self.get_peers_with_values_depth1),
@@ -380,9 +495,20 @@ struct Inner {
     discovered_tx: mpsc::Sender<DiscoveredNode>,
     get_peers_tx: mpsc::Sender<HashRequest>,
     metadata_tx: mpsc::Sender<MetadataRequest>,
+    backpressure: WatermarkBackpressure,
     node_sem: Arc<Semaphore>,
     sample_sem: Arc<Semaphore>,
     sought_node_id: RwLock<Id>,
+    state: std::sync::atomic::AtomicU8,
+    shutdown: Mutex<Option<CancellationToken>>,
+    lifecycle: Mutex<LifecycleTimes>,
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct LifecycleTimes {
+    pub started_at: Option<SystemTime>,
+    pub paused_at: Option<SystemTime>,
+    pub stopped_at: Option<SystemTime>,
 }
 
 #[derive(Clone)]
@@ -402,8 +528,9 @@ impl Crawler {
         let ktable = Arc::new(KTable::new(node_id));
         let scaling = config.scaling_factor.max(1);
         let (announce_tx, announce_rx) = mpsc::channel(200 * scaling);
-        let responder =
-            Arc::new(Responder::new(node_id, Arc::clone(&ktable)).with_announce_sender(announce_tx));
+        let responder = Arc::new(
+            Responder::new(node_id, Arc::clone(&ktable)).with_announce_sender(announce_tx),
+        );
         let mut server_config = config.dht_server.clone();
         if config.allow_ipv6 {
             server_config.enable_ipv6 = true;
@@ -417,8 +544,11 @@ impl Crawler {
 
         let (output_tx, output_rx) = mpsc::channel(1000);
         let (discovered_tx, discovered_rx) = mpsc::channel(100 * scaling);
-        let (get_peers_tx, get_peers_rx) = mpsc::channel(200 * scaling);
-        let (metadata_tx, metadata_rx) = mpsc::channel(200 * scaling);
+        let hash_queue_cap = HASH_QUEUE_PER_SCALE * scaling;
+        let metadata_queue_cap = METADATA_QUEUE_PER_SCALE * scaling;
+        let (get_peers_tx, get_peers_rx) = mpsc::channel(hash_queue_cap);
+        let (metadata_tx, metadata_rx) = mpsc::channel(metadata_queue_cap);
+        let backpressure = WatermarkBackpressure::new(hash_queue_cap, metadata_queue_cap);
 
         let inner = Arc::new(Inner {
             config: config.clone(),
@@ -446,9 +576,13 @@ impl Crawler {
             discovered_tx,
             get_peers_tx,
             metadata_tx,
+            backpressure,
             node_sem: Arc::new(Semaphore::new((32 * scaling).clamp(64, 320))),
             sample_sem: Arc::new(Semaphore::new((20 * scaling).clamp(32, 200))),
             sought_node_id: RwLock::new(Id::random()),
+            state: std::sync::atomic::AtomicU8::new(0),
+            shutdown: Mutex::new(None),
+            lifecycle: Mutex::new(LifecycleTimes::default()),
         });
 
         Ok((
@@ -484,6 +618,16 @@ impl Crawler {
     }
 
     pub fn start(&self, shutdown: CancellationToken) -> Vec<JoinHandle<()>> {
+        self.inner
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .started_at = Some(SystemTime::now());
+        *self
+            .inner
+            .shutdown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(shutdown.clone());
         let discovered_rx = self
             .discovered_rx
             .lock()
@@ -544,9 +688,118 @@ impl Crawler {
         }
         handles
     }
+
+    pub fn state(&self) -> CrawlerState {
+        match self.inner.state.load(Ordering::Acquire) {
+            1 => CrawlerState::Pausing,
+            2 => CrawlerState::Paused,
+            3 => CrawlerState::Resuming,
+            4 => CrawlerState::Stopping,
+            5 => CrawlerState::Stopped,
+            6 => CrawlerState::Error,
+            _ => CrawlerState::Running,
+        }
+    }
+    pub fn pause(&self) -> CrawlerState {
+        let s = self.state();
+        if matches!(s, CrawlerState::Running | CrawlerState::Resuming) {
+            self.inner.state.store(1, Ordering::Release);
+            let inner = Arc::clone(&self.inner);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if inner.state.load(Ordering::Acquire) == 1 {
+                    inner.state.store(2, Ordering::Release);
+                    inner
+                        .lifecycle
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .paused_at = Some(SystemTime::now());
+                }
+            });
+        }
+        self.state()
+    }
+    pub fn resume(&self) -> CrawlerState {
+        let s = self.state();
+        if matches!(s, CrawlerState::Paused | CrawlerState::Pausing) {
+            self.inner.state.store(3, Ordering::Release);
+            let inner = Arc::clone(&self.inner);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if inner.state.load(Ordering::Acquire) == 3 {
+                    inner.state.store(0, Ordering::Release);
+                }
+            });
+        }
+        self.state()
+    }
+    pub fn stop(&self) -> CrawlerState {
+        let s = self.state();
+        if !matches!(s, CrawlerState::Stopped | CrawlerState::Stopping) {
+            self.inner.state.store(4, Ordering::Release);
+            self.inner.server.stop();
+            if let Some(t) = self
+                .inner
+                .shutdown
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                t.cancel();
+            }
+        }
+        self.state()
+    }
+    pub fn mark_stopped(&self) {
+        if self.state() == CrawlerState::Stopping {
+            self.inner.state.store(5, Ordering::Release);
+            self.inner
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .stopped_at = Some(SystemTime::now());
+        }
+    }
+    pub fn lifecycle_times(&self) -> LifecycleTimes {
+        *self
+            .inner
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn queue_status(&self) -> (usize, usize, usize) {
+        (
+            self.inner.get_peers_tx.capacity(),
+            self.inner.metadata_tx.capacity(),
+            self.inner.discovered_tx.capacity(),
+        )
+    }
+    pub fn is_paused(&self) -> bool {
+        matches!(
+            self.state(),
+            CrawlerState::Pausing | CrawlerState::Paused | CrawlerState::Resuming
+        )
+    }
 }
 
 impl Inner {
+    fn state(&self) -> CrawlerState {
+        match self.state.load(Ordering::Acquire) {
+            1 => CrawlerState::Pausing,
+            2 => CrawlerState::Paused,
+            3 => CrawlerState::Resuming,
+            4 => CrawlerState::Stopping,
+            5 => CrawlerState::Stopped,
+            6 => CrawlerState::Error,
+            _ => CrawlerState::Running,
+        }
+    }
+    fn is_paused(&self) -> bool {
+        matches!(
+            self.state(),
+            CrawlerState::Pausing | CrawlerState::Paused | CrawlerState::Resuming
+        )
+    }
     fn start_server(&self) -> Option<JoinHandle<()>> {
         self.server.start().map(|h| {
             tokio::spawn(async move {
@@ -597,6 +850,9 @@ impl Inner {
                 self.counters
                     .frontier_enqueued
                     .fetch_add(out.enqueued as u64, Ordering::Relaxed);
+                self.counters
+                    .frontier_queue_peak
+                    .fetch_max(self.frontier.queue_len() as u64, Ordering::Relaxed);
             }
             if out.deduped > 0 {
                 self.counters
@@ -620,14 +876,91 @@ impl Inner {
         }
     }
 
-    async fn send_hash(&self, req: HashRequest) {
+    fn hash_queue_len(&self) -> usize {
+        self.get_peers_tx
+            .max_capacity()
+            .saturating_sub(self.get_peers_tx.capacity())
+    }
+
+    fn metadata_queue_len(&self) -> usize {
+        self.metadata_tx
+            .max_capacity()
+            .saturating_sub(self.metadata_tx.capacity())
+    }
+
+    fn record_hash_queue_peak(&self) {
+        self.counters
+            .hash_queue_peak
+            .fetch_max(self.hash_queue_len() as u64, Ordering::Relaxed);
+    }
+
+    fn record_metadata_queue_peak(&self) {
+        self.counters
+            .metadata_queue_peak
+            .fetch_max(self.metadata_queue_len() as u64, Ordering::Relaxed);
+    }
+
+    fn record_queue_peaks(&self, frontier_len: usize, hash_len: usize, metadata_len: usize) {
+        self.counters
+            .frontier_queue_peak
+            .fetch_max(frontier_len as u64, Ordering::Relaxed);
+        self.counters
+            .hash_queue_peak
+            .fetch_max(hash_len as u64, Ordering::Relaxed);
+        self.counters
+            .metadata_queue_peak
+            .fetch_max(metadata_len as u64, Ordering::Relaxed);
+    }
+
+    async fn send_new_hash(&self, req: HashRequest) {
+        match self.get_peers_tx.try_send(req) {
+            Ok(()) => {
+                self.record_hash_queue_peak();
+            }
+            Err(mpsc::error::TrySendError::Full(req)) => {
+                match tokio::time::timeout(NEW_HASH_SEND_TIMEOUT, self.get_peers_tx.send(req)).await
+                {
+                    Ok(Ok(())) => {
+                        self.record_hash_queue_peak();
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        self.counters
+                            .hash_queue_dropped
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.counters
+                            .hash_queue_new_dropped
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.counters
+                    .hash_queue_dropped
+                    .fetch_add(1, Ordering::Relaxed);
+                self.counters
+                    .hash_queue_new_dropped
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn send_followup_hash(&self, req: HashRequest) {
         if self.get_peers_tx.try_send(req).is_err() {
-            self.counters.hash_queue_dropped.fetch_add(1, Ordering::Relaxed);
+            self.counters
+                .hash_queue_dropped
+                .fetch_add(1, Ordering::Relaxed);
+            self.counters
+                .hash_queue_followup_dropped
+                .fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.record_hash_queue_peak();
         }
     }
 
     async fn send_metadata_request(&self, req: MetadataRequest) {
-        let _ = self.metadata_tx.send(req).await;
+        if self.metadata_tx.send(req).await.is_ok() {
+            self.record_metadata_queue_peak();
+        }
     }
 }
 
@@ -701,6 +1034,12 @@ async fn rotate_sought_node_id(inner: Arc<Inner>, shutdown: CancellationToken) {
 async fn bootstrap_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     let mut interval = Duration::ZERO;
     loop {
+        if inner.is_paused() {
+            if sleep_or_shutdown(Duration::from_millis(200), &shutdown).await {
+                return;
+            }
+            continue;
+        }
         if sleep_or_shutdown(interval, &shutdown).await {
             return;
         }
@@ -714,7 +1053,10 @@ async fn bootstrap_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
             };
             for addr in addrs {
                 let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
-                    inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
+                    inner
+                        .counters
+                        .node_sem_skipped
+                        .fetch_add(1, Ordering::Relaxed);
                     inner
                         .counters
                         .node_sem_skipped_bootstrap
@@ -782,7 +1124,10 @@ async fn find_node(inner: Arc<Inner>, node: NodeSnapshot) {
                 .await;
         }
         Err(err) => {
-            inner.counters.find_node_fail.fetch_add(1, Ordering::Relaxed);
+            inner
+                .counters
+                .find_node_fail
+                .fetch_add(1, Ordering::Relaxed);
             debug!(node_id = %node.id, addr = %node.addr, error = %err, "find_node failed");
             inner.ktable.drop_node(node.id);
         }
@@ -791,6 +1136,12 @@ async fn find_node(inner: Arc<Inner>, node: NodeSnapshot) {
 
 async fn find_node_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     loop {
+        if inner.is_paused() {
+            if sleep_or_shutdown(Duration::from_millis(200), &shutdown).await {
+                return;
+            }
+            continue;
+        }
         if sleep_or_shutdown(Duration::from_secs(1), &shutdown).await {
             return;
         }
@@ -806,7 +1157,10 @@ async fn find_node_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
         let nodes = inner.ktable.get_oldest_nodes(cutoff, 20);
         for node in nodes {
             let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
-                inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
+                inner
+                    .counters
+                    .node_sem_skipped
+                    .fetch_add(1, Ordering::Relaxed);
                 inner
                     .counters
                     .node_sem_skipped_find_node
@@ -879,7 +1233,7 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
                             .fetch_add(1, Ordering::Relaxed);
                     }
                     inner
-                        .send_hash(HashRequest {
+                        .send_new_hash(HashRequest {
                             info_hash: *sample,
                             node: Some(node.addr),
                             direct_peer: None,
@@ -917,8 +1271,7 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
             } else {
                 res.interval as u64
             };
-            let interval =
-                raw_interval.clamp(MIN_SAMPLE_INTERVAL_SECS, MAX_SAMPLE_INTERVAL_SECS);
+            let interval = raw_interval.clamp(MIN_SAMPLE_INTERVAL_SECS, MAX_SAMPLE_INTERVAL_SECS);
             let next = SystemTime::now() + Duration::from_secs(interval);
             inner.ktable.put_node(
                 node.id,
@@ -1026,7 +1379,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                         .sample_hashes_new
                         .fetch_add(1, Ordering::Relaxed);
                     inner
-                        .send_hash(HashRequest {
+                        .send_new_hash(HashRequest {
                             info_hash: *sample,
                             node: Some(node.addr),
                             direct_peer: None,
@@ -1054,10 +1407,11 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 };
                 let interval =
                     raw_interval.clamp(MIN_SAMPLE_INTERVAL_SECS, MAX_SAMPLE_INTERVAL_SECS);
-                if inner
-                    .frontier
-                    .schedule_revisit(node.id, node.addr, Duration::from_secs(interval))
-                {
+                if inner.frontier.schedule_revisit(
+                    node.id,
+                    node.addr,
+                    Duration::from_secs(interval),
+                ) {
                     inner
                         .counters
                         .frontier_revisit_scheduled
@@ -1118,9 +1472,38 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
             if sleep_or_shutdown(Duration::from_millis(250), &shutdown).await {
                 return;
             }
-            let queued_pressure = inner.get_peers_tx.capacity() < 200
-                || inner.metadata_tx.capacity() < 200;
-            let max_batch = if queued_pressure { 16 } else { 64 };
+            let hash_len = inner.hash_queue_len();
+            let meta_len = inner.metadata_queue_len();
+            let frontier_len = inner.frontier.queue_len();
+            inner.record_queue_peaks(frontier_len, hash_len, meta_len);
+
+            let (paused, transition) = inner.backpressure.evaluate(hash_len, meta_len);
+            match transition {
+                BackpressureTransition::Paused => {
+                    inner
+                        .counters
+                        .backpressure_pause
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                BackpressureTransition::Resumed => {
+                    inner
+                        .counters
+                        .backpressure_resume
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                BackpressureTransition::None => {}
+            }
+            if paused {
+                inner
+                    .counters
+                    .backpressure_sample_ticks_paused
+                    .fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+
+            let wm = inner.backpressure.config();
+            let soft_throttle = hash_len >= wm.hash_low || meta_len >= wm.metadata_low;
+            let max_batch = if soft_throttle { 32 } else { 64 };
             let avail = inner.sample_sem.available_permits();
             let batch_size = avail.min(max_batch);
             if batch_size == 0 {
@@ -1169,13 +1552,47 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
         }
     }
     loop {
+        if inner.is_paused() {
+            if sleep_or_shutdown(Duration::from_millis(200), &shutdown).await {
+                return;
+            }
+            continue;
+        }
         if sleep_or_shutdown(Duration::from_secs(1), &shutdown).await {
             return;
         }
-        let queued_pressure = inner.get_peers_tx.capacity() < 200
-            || inner.metadata_tx.capacity() < 200;
-        let batch = if queued_pressure { 30 } else { 60 };
-        let fallback_floor = if queued_pressure { 10 } else { 20 };
+        let hash_len = inner.hash_queue_len();
+        let meta_len = inner.metadata_queue_len();
+        inner.record_queue_peaks(0, hash_len, meta_len);
+
+        let (paused, transition) = inner.backpressure.evaluate(hash_len, meta_len);
+        match transition {
+            BackpressureTransition::Paused => {
+                inner
+                    .counters
+                    .backpressure_pause
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            BackpressureTransition::Resumed => {
+                inner
+                    .counters
+                    .backpressure_resume
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            BackpressureTransition::None => {}
+        }
+        if paused {
+            inner
+                .counters
+                .backpressure_sample_ticks_paused
+                .fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+
+        let wm = inner.backpressure.config();
+        let soft_throttle = hash_len >= wm.hash_low || meta_len >= wm.metadata_low;
+        let batch = if soft_throttle { 30 } else { 60 };
+        let fallback_floor = if soft_throttle { 10 } else { 20 };
         let claim = inner
             .ktable
             .claim_nodes_for_sample_info_hashes(batch, fallback_floor);
@@ -1231,6 +1648,12 @@ async fn node_refresh_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
 
 async fn old_nodes_ping_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     loop {
+        if inner.is_paused() {
+            if sleep_or_shutdown(Duration::from_millis(200), &shutdown).await {
+                return;
+            }
+            continue;
+        }
         if sleep_or_shutdown(inner.config.get_oldest_nodes_interval, &shutdown).await {
             return;
         }
@@ -1240,7 +1663,10 @@ async fn old_nodes_ping_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
         let nodes = inner.ktable.get_oldest_nodes(cutoff, 64);
         for node in nodes {
             let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
-                inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
+                inner
+                    .counters
+                    .node_sem_skipped
+                    .fetch_add(1, Ordering::Relaxed);
                 inner
                     .counters
                     .node_sem_skipped_old_ping
@@ -1380,7 +1806,10 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                     .fetch_add((raw_values.len() - values.len()) as u64, Ordering::Relaxed);
             }
             if values.is_empty() {
-                inner.counters.get_peers_empty.fetch_add(1, Ordering::Relaxed);
+                inner
+                    .counters
+                    .get_peers_empty
+                    .fetch_add(1, Ordering::Relaxed);
                 if req.depth < 1 {
                     let mut follow = 0usize;
                     for n in &res_nodes {
@@ -1392,20 +1821,21 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                             continue;
                         }
                         follow += 1;
-                        inner
-                            .send_hash(HashRequest {
-                                info_hash: req.info_hash,
-                                node: Some(addr),
-                                direct_peer: None,
-                                depth: req.depth + 1,
-                                retries: req.retries,
-                            })
-                            .await;
+                        inner.send_followup_hash(HashRequest {
+                            info_hash: req.info_hash,
+                            node: Some(addr),
+                            direct_peer: None,
+                            depth: req.depth + 1,
+                            retries: req.retries,
+                        });
                     }
                 }
                 return;
             }
-            inner.counters.get_peers_with_values.fetch_add(1, Ordering::Relaxed);
+            inner
+                .counters
+                .get_peers_with_values
+                .fetch_add(1, Ordering::Relaxed);
             if req.depth == 0 {
                 inner
                     .counters
@@ -1433,7 +1863,9 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
             let should_send = if req.retries > 0 {
                 true
             } else {
-                let (seen, rotated) = inner.metadata_seen.test_and_add_with_rotation(req.info_hash);
+                let (seen, rotated) = inner
+                    .metadata_seen
+                    .test_and_add_with_rotation(req.info_hash);
                 if rotated {
                     inner
                         .counters
@@ -1466,7 +1898,10 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                 .await;
         }
         Err(err) => {
-            inner.counters.get_peers_fail.fetch_add(1, Ordering::Relaxed);
+            inner
+                .counters
+                .get_peers_fail
+                .fetch_add(1, Ordering::Relaxed);
             debug!(addr = %node_addr, error = %err, "get_peers failed");
             inner.ktable.drop_addr(node_addr.ip());
         }
@@ -1526,7 +1961,10 @@ async fn fetch_metadata_request(
         peers.push(peer);
     }
     if peers.is_empty() {
-        inner.counters.metadata_no_peers.fetch_add(1, Ordering::Relaxed);
+        inner
+            .counters
+            .metadata_no_peers
+            .fetch_add(1, Ordering::Relaxed);
         return None;
     }
 
@@ -1574,19 +2012,33 @@ async fn fetch_metadata_request(
                             inner.counters.peer_io.fetch_add(1, Ordering::Relaxed);
                         }
                         RequesterError::NoExtensionProtocol => {
-                            inner.counters.peer_no_extension.fetch_add(1, Ordering::Relaxed);
+                            inner
+                                .counters
+                                .peer_no_extension
+                                .fetch_add(1, Ordering::Relaxed);
                         }
                         RequesterError::InvalidHandshake | RequesterError::InfoHashMismatch => {
-                            inner.counters.peer_handshake.fetch_add(1, Ordering::Relaxed);
+                            inner
+                                .counters
+                                .peer_handshake
+                                .fetch_add(1, Ordering::Relaxed);
                         }
                         RequesterError::PeerRejected => {
                             inner.counters.peer_rejected.fetch_add(1, Ordering::Relaxed);
                         }
-                        RequesterError::Metadata(_) | RequesterError::ExtensionHandshake(_) | RequesterError::Metainfo(_) => {
-                            inner.counters.peer_metadata_error.fetch_add(1, Ordering::Relaxed);
+                        RequesterError::Metadata(_)
+                        | RequesterError::ExtensionHandshake(_)
+                        | RequesterError::Metainfo(_) => {
+                            inner
+                                .counters
+                                .peer_metadata_error
+                                .fetch_add(1, Ordering::Relaxed);
                         }
                         _ => {
-                            inner.counters.peer_other_error.fetch_add(1, Ordering::Relaxed);
+                            inner
+                                .counters
+                                .peer_other_error
+                                .fetch_add(1, Ordering::Relaxed);
                         }
                     }
                     debug!(%peer, error = %err, "metadata fetch failed for peer");
@@ -1602,17 +2054,26 @@ async fn fetch_metadata_request(
     let (winning_peer, resp) = match tokio::time::timeout(budget, race).await {
         Ok(Some(pair)) => pair,
         Ok(None) => {
-            inner.counters.metadata_all_peers_failed.fetch_add(1, Ordering::Relaxed);
+            inner
+                .counters
+                .metadata_all_peers_failed
+                .fetch_add(1, Ordering::Relaxed);
             return None;
         }
         Err(_) => {
-            inner.counters.metadata_budget_timeout.fetch_add(1, Ordering::Relaxed);
+            inner
+                .counters
+                .metadata_budget_timeout
+                .fetch_add(1, Ordering::Relaxed);
             return None;
         }
     };
 
     if let Err(err) = banning::check(&resp.info) {
-        inner.counters.metadata_banned.fetch_add(1, Ordering::Relaxed);
+        inner
+            .counters
+            .metadata_banned
+            .fetch_add(1, Ordering::Relaxed);
         debug!(info_hash = %req.info_hash, error = %err, "banned metadata");
         return None;
     }
@@ -1677,9 +2138,15 @@ fn spawn_metadata_workers(
                 };
                 let Some(req) = req else { return };
                 let result = fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
-                inner.counters.metadata_processed.fetch_add(1, Ordering::Relaxed);
+                inner
+                    .counters
+                    .metadata_processed
+                    .fetch_add(1, Ordering::Relaxed);
                 if let Some(torrent) = result {
-                    inner.counters.metadata_success.fetch_add(1, Ordering::Relaxed);
+                    inner
+                        .counters
+                        .metadata_success
+                        .fetch_add(1, Ordering::Relaxed);
                     if req.retries > 0 {
                         inner
                             .counters
@@ -1694,7 +2161,10 @@ fn spawn_metadata_workers(
                     }
                     let _ = inner.output_tx.send(torrent).await;
                 } else {
-                    inner.counters.metadata_failed.fetch_add(1, Ordering::Relaxed);
+                    inner
+                        .counters
+                        .metadata_failed
+                        .fetch_add(1, Ordering::Relaxed);
                     if req.retries < 1 {
                         if let Some(alt) = req
                             .alt_nodes
@@ -1706,15 +2176,13 @@ fn spawn_metadata_workers(
                                 .counters
                                 .metadata_retries_sent
                                 .fetch_add(1, Ordering::Relaxed);
-                            inner
-                                .send_hash(HashRequest {
-                                    info_hash: req.info_hash,
-                                    node: Some(alt),
-                                    direct_peer: None,
-                                    depth: 1,
-                                    retries: req.retries + 1,
-                                })
-                                .await;
+                            inner.send_followup_hash(HashRequest {
+                                info_hash: req.info_hash,
+                                node: Some(alt),
+                                direct_peer: None,
+                                depth: 1,
+                                retries: req.retries + 1,
+                            });
                         }
                     }
                 }
@@ -1766,7 +2234,28 @@ fn spawn_announce_loop(
                         alt_nodes: Vec::new(),
                         retries: 0,
                     };
-                    if inner.metadata_tx.try_send(req).is_ok() {
+                    let enqueued = match inner.metadata_tx.try_send(req) {
+                        Ok(()) => {
+                            inner.record_metadata_queue_peak();
+                            true
+                        }
+                        Err(mpsc::error::TrySendError::Full(req)) => {
+                            match tokio::time::timeout(
+                                ANNOUNCE_SEND_TIMEOUT,
+                                inner.metadata_tx.send(req),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {
+                                    inner.record_metadata_queue_peak();
+                                    true
+                                }
+                                Ok(Err(_)) | Err(_) => false,
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => false,
+                    };
+                    if enqueued {
                         inner
                             .counters
                             .inbound_direct_peer_enqueued
@@ -1781,6 +2270,10 @@ fn spawn_announce_loop(
                         inner
                             .counters
                             .hash_queue_dropped
+                            .fetch_add(1, Ordering::Relaxed);
+                        inner
+                            .counters
+                            .hash_queue_new_dropped
                             .fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -2121,11 +2614,49 @@ mod tests {
         assert_eq!(stats.inbound_direct_peer_v6_enqueued, 1);
         assert_eq!(stats.inbound_direct_peer_success, 1);
         assert_eq!(stats.v6_metadata_success, 1);
-        assert_eq!(crawler.server().responder().stats().inbound_announce_peer_valid, 1);
+        assert_eq!(
+            crawler
+                .server()
+                .responder()
+                .stats()
+                .inbound_announce_peer_valid,
+            1
+        );
 
         shutdown.cancel();
         for h in handles {
             h.abort();
         }
+    }
+
+    #[test]
+    fn watermark_backpressure_hysteresis_pauses_and_resumes() {
+        let bp = WatermarkBackpressure::new(1000, 500);
+        let cfg = bp.config();
+        assert_eq!(cfg.hash_high, 600);
+        assert_eq!(cfg.hash_low, 350);
+        assert_eq!(cfg.metadata_high, 350);
+        assert_eq!(cfg.metadata_low, 200);
+
+        // Below high watermark -> not paused
+        assert_eq!(bp.evaluate(599, 349), (false, BackpressureTransition::None));
+        // Hit hash high watermark -> pause
+        assert_eq!(
+            bp.evaluate(600, 100),
+            (true, BackpressureTransition::Paused)
+        );
+        // Still above low watermark -> stay paused
+        assert_eq!(bp.evaluate(400, 100), (true, BackpressureTransition::None));
+        // Hash drops to low, but metadata still above metadata low -> stay paused
+        assert_eq!(bp.evaluate(350, 201), (true, BackpressureTransition::None));
+        // Both at or below low watermark -> resume
+        assert_eq!(
+            bp.evaluate(350, 200),
+            (false, BackpressureTransition::Resumed)
+        );
+        // Hit metadata high watermark -> pause
+        assert_eq!(bp.evaluate(0, 350), (true, BackpressureTransition::Paused));
+        // Drop both to 0 -> resume
+        assert_eq!(bp.evaluate(0, 0), (false, BackpressureTransition::Resumed));
     }
 }

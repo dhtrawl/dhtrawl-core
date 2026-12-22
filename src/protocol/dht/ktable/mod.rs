@@ -369,7 +369,8 @@ impl KTable {
         let mut inner = self.write();
         let ip = canonical_ip(addr.ip());
         if let Some(existing_id) = inner.reverse.get(&ip).and_then(|info| info.peer_id) {
-            if existing_id != id && !existing_id.is_zero() && inner.nodes.contains_key(&existing_id) {
+            if existing_id != id && !existing_id.is_zero() && inner.nodes.contains_key(&existing_id)
+            {
                 return btree::PutResult::Rejected;
             }
         }
@@ -880,7 +881,10 @@ mod tests {
             .nodes
             .iter()
             .all(|a| second.nodes.iter().all(|b| a.id != b.id)));
-        assert!(kt.claim_nodes_for_sample_info_hashes(10, 2).nodes.is_empty());
+        assert!(kt
+            .claim_nodes_for_sample_info_hashes(10, 2)
+            .nodes
+            .is_empty());
     }
 
     #[test]
@@ -933,8 +937,16 @@ mod tests {
     #[test]
     fn diag_stats_counts_bep51_and_slash24() {
         let kt = KTable::new(Id([0x07; 20]));
-        kt.put_node(Id([0x31; 20]), addr(8, 8, 10, 1), &[NodeOption::Bep51Support(true)]);
-        kt.put_node(Id([0x32; 20]), addr(8, 8, 10, 2), &[NodeOption::Bep51Support(false)]);
+        kt.put_node(
+            Id([0x31; 20]),
+            addr(8, 8, 10, 1),
+            &[NodeOption::Bep51Support(true)],
+        );
+        kt.put_node(
+            Id([0x32; 20]),
+            addr(8, 8, 10, 2),
+            &[NodeOption::Bep51Support(false)],
+        );
         kt.put_node(Id([0x33; 20]), addr(8, 8, 11, 1), &[NodeOption::Responded]);
         let diag = kt.diag_stats();
         assert_eq!(diag.bep51_yes, 1);
@@ -978,5 +990,4 @@ mod tests {
         assert!(!inner.nodes.contains_key(&no_bep51_id));
         assert!(inner.nodes.contains_key(&stale_id));
     }
-
 }

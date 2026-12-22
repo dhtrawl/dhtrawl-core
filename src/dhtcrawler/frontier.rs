@@ -506,11 +506,7 @@ mod tests {
             Box::new(move || *now_clone.lock().unwrap()),
         );
         frontier.push_discovered([(Id([1; 20]), addr(8, 8, 2, 1))], false, |_| true);
-        assert!(frontier.schedule_revisit(
-            Id([9; 20]),
-            addr(8, 8, 2, 9),
-            Duration::from_secs(300)
-        ));
+        assert!(frontier.schedule_revisit(Id([9; 20]), addr(8, 8, 2, 9), Duration::from_secs(300)));
 
         // Not due yet: only fresh node pops
         let b1 = frontier.pop_batch(1);
