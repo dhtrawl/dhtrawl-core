@@ -114,11 +114,98 @@ Core 支持：
 
 只读返回非敏感运行配置子集（如 `scalingFactor`、`allowIpv6`、`dhtListen`、超时参数等）。v1 不提供运行时修改爬虫算法参数的 HTTP 接口；参数调整通过部署配置/重启完成。
 
-## 5. 种子搜索与详情接口
+## 5. 运行控制 / Runtime control
+
+本节定义爬虫进程的生命周期控制接口。除部署明确关闭认证的情况外，这些 `/api/v1/*` 接口沿用实例已有的 Bearer 或 Cookie 认证。示例使用占位符，不包含真实 token。
+
+### 5.1 状态与状态转换
+
+爬虫状态按以下路径转换：
+
+```text
+running  -> pausing  -> paused
+paused   -> resuming -> running
+running  -> stopping -> stopped
+paused   -> stopping -> stopped
+```
+
+- `pausing`、`resuming`、`stopping` 是过渡状态，运维程序应通过 status 接口确认最终状态。
+- `pause` 是软暂停。它保留进程和运行上下文，暂停新的爬取工作，完成后进入 `paused`。
+- `stop` 是优雅停止。请求立即返回 `stopping`，服务会等待 worker、DHT server 和输出持久化排空完成后进入 `stopped`。进入 `stopped` 后必须重新启动实例才能恢复爬取。
+
+### 5.2 `GET /api/v1/crawler/status`
+
+返回当前生命周期状态：
+
+```json
+{
+  "state": "running",
+  "reason": "started",
+  "started_at": "2026-12-22T08:00:00Z",
+  "paused_at": null,
+  "stopped_at": null,
+  "inflight": 12,
+  "queue": 48
+}
+```
+
+字段说明：`state` 为当前状态，`reason` 为最近一次状态原因，`started_at`、`paused_at`、`stopped_at` 为 RFC 3339 UTC 时间戳（尚未发生时为 `null`），`inflight` 为正在处理的工作数，`queue` 为等待处理的工作数。
+
+```bash
+curl -H 'Authorization: Bearer <token>' \
+  https://example.invalid/api/v1/crawler/status
+```
+
+### 5.3 `POST /api/v1/crawler/pause`
+
+请求软暂停。重复调用以及在 `pausing` 或 `paused` 状态调用均幂等，不会创建额外操作，响应保持或反映 `pausing`/`paused` 状态。
+
+```bash
+curl -X POST -H 'Authorization: Bearer <token>' \
+  https://example.invalid/api/v1/crawler/pause
+```
+
+### 5.4 `POST /api/v1/crawler/resume`
+
+从 `paused` 恢复爬取。重复调用以及在 `resuming` 或 `running` 状态调用均幂等，响应保持或反映 `resuming`/`running` 状态。
+
+```bash
+curl -X POST -H 'Authorization: Bearer <token>' \
+  https://example.invalid/api/v1/crawler/resume
+```
+
+### 5.5 `POST /api/v1/crawler/stop`
+
+请求优雅停止。重复调用以及在 `stopping` 或 `stopped` 状态调用均幂等。请求接受后返回当前状态 `stopping`，不会把排空尚未完成误报为 `stopped`。只有 worker、DHT server 和输出持久化全部排空完成后，status 才返回 `stopped`。
+
+```bash
+curl -X POST -H 'Authorization: Bearer <token>' \
+  https://example.invalid/api/v1/crawler/stop
+```
+
+### 5.6 运维操作顺序与验证清单
+
+建议按以下顺序操作：
+
+1. 调用 `GET /api/v1/crawler/status`，记录当前 `state`、计数和时间戳。
+2. 需要临时让出资源时调用 `POST /pause`，轮询 status 直到 `paused`，确认进程仍在。
+3. 恢复时调用 `POST /resume`，轮询直到 `running`，确认 `inflight` 或 `queue` 按预期恢复。
+4. 需要下线时调用 `POST /stop`，记录返回的 `stopping`，继续轮询 status。
+5. 仅在 `state` 为 `stopped` 且 `stopped_at` 已设置后结束操作；之后必须重新启动实例才能恢复。
+
+验证清单：
+
+- [ ] 每次请求使用实例现有的 Bearer 或 Cookie 认证。
+- [ ] 过渡状态已被观察，未把 `pausing`、`resuming` 或 `stopping` 当作最终状态。
+- [ ] pause 后进程保留且最终为 `paused`。
+- [ ] stop 后已确认 worker、DHT server、输出持久化排空，最终为 `stopped`。
+- [ ] 已核对 `reason`、时间戳、`inflight` 和 `queue`。
+
+## 6. 种子搜索与详情接口
 
 Core 只返回**原始爬虫数据**；响应中 MUST NOT 包含内容分类、刮削、海报、简介、评分、外链、合集等字段。
 
-### 5.1 `GET /api/v1/torrents`
+### 6.1 `GET /api/v1/torrents`
 
 查询参数：
 
@@ -163,7 +250,7 @@ Core 只返回**原始爬虫数据**；响应中 MUST NOT 包含内容分类、�
 - `sources` 最多聚合来源统计，不包含分类；
 - 搜索查询 MUST 限制超时，避免阻塞爬虫写入。
 
-### 5.2 `GET /api/v1/torrents/{infoHash}`
+### 6.2 `GET /api/v1/torrents/{infoHash}`
 
 路径参数 `infoHash` 为 40 位十六进制字符串；非法格式返回 `400`，不存在返回 `404`。
 
@@ -172,9 +259,9 @@ Core 只返回**原始爬虫数据**；响应中 MUST NOT 包含内容分类、�
 - `files`：文件数组，元素包含 `index`、`path`、`extension`、`size`、`createdAt`、`updatedAt`；
 - `piecesAvailable`：是否保存了 pieces（boolean），不默认返回 pieces 二进制内容。
 
-## 6. 插件发现接口
+## 7. 插件发现接口
 
-### 6.1 `GET /api/v1/plugins`
+### 7.1 `GET /api/v1/plugins`
 
 返回由 `PLUGINS_DIR` 清单发现的可选插件列表：
 
@@ -199,7 +286,7 @@ Core 只返回**原始爬虫数据**；响应中 MUST NOT 包含内容分类、�
 - 插件进程生命周期由编排器管理，core 只做清单发现；清单在每次请求时重新扫描以支持热加载；
 - `health` 可为 `unknown`/`healthy`/`unhealthy`，core 不阻塞在该检查上。
 
-## 7. 认证接口
+## 8. 认证接口
 
 - `GET /auth/providers` → `{ authEnabled, oidcEnabled, localEnabled }`；
 - `GET /auth/oidc/login` → `302` 跳转到 OIDC 提供方；
@@ -211,7 +298,7 @@ Core 只返回**原始爬虫数据**；响应中 MUST NOT 包含内容分类、�
 
 本地登录返回的 `token` 为 Bearer token，前端可存于 localStorage；OIDC 登录依赖同源 Cookie，跨域独立部署时需要网关或后续 token handoff 方案。
 
-## 8. 版本与兼容
+## 9. 版本与兼容
 
 - `/api/v1` 内向后兼容：只新增可选字段，不删除/重命名字段，不改变字段含义；
 - 响应中新增字段时，客户端 MUST 忽略未知字段；
