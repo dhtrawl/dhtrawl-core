@@ -117,13 +117,23 @@ paths:
       tags: [crawler]
       summary: Soft pause crawler
       responses:
-        "200": { description: Lifecycle status }
+        "200":
+          description: Pause request accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrawlerLifecycleCommandResponse"
   /api/v1/crawler/resume:
     post:
       tags: [crawler]
       summary: Resume crawler
       responses:
-        "200": { description: Lifecycle status }
+        "200":
+          description: Resume request accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrawlerLifecycleCommandResponse"
   /api/v1/crawler/stop:
     post:
       tags: [crawler]
@@ -402,6 +412,15 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    CrawlerLifecycleCommandResponse:
+      type: object
+      required: [state, reason]
+      properties:
+        state:
+          type: string
+          enum: [running, pausing, paused, resuming, stopping, stopped, error]
+        reason:
+          type: string
     Error:
       type: object
       required: [code, message]

@@ -2341,6 +2341,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn soft_pause_and_resume_complete_within_short_window() {
+        let (crawler, _rx) = test_crawler().await;
+        assert!(matches!(crawler.state(), CrawlerState::Running));
+        assert!(matches!(crawler.pause(), CrawlerState::Pausing));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(matches!(crawler.state(), CrawlerState::Paused));
+        assert!(matches!(crawler.resume(), CrawlerState::Resuming));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(matches!(crawler.state(), CrawlerState::Running));
+    }
+
+    #[tokio::test]
     async fn fetch_metadata_request_fetches_from_fake_peer() {
         let (crawler, _rx) = test_crawler().await;
         let info_bytes = b"d6:lengthi12345e4:name8:test.bin12:piece lengthi16384e6:pieces20:01234567890123456789ee".to_vec();
