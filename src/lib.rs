@@ -6,3 +6,4 @@ pub mod dhtcrawler;
 pub mod httpserver;
 pub mod oidc;
 pub mod protocol;
+pub mod simulation;

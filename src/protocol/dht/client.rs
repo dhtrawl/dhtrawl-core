@@ -4,7 +4,9 @@ use super::scrape::ScrapeBloomFilter;
 use super::server::{ClientError, DhtServer};
 use super::{Q_FIND_NODE, Q_GET_PEERS, Q_PING, Q_SAMPLE_INFOHASHES, WANT_NODES, WANT_NODES6};
 use crate::protocol::id::Id;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,6 +50,34 @@ pub struct SampleInfoHashesResult {
     pub nodes: Vec<NodeInfo>,
     pub num: i64,
     pub interval: i64,
+}
+
+pub trait DhtTransport: Clone + Send + Sync + 'static {
+    fn node_id(&self) -> Id;
+    fn ping<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = Result<PingResult, ClientError>> + Send + 'a>>;
+    fn find_node<'a>(
+        &'a self,
+        addr: SocketAddr,
+        target: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<FindNodeResult, ClientError>> + Send + 'a>>;
+    fn get_peers<'a>(
+        &'a self,
+        addr: SocketAddr,
+        info_hash: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<GetPeersResult, ClientError>> + Send + 'a>>;
+    fn get_peers_scrape<'a>(
+        &'a self,
+        addr: SocketAddr,
+        info_hash: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<GetPeersScrapeResult, ClientError>> + Send + 'a>>;
+    fn sample_infohashes<'a>(
+        &'a self,
+        addr: SocketAddr,
+        target: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<SampleInfoHashesResult, ClientError>> + Send + 'a>>;
 }
 
 #[derive(Clone)]
@@ -282,6 +312,52 @@ impl DhtClient {
             )
             .await?;
         parse_sample_infohashes_result(&res)
+    }
+}
+
+impl DhtTransport for DhtClient {
+    fn node_id(&self) -> Id {
+        self.node_id()
+    }
+
+    fn ping<'a>(
+        &'a self,
+        addr: SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = Result<PingResult, ClientError>> + Send + 'a>> {
+        Box::pin(DhtClient::ping(self, addr))
+    }
+
+    fn find_node<'a>(
+        &'a self,
+        addr: SocketAddr,
+        target: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<FindNodeResult, ClientError>> + Send + 'a>> {
+        Box::pin(DhtClient::find_node(self, addr, target))
+    }
+
+    fn get_peers<'a>(
+        &'a self,
+        addr: SocketAddr,
+        info_hash: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<GetPeersResult, ClientError>> + Send + 'a>> {
+        Box::pin(DhtClient::get_peers(self, addr, info_hash))
+    }
+
+    fn get_peers_scrape<'a>(
+        &'a self,
+        addr: SocketAddr,
+        info_hash: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<GetPeersScrapeResult, ClientError>> + Send + 'a>> {
+        Box::pin(DhtClient::get_peers_scrape(self, addr, info_hash))
+    }
+
+    fn sample_infohashes<'a>(
+        &'a self,
+        addr: SocketAddr,
+        target: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<SampleInfoHashesResult, ClientError>> + Send + 'a>>
+    {
+        Box::pin(DhtClient::sample_infohashes(self, addr, target))
     }
 }
 

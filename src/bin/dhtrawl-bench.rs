@@ -5,6 +5,9 @@ use dhtrawl::protocol::dht::msg::{Msg, MsgArgs, NodeAddr, NodeInfo, Return};
 use dhtrawl::protocol::dht::{Q_PING, Y_QUERY, Y_RESPONSE};
 use dhtrawl::protocol::id::Id;
 use dhtrawl::protocol::metainfo::parse_info_dict;
+use dhtrawl::simulation::{
+    run_simulation, SimulatedDhtTransport, SimulationConfig, TransportSamplingHarness,
+};
 use reqwest::Client;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
@@ -34,6 +37,8 @@ enum Command {
     Api(ApiArgs),
     /// Live DHT crawler throughput benchmark (no database, no HTTP/frontend)
     Crawl(CrawlArgs),
+    /// Deterministic in-memory DHT simulation with virtual time
+    Simulate(SimulateArgs),
 }
 
 #[derive(Args, Clone)]
@@ -108,6 +113,36 @@ struct ApiArgs {
     json: bool,
 }
 
+#[derive(Args, Clone)]
+struct SimulateArgs {
+    #[arg(long, default_value_t = 1_000_000)]
+    nodes: usize,
+    #[arg(long, default_value_t = 3_600)]
+    duration_secs: u64,
+    #[arg(long, default_value_t = 1_000)]
+    requests_per_sec: u64,
+    #[arg(long, default_value_t = 8)]
+    k: usize,
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    #[arg(long, default_value_t = 20)]
+    latency_min_ms: u64,
+    #[arg(long, default_value_t = 800)]
+    latency_max_ms: u64,
+    #[arg(long, default_value_t = 0.10)]
+    loss_percent: f64,
+    #[arg(long, default_value_t = 300)]
+    churn_interval_secs: u64,
+    #[arg(long, default_value_t = 0.01)]
+    churn_fraction: f64,
+    #[arg(long, default_value_t = 0)]
+    sampling_rounds: usize,
+    #[arg(long, default_value_t = 64)]
+    sampling_batch: usize,
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Clone, Serialize)]
 struct CaseStats {
     name: String,
@@ -152,11 +187,63 @@ async fn main() {
         Command::Protocol(args) => run_protocol(args).await,
         Command::Api(args) => run_api(args).await,
         Command::Crawl(args) => run_crawl(args).await,
+        Command::Simulate(args) => run_simulate(args).await,
     };
     if let Err(err) = result {
         eprintln!("error: {err}");
         std::process::exit(1);
     }
+}
+
+async fn run_simulate(args: SimulateArgs) -> Result<(), String> {
+    let report = run_simulation(&SimulationConfig {
+        nodes: args.nodes.max(1),
+        duration_secs: args.duration_secs.max(1),
+        requests_per_sec: args.requests_per_sec.max(1),
+        k: args.k.max(1),
+        seed: args.seed,
+        latency_min_ms: args.latency_min_ms,
+        latency_max_ms: args.latency_max_ms,
+        loss_percent: args.loss_percent,
+        churn_interval_secs: args.churn_interval_secs,
+        churn_fraction: args.churn_fraction,
+    });
+    let sampling = if args.sampling_rounds > 0 {
+        let transport = SimulatedDhtTransport::new(report.nodes, report.seed, Id([3; 20]));
+        let harness = TransportSamplingHarness::new(transport, args.sampling_batch.max(1) * 4);
+        Some(
+            harness
+                .run_rounds(args.sampling_rounds, args.sampling_batch.max(1))
+                .await,
+        )
+    } else {
+        None
+    };
+    if args.json {
+        let output = serde_json::json!({
+            "simulation": report,
+            "sampling": sampling,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&output).map_err(|error| error.to_string())?
+        );
+    } else {
+        println!(
+            "simulated {} nodes, {} requests in {:.3}s wall time ({:.1}x virtual-time speedup)",
+            report.nodes, report.requests, report.wall_elapsed_secs, report.speedup
+        );
+        if let Some(sampling) = sampling {
+            println!(
+                "sampled {} rounds: {} requests, {} hashes, {} nodes enqueued",
+                sampling.rounds,
+                sampling.sample_requests,
+                sampling.sample_hashes,
+                sampling.nodes_enqueued
+            );
+        }
+    }
+    Ok(())
 }
 
 fn percentile(sorted: &[f64], p: f64) -> f64 {
