@@ -2,7 +2,7 @@ use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
 use crate::dhtcrawler::control::{
-    metadata_race_plan, should_schedule_revisit, AdaptiveSampleTimeout, BanditScheduler,
+    metadata_race_plan, revisit_expected_yield, AdaptiveSampleTimeout, BanditScheduler,
     KanbanInput, KanbanSampleController, MetadataRacePlan, NodeSource,
 };
 use crate::dhtcrawler::frontier::{FrontierNode, SampleFrontier, SpliderTargetGen, DEFAULT_FRONTIER_QUEUE_CAP};
@@ -1788,6 +1788,9 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot, claimed_at: In
                     .counters
                     .sample_empty_responses
                     .fetch_add(1, Ordering::Relaxed);
+                if res.num <= 0 {
+                    inner.frontier.mark_dead_ip(node.addr.ip());
+                }
             }
             let mut discovered_count = 0usize;
             for sample in &res.samples {
@@ -1974,6 +1977,9 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                     .counters
                     .sample_empty_responses
                     .fetch_add(1, Ordering::Relaxed);
+                if res.num <= 0 {
+                    inner.frontier.mark_dead_ip(node.addr.ip());
+                }
             }
             let mut discovered_count = 0usize;
             for sample in &res.samples {
@@ -2039,16 +2045,17 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 };
                 let interval =
                     raw_interval.clamp(MIN_SAMPLE_INTERVAL_SECS, MAX_SAMPLE_INTERVAL_SECS);
+                let expected_yield = revisit_expected_yield(
+                    discovered_count,
+                    res.samples.len(),
+                    res.num,
+                    interval,
+                    request_elapsed.as_secs_f64(),
+                    sample_timeout.as_secs_f64(),
+                );
                 let admit_revisit = if inner.config.revisit_opportunity_gate {
-                    should_schedule_revisit(
-                        discovered_count,
-                        res.samples.len(),
-                        res.num,
-                        interval,
-                        request_elapsed.as_secs_f64(),
-                        sample_timeout.as_secs_f64(),
-                        inner.bandit.fresh_yield_per_sec(),
-                    )
+                    expected_yield > 0.0
+                        && expected_yield >= 0.85 * inner.bandit.fresh_yield_per_sec().max(1.0)
                 } else {
                     true
                 };
@@ -2057,15 +2064,13 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                         .counters
                         .frontier_revisit_rejected_low_yield
                         .fetch_add(1, Ordering::Relaxed);
-                } else if inner
-                    .frontier
-                    .schedule_revisit_with_bucket(
-                        node.id,
-                        node.addr,
-                        Duration::from_secs(interval),
-                        node.context_bucket,
-                    )
-                {
+                } else if inner.frontier.schedule_revisit_scored(
+                    node.id,
+                    node.addr,
+                    Duration::from_secs(interval),
+                    node.context_bucket,
+                    expected_yield,
+                ) {
                     inner
                         .counters
                         .frontier_revisit_scheduled
@@ -2089,6 +2094,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 .await;
         }
         Err(ClientError::Krpc(_)) => {
+            inner.frontier.mark_dead_ip(node.addr.ip());
             inner.bandit.record_sample(
                 node.context_bucket,
                 0,
@@ -2108,6 +2114,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 .fetch_add(1, Ordering::Relaxed);
         }
         Err(err) => {
+            inner.frontier.mark_dead_ip(node.addr.ip());
             inner.bandit.record_sample(
                 node.context_bucket,
                 0,
@@ -2176,6 +2183,7 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
             let active_samples = inner
                 .sample_sem_max
                 .saturating_sub(inner.sample_sem.available_permits());
+            let udp_stats = inner.server.udp_stats();
             let target_concurrency = inner.kanban.maybe_update(KanbanInput {
                 now,
                 active_samples,
@@ -2183,7 +2191,8 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                 hash_cap: inner.get_peers_tx.max_capacity(),
                 meta_len,
                 meta_cap: inner.metadata_tx.max_capacity(),
-                raw_udp_drops: inner.server.udp_stats().raw_queue_dropped,
+                raw_udp_drops: udp_stats.raw_queue_dropped,
+                udp_packets_received: udp_stats.packets_received,
             });
             inner.adaptive_timeout.maybe_update(
                 now,
@@ -2196,7 +2205,7 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
             let max_batch = if soft_throttle {
                 32
             } else {
-                (target_concurrency / 3).clamp(64, 192)
+                (target_concurrency / 2).clamp(64, 320)
             };
             let avail = target_concurrency
                 .saturating_sub(active_samples)

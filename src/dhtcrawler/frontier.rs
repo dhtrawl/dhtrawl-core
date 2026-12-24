@@ -2,7 +2,7 @@ use crate::dhtcrawler::bootstrap::canonical_ip;
 use crate::dhtcrawler::control::{context_bucket, BanditScheduler, NodeSource, CONTEXT_BUCKETS};
 use crate::protocol::id::Id;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -10,10 +10,14 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_FRONTIER_QUEUE_CAP: usize = 4_096;
 pub const DEFAULT_FRONTIER_LIFO: bool = true;
-pub const DEFAULT_REVISIT_HEAP_CAP: usize = 8_192;
-pub const DEFAULT_VISITED_IP_CAP: usize = 4_000_000;
+pub const DEFAULT_REVISIT_HEAP_CAP: usize = 200_000;
+pub const DEFAULT_VISITED_IP_CAP: usize = 2_000_000;
 pub const DEFAULT_VISITED_IP_FP_RATE: f64 = 0.001;
-pub const DEFAULT_VISITED_IP_ROTATION: Duration = Duration::from_secs(6 * 60 * 60);
+/// Pop-time cooldown for fresh discovery (effective 45–90m via 2-generation rotation).
+/// Dead/non-BEP-51 IPs are banned much longer in `dead_ips` (6–12h).
+pub const DEFAULT_VISITED_IP_ROTATION: Duration = Duration::from_secs(45 * 60);
+pub const DEFAULT_DEAD_IP_CAP: usize = 4_000_000;
+pub const DEFAULT_DEAD_IP_ROTATION: Duration = Duration::from_secs(6 * 60 * 60);
 /// Minimum age of the oldest queued fresh node before Ring-LIFO evicts it on overflow.
 /// Keeps queue staleness bounded (~5s) while preserving O(1) fast-path drop under 35:1 overload.
 pub const DEFAULT_RING_EVICT_MIN_AGE: Duration = Duration::from_secs(5);
@@ -25,30 +29,17 @@ pub struct FrontierNode {
     pub is_revisit: bool,
     /// Fresh admission time or scheduled revisit eligibility time.
     pub ready_at: Instant,
-    /// Low-dimensional context bucket `(source, family, 4-bit ID prefix)` for Bandit scheduling.
+    /// Low-dimensional context bucket `(source, family, 3-bit ID prefix)` for Bandit scheduling.
     pub context_bucket: u8,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct RevisitEntry {
+#[derive(Clone, Debug)]
+struct RevisitRecord {
     next_sample_at: Instant,
+    score_milli: u32,
     id: Id,
     addr: SocketAddr,
     context_bucket: u8,
-}
-
-impl Ord for RevisitEntry {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.next_sample_at
-            .cmp(&other.next_sample_at)
-            .then_with(|| self.id.0.cmp(&other.id.0))
-    }
-}
-
-impl PartialOrd for RevisitEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
 }
 
 struct IpBloom {
@@ -229,10 +220,85 @@ struct FrontierInner {
     queued_ips: HashSet<IpAddr>,
     max_queue: usize,
     lifo: bool,
-    revisit: BinaryHeap<Reverse<RevisitEntry>>,
+    /// Dual-indexed value-aware revisit pool:
+    /// - `revisit_by_time`: min-heap by `next_sample_at` for O(log N) due pop
+    /// - `revisit_by_score`: min-heap by `score_milli` for O(log N) lowest-value eviction when full
+    /// - `revisit_entries`: source of truth keyed by monotonic `seq`
+    /// - `revisit_ips`: canonical IP dedup set for pending revisits
+    revisit_seq: u64,
+    revisit_entries: HashMap<u64, RevisitRecord>,
+    revisit_by_time: BinaryHeap<Reverse<(Instant, u64)>>,
+    revisit_by_score: BinaryHeap<Reverse<(u32, u64)>>,
+    revisit_ips: HashSet<IpAddr>,
     max_revisit: usize,
     visited_ips: RotatingIpFilter,
+    dead_ips: RotatingIpFilter,
     now: Box<dyn Fn() -> Instant + Send + Sync>,
+}
+
+impl FrontierInner {
+    fn clean_time_top(&mut self) {
+        while let Some(&Reverse((_, seq))) = self.revisit_by_time.peek() {
+            if self.revisit_entries.contains_key(&seq) {
+                break;
+            }
+            self.revisit_by_time.pop();
+        }
+    }
+
+    fn clean_score_top(&mut self) {
+        while let Some(&Reverse((_, seq))) = self.revisit_by_score.peek() {
+            if self.revisit_entries.contains_key(&seq) {
+                break;
+            }
+            self.revisit_by_score.pop();
+        }
+    }
+
+    fn maybe_compact_revisit_heaps(&mut self) {
+        let cap_bound = self
+            .revisit_entries
+            .len()
+            .saturating_mul(2)
+            .saturating_add(1024);
+        if self.revisit_by_time.len() > cap_bound {
+            self.revisit_by_time = self
+                .revisit_entries
+                .iter()
+                .map(|(&seq, r)| Reverse((r.next_sample_at, seq)))
+                .collect();
+        }
+        if self.revisit_by_score.len() > cap_bound {
+            self.revisit_by_score = self
+                .revisit_entries
+                .iter()
+                .map(|(&seq, r)| Reverse((r.score_milli, seq)))
+                .collect();
+        }
+    }
+
+    fn pop_due_revisit(&mut self, now: Instant) -> Option<FrontierNode> {
+        self.clean_time_top();
+        let due = self
+            .revisit_by_time
+            .peek()
+            .map(|Reverse((at, _))| *at <= now)
+            .unwrap_or(false);
+        if !due {
+            return None;
+        }
+        let Reverse((_, seq)) = self.revisit_by_time.pop()?;
+        let entry = self.revisit_entries.remove(&seq)?;
+        self.revisit_ips.remove(&canonical_ip(entry.addr.ip()));
+        self.maybe_compact_revisit_heaps();
+        Some(FrontierNode {
+            id: entry.id,
+            addr: entry.addr,
+            is_revisit: true,
+            ready_at: entry.next_sample_at,
+            context_bucket: entry.context_bucket,
+        })
+    }
 }
 
 pub struct SampleFrontier {
@@ -307,6 +373,8 @@ impl SampleFrontier {
         } else {
             Vec::new()
         };
+        let dead_ip_cap = visited_ip_cap.max(DEFAULT_DEAD_IP_CAP.min(visited_ip_cap.saturating_mul(2)));
+        let dead_ip_rotation = visited_ip_rotation.max(DEFAULT_DEAD_IP_ROTATION);
         Self {
             inner: Mutex::new(FrontierInner {
                 queue: VecDeque::with_capacity(if stratified { 0 } else { max_queue.min(4096) }),
@@ -317,12 +385,22 @@ impl SampleFrontier {
                 queued_ips: HashSet::with_capacity(max_queue.min(4096)),
                 max_queue,
                 lifo,
-                revisit: BinaryHeap::new(),
+                revisit_seq: 0,
+                revisit_entries: HashMap::new(),
+                revisit_by_time: BinaryHeap::new(),
+                revisit_by_score: BinaryHeap::new(),
+                revisit_ips: HashSet::new(),
                 max_revisit,
                 visited_ips: RotatingIpFilter::new(
                     visited_ip_cap,
                     visited_ip_fp_rate,
                     visited_ip_rotation,
+                    init_now,
+                ),
+                dead_ips: RotatingIpFilter::new(
+                    dead_ip_cap,
+                    visited_ip_fp_rate,
+                    dead_ip_rotation,
                     init_now,
                 ),
                 now,
@@ -378,7 +456,15 @@ impl SampleFrontier {
                         continue;
                     }
                 }
-                if inner.queued_ips.contains(&ip) {
+                if inner.queued_ips.contains(&ip) || inner.revisit_ips.contains(&ip) {
+                    out.deduped += 1;
+                    continue;
+                }
+                let (seen_dead, rotated_dead) = inner.dead_ips.contains(ip, now);
+                if rotated_dead {
+                    out.ip_rotations += 1;
+                }
+                if seen_dead {
                     out.deduped += 1;
                     continue;
                 }
@@ -404,7 +490,7 @@ impl SampleFrontier {
                 continue;
             }
             if inner.lifo {
-                // Age-gated Drop-Oldest Ring-LIFO (flat mode for small max_queue < 96).
+                // Age-gated Drop-Oldest Ring-LIFO (flat mode for small max_queue < 32).
                 let full = inner.queue.len() >= inner.max_queue;
                 if full {
                     let oldest_stale = inner
@@ -420,7 +506,15 @@ impl SampleFrontier {
                         continue;
                     }
                 }
-                if inner.queued_ips.contains(&ip) {
+                if inner.queued_ips.contains(&ip) || inner.revisit_ips.contains(&ip) {
+                    out.deduped += 1;
+                    continue;
+                }
+                let (seen_dead, rotated_dead) = inner.dead_ips.contains(ip, now);
+                if rotated_dead {
+                    out.ip_rotations += 1;
+                }
+                if seen_dead {
                     out.deduped += 1;
                     continue;
                 }
@@ -450,6 +544,18 @@ impl SampleFrontier {
                 out.dropped_full_fresh += 1;
                 continue;
             }
+            if inner.revisit_ips.contains(&ip) {
+                out.deduped += 1;
+                continue;
+            }
+            let (seen_dead, rotated_dead) = inner.dead_ips.contains(ip, now);
+            if rotated_dead {
+                out.ip_rotations += 1;
+            }
+            if seen_dead {
+                out.deduped += 1;
+                continue;
+            }
             let (seen, rotated) = inner.visited_ips.test_and_add(ip, now);
             if rotated {
                 out.ip_rotations += 1;
@@ -475,30 +581,25 @@ impl SampleFrontier {
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let now = (inner.now)();
-        let mut nodes = Vec::with_capacity(limit.min(inner.total_queued + inner.revisit.len()));
+        let mut nodes =
+            Vec::with_capacity(limit.min(inner.total_queued + inner.revisit_entries.len()));
         let mut revisit = 0usize;
         let mut fresh = 0usize;
         let mut ip_rotations = 0usize;
 
-        while nodes.len() < limit {
-            let due = inner
-                .revisit
-                .peek()
-                .map(|r| r.0.next_sample_at <= now)
-                .unwrap_or(false);
-            if !due {
+        // Cap revisits at 60% of a batch whenever fresh nodes exist so fresh keyspace
+        // exploration and Bandit fresh-yield estimation are never starved.
+        let revisit_cap = if inner.total_queued > 0 && limit > 2 {
+            ((limit * 3) / 5).max(1)
+        } else {
+            limit
+        };
+        while revisit < revisit_cap && nodes.len() < limit {
+            let Some(node) = inner.pop_due_revisit(now) else {
                 break;
-            }
-            if let Some(Reverse(entry)) = inner.revisit.pop() {
-                nodes.push(FrontierNode {
-                    id: entry.id,
-                    addr: entry.addr,
-                    is_revisit: true,
-                    ready_at: entry.next_sample_at,
-                    context_bucket: entry.context_bucket,
-                });
-                revisit += 1;
-            }
+            };
+            nodes.push(node);
+            revisit += 1;
         }
 
         if inner.stratified {
@@ -584,6 +685,15 @@ impl SampleFrontier {
             }
         }
 
+        // If fresh nodes ran short, fill any remaining batch capacity with additional due revisits.
+        while nodes.len() < limit {
+            let Some(node) = inner.pop_due_revisit(now) else {
+                break;
+            };
+            nodes.push(node);
+            revisit += 1;
+        }
+
         PopBatch {
             nodes,
             fresh,
@@ -594,7 +704,7 @@ impl SampleFrontier {
 
     pub fn schedule_revisit(&self, id: Id, addr: SocketAddr, delay: Duration) -> bool {
         let bucket = context_bucket(NodeSource::Sample, canonical_ip(addr.ip()).is_ipv6(), id);
-        self.schedule_revisit_with_bucket(id, addr, delay, bucket)
+        self.schedule_revisit_scored(id, addr, delay, bucket, 0.0)
     }
 
     pub fn schedule_revisit_with_bucket(
@@ -604,24 +714,84 @@ impl SampleFrontier {
         delay: Duration,
         context_bucket: u8,
     ) -> bool {
+        self.schedule_revisit_scored(id, addr, delay, context_bucket, 0.0)
+    }
+
+    /// Schedules a confirmed-alive BEP-51 node for revisit.
+    /// Deduplicates by canonical IP and, when at capacity, evicts the lowest-score entry
+    /// if the incoming node's `expected_yield` is strictly higher.
+    pub fn schedule_revisit_scored(
+        &self,
+        id: Id,
+        addr: SocketAddr,
+        delay: Duration,
+        context_bucket: u8,
+        expected_yield: f64,
+    ) -> bool {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.max_revisit == 0 || inner.revisit.len() >= inner.max_revisit {
+        if inner.max_revisit == 0 {
             return false;
         }
+        let ip = canonical_ip(addr.ip());
+        if inner.revisit_ips.contains(&ip) {
+            return false;
+        }
+        let score_milli = if expected_yield.is_finite() && expected_yield > 0.0 {
+            (expected_yield * 1000.0).min(u32::MAX as f64) as u32
+        } else {
+            0
+        };
+        if inner.revisit_entries.len() >= inner.max_revisit {
+            inner.clean_score_top();
+            let Some(&Reverse((min_score, _))) = inner.revisit_by_score.peek() else {
+                return false;
+            };
+            if score_milli <= min_score {
+                return false;
+            }
+            if let Some(Reverse((_, min_seq))) = inner.revisit_by_score.pop() {
+                if let Some(evicted) = inner.revisit_entries.remove(&min_seq) {
+                    inner.revisit_ips.remove(&canonical_ip(evicted.addr.ip()));
+                }
+            }
+        }
+        let seq = inner.revisit_seq;
+        inner.revisit_seq = inner.revisit_seq.wrapping_add(1);
         let next_sample_at = (inner.now)() + delay;
-        inner.revisit.push(Reverse(RevisitEntry {
-            next_sample_at,
-            id,
-            addr,
-            context_bucket,
-        }));
+        inner.revisit_entries.insert(
+            seq,
+            RevisitRecord {
+                next_sample_at,
+                score_milli,
+                id,
+                addr,
+                context_bucket,
+            },
+        );
+        inner.revisit_by_time.push(Reverse((next_sample_at, seq)));
+        inner.revisit_by_score.push(Reverse((score_milli, seq)));
+        inner.revisit_ips.insert(ip);
+        inner.maybe_compact_revisit_heaps();
         true
+    }
+
+    /// Long-TTL ban for unresponsive, non-BEP-51, or empty-inventory IPs (6–12h).
+    pub fn mark_dead_ip(&self, ip: IpAddr) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = (inner.now)();
+        let (_, rotated) = inner.dead_ips.test_and_add(canonical_ip(ip), now);
+        rotated
     }
 
     /// Fresh and revisit occupancy sampled under the same lock.
     pub fn occupancy(&self) -> (usize, usize, usize, usize) {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (inner.total_queued, inner.max_queue, inner.revisit.len(), inner.max_revisit)
+        (
+            inner.total_queued,
+            inner.max_queue,
+            inner.revisit_entries.len(),
+            inner.max_revisit,
+        )
     }
 
     pub fn queue_len(&self) -> usize {
@@ -635,7 +805,7 @@ impl SampleFrontier {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .revisit
+            .revisit_entries
             .len()
     }
 }
@@ -911,5 +1081,103 @@ mod tests {
         assert_eq!(batch.fresh, 1);
         assert_eq!(batch.nodes[0].id, id_hi);
         assert_eq!(batch.nodes[0].context_bucket, b_hi);
+    }
+
+    #[test]
+    fn revisit_pool_dedups_ip_and_evicts_lowest_score_when_full() {
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let now_clone = Arc::clone(&now);
+        let frontier = SampleFrontier::new(
+            16,
+            2,
+            100,
+            0.001,
+            Duration::from_secs(3600),
+            Box::new(move || *now_clone.lock().unwrap()),
+        );
+        assert!(frontier.schedule_revisit_scored(Id([1; 20]), addr(8, 8, 6, 1), Duration::from_secs(60), 0, 2.0));
+        // Duplicate IP rejected even with higher score
+        assert!(!frontier.schedule_revisit_scored(Id([11; 20]), addr(8, 8, 6, 1), Duration::from_secs(60), 0, 99.0));
+        assert!(frontier.schedule_revisit_scored(Id([2; 20]), addr(8, 8, 6, 2), Duration::from_secs(60), 0, 5.0));
+        // Lower-or-equal score rejected when full
+        assert!(!frontier.schedule_revisit_scored(Id([3; 20]), addr(8, 8, 6, 3), Duration::from_secs(60), 0, 2.0));
+        // Higher-value whale evicts lowest-score entry (id=1, score=2.0)
+        assert!(frontier.schedule_revisit_scored(Id([4; 20]), addr(8, 8, 6, 4), Duration::from_secs(60), 0, 12.5));
+        assert_eq!(frontier.revisit_len(), 2);
+
+        *now.lock().unwrap() += Duration::from_secs(61);
+        let batch = frontier.pop_batch(4);
+        assert_eq!(batch.revisit, 2);
+        let ids: HashSet<Id> = batch.nodes.into_iter().map(|n| n.id).collect();
+        assert!(ids.contains(&Id([2; 20])));
+        assert!(ids.contains(&Id([4; 20])));
+        assert!(!ids.contains(&Id([1; 20])));
+    }
+
+    #[test]
+    fn revisit_share_cap_preserves_fresh_exploration_when_fresh_available() {
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let now_clone = Arc::clone(&now);
+        let frontier = SampleFrontier::new(
+            32,
+            32,
+            1000,
+            0.001,
+            Duration::from_secs(3600),
+            Box::new(move || *now_clone.lock().unwrap()),
+        );
+        for i in 1..=10u8 {
+            assert!(frontier.schedule_revisit_scored(
+                Id([i; 20]),
+                addr(8, 8, 7, i),
+                Duration::from_secs(10),
+                0,
+                5.0,
+            ));
+        }
+        frontier.push_discovered(
+            (1..=10u8).map(|i| (Id([100 + i; 20]), addr(8, 8, 8, i))),
+            false,
+            |_| true,
+        );
+        *now.lock().unwrap() += Duration::from_secs(11);
+        let batch = frontier.pop_batch(10);
+        // 60% revisit cap = 6 revisits + 4 fresh
+        assert_eq!(batch.revisit, 6);
+        assert_eq!(batch.fresh, 4);
+        assert_eq!(batch.nodes.len(), 10);
+    }
+
+    #[test]
+    fn asymmetric_dead_ip_filter_keeps_dead_banned_while_alive_recycles() {
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let now_clone = Arc::clone(&now);
+        let frontier = SampleFrontier::new_with_order(
+            16,
+            true,
+            16,
+            1000,
+            0.001,
+            Duration::from_secs(60), // short visited_ips rotation for test
+            Box::new(move || *now_clone.lock().unwrap()),
+        );
+        let alive_ip = addr(8, 8, 9, 1);
+        let dead_ip = addr(8, 8, 9, 2);
+        frontier.push_discovered([(Id([1; 20]), alive_ip), (Id([2; 20]), dead_ip)], false, |_| true);
+        let b = frontier.pop_batch(2);
+        assert_eq!(b.fresh, 2);
+        frontier.mark_dead_ip(dead_ip.ip());
+
+        // Advance past 2x visited_ips rotation (120s), still well within 6h dead_ips ban.
+        *now.lock().unwrap() += Duration::from_secs(61);
+        let _ = frontier.push_discovered([(Id([3; 20]), addr(8, 8, 9, 3))], false, |_| true);
+        *now.lock().unwrap() += Duration::from_secs(61);
+        let out = frontier.push_discovered(
+            [(Id([1; 20]), alive_ip), (Id([2; 20]), dead_ip)],
+            false,
+            |_| true,
+        );
+        assert_eq!(out.enqueued, 1, "alive IP must recycle after visited_ips rotation");
+        assert_eq!(out.deduped, 1, "dead IP must stay banned in dead_ips");
     }
 }
