@@ -164,12 +164,12 @@ impl Drop for StageGuard<'_> {
 }
 
 // Millisecond bucket upper bounds. The final bucket is open-ended.
-const BOUNDS_MS: [u64; 34] = [
+pub const BOUNDS_MS: [u64; 34] = [
     1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768,
     1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 32768, 65536,
     131072, 262144, 524288, 1048576, 2097152, 4194304,
 ];
-const BUCKETS: usize = BOUNDS_MS.len() + 1;
+pub const BUCKETS: usize = BOUNDS_MS.len() + 1;
 
 #[derive(Clone, Copy, Debug)]
 pub struct HistogramSnapshot([u64; BUCKETS], u64);
@@ -208,6 +208,14 @@ impl LatencyHistogram {
 impl HistogramSnapshot {
     pub fn counter_reset(&self, previous: &Self) -> bool {
         self.1 < previous.1 || self.0.iter().zip(previous.0).any(|(now, old)| *now < old)
+    }
+
+    /// Per-bucket delta counts if no counter reset occurred.
+    pub fn bucket_deltas(&self, previous: &Self) -> Option<[u64; BUCKETS]> {
+        if self.counter_reset(previous) {
+            return None;
+        }
+        Some(std::array::from_fn(|i| self.0[i].saturating_sub(previous.0[i])))
     }
 
     fn record(&mut self, elapsed: Duration) {

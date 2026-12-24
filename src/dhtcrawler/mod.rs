@@ -1,6 +1,7 @@
 pub mod bootstrap;
 pub mod caches;
 pub mod config;
+pub mod control;
 pub mod crawler;
 pub mod frontier;
 pub mod ignore_hashes;

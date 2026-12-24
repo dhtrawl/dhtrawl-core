@@ -65,6 +65,15 @@ struct CrawlArgs {
         help = "Override Frontier direct sample_infohashes timeout in ms"
     )]
     frontier_sample_timeout_ms: Option<u64>,
+    #[arg(
+        long,
+        help = "Override Frontier IPv6 sample_infohashes timeout in ms"
+    )]
+    frontier_sample_timeout_v6_ms: Option<u64>,
+    #[arg(long, help = "Disable adaptive per-family sample timeout controller")]
+    no_adaptive_sample_timeout: bool,
+    #[arg(long, help = "Disable Kanban dynamic sample concurrency controller")]
+    no_kanban_sample: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -613,6 +622,15 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     }
     if let Some(ms) = args.frontier_sample_timeout_ms {
         config.frontier_sample_timeout = Duration::from_millis(ms.max(1));
+    }
+    if let Some(ms) = args.frontier_sample_timeout_v6_ms {
+        config.frontier_sample_timeout_v6 = Some(Duration::from_millis(ms.max(1)));
+    }
+    if args.no_adaptive_sample_timeout {
+        config.adaptive_sample_timeout = false;
+    }
+    if args.no_kanban_sample {
+        config.kanban_sample_concurrency = false;
     }
     if let Some(cap) = args.frontier_queue_cap {
         config.frontier_queue_cap = cap.max(1);

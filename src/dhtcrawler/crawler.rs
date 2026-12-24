@@ -1,6 +1,7 @@
 use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
+use crate::dhtcrawler::control::{AdaptiveSampleTimeout, KanbanInput, KanbanSampleController};
 use crate::dhtcrawler::frontier::{FrontierNode, SampleFrontier, SpliderTargetGen, DEFAULT_FRONTIER_QUEUE_CAP};
 use crate::dhtcrawler::ignore_hashes::IgnoreHashes;
 use crate::dhtcrawler::observation::{
@@ -697,6 +698,8 @@ pub struct CrawlerObservation {
     node_samples: NodeSampleSnapshot,
     sample_new_by_family: [u64; 2],
     sample_ignored_by_family: [u64; 2],
+    adaptive_sample_timeout_ms: (u64, u64),
+    kanban_sample_target: usize,
     paused: bool,
     backpressure: bool,
 }
@@ -805,6 +808,11 @@ impl CrawlerObservation {
             "node_observation": self.node_json(None),
             "sample_hashes_by_dht_family": self.sample_hash_family_json(None),
             "metadata_source": self.source_json(None),
+            "control": {
+                "adaptive_sample_timeout_v4_ms": self.adaptive_sample_timeout_ms.0,
+                "adaptive_sample_timeout_v6_ms": self.adaptive_sample_timeout_ms.1,
+                "kanban_sample_target": self.kanban_sample_target
+            },
             "paused": self.paused,
             "backpressure": self.backpressure
         })
@@ -835,6 +843,11 @@ impl CrawlerObservation {
         window.state["revisit_queue"]["ready_current"] = serde_json::Value::Null;
         window.node_observation = self.node_json(Some(previous));
         window.state["inflight"] = self.inflight();
+        window.state["control"] = serde_json::json!({
+            "adaptive_sample_timeout_v4_ms": self.adaptive_sample_timeout_ms.0,
+            "adaptive_sample_timeout_v6_ms": self.adaptive_sample_timeout_ms.1,
+            "kanban_sample_target": self.kanban_sample_target
+        });
         window.state["backpressure"] = serde_json::json!(self.backpressure);
         let dht = &self.stages[..=SCRAPE_RPC];
         window.state["v4_v6_active"] = serde_json::json!({
@@ -933,6 +946,9 @@ struct Inner {
     announce_tx: mpsc::Sender<AnnounceEvent>,
     node_sem: Arc<Semaphore>,
     sample_sem: Arc<Semaphore>,
+    sample_sem_max: usize,
+    adaptive_timeout: AdaptiveSampleTimeout,
+    kanban: KanbanSampleController,
     sought_node_id: RwLock<Id>,
     state: std::sync::atomic::AtomicU8,
     shutdown: CancellationToken,
@@ -984,6 +1000,17 @@ impl Crawler {
         let (metadata_tx, metadata_rx) = mpsc::channel(metadata_queue_cap);
         let backpressure = WatermarkBackpressure::new(hash_queue_cap, metadata_queue_cap);
 
+        let kanban = KanbanSampleController::new(config.kanban_sample_concurrency, scaling);
+        let sample_sem_max = kanban.max_permits();
+        let v6_timeout = config
+            .frontier_sample_timeout_v6
+            .unwrap_or(config.frontier_sample_timeout);
+        let adaptive_timeout = AdaptiveSampleTimeout::new(
+            config.adaptive_sample_timeout,
+            config.frontier_sample_timeout,
+            v6_timeout,
+        );
+
         let inner = Arc::new(Inner {
             config: config.clone(),
             counters: Arc::new(CrawlerCounters::default()),
@@ -1014,7 +1041,10 @@ impl Crawler {
             observations: LiveObservations::default(),
             announce_tx,
             node_sem: Arc::new(Semaphore::new((32 * scaling).clamp(64, 320))),
-            sample_sem: Arc::new(Semaphore::new((20 * scaling).clamp(32, 200))),
+            sample_sem: Arc::new(Semaphore::new(sample_sem_max)),
+            sample_sem_max,
+            adaptive_timeout,
+            kanban,
             sought_node_id: RwLock::new(Id::random()),
             state: std::sync::atomic::AtomicU8::new(0),
             shutdown: CancellationToken::new(),
@@ -1071,6 +1101,8 @@ impl Crawler {
             node_samples: inner.observations.node_samples.snapshot(advance_source_window),
             sample_new_by_family: std::array::from_fn(|i| inner.observations.sample_new_by_family[i].load(Ordering::Relaxed)),
             sample_ignored_by_family: std::array::from_fn(|i| inner.observations.sample_ignored_by_family[i].load(Ordering::Relaxed)),
+            adaptive_sample_timeout_ms: inner.adaptive_timeout.current_ms(),
+            kanban_sample_target: inner.kanban.target(),
             paused: self.is_paused(),
             backpressure: inner.backpressure.paused.load(Ordering::Relaxed),
         }
@@ -1884,9 +1916,10 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
     bucket.dispatched();
     let mut node_sample = inner.observations.node_samples.begin(node.id, Some(node.addr));
     let request_started = Instant::now();
+    let sample_timeout = inner.adaptive_timeout.timeout_for_family(family == 1);
     let result = observed_rpc(
         &inner.observations.stages[SAMPLE_RPC], node.addr,
-        inner.client.sample_infohashes_with_timeout(node.addr, target, inner.config.frontier_sample_timeout),
+        inner.client.sample_infohashes_with_timeout(node.addr, target, sample_timeout),
     ).await;
     let request_elapsed = request_started.elapsed();
     if result.is_ok() {
@@ -2065,10 +2098,35 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                 continue;
             }
 
+            let now = Instant::now();
+            let active_samples = inner
+                .sample_sem_max
+                .saturating_sub(inner.sample_sem.available_permits());
+            let target_concurrency = inner.kanban.maybe_update(KanbanInput {
+                now,
+                active_samples,
+                hash_len,
+                hash_cap: inner.get_peers_tx.max_capacity(),
+                meta_len,
+                meta_cap: inner.metadata_tx.max_capacity(),
+                raw_udp_drops: inner.server.udp_stats().raw_queue_dropped,
+            });
+            inner.adaptive_timeout.maybe_update(
+                now,
+                inner.observations.sample_rtt.snapshot(),
+                inner.observations.stages[SAMPLE_RPC].snapshot(),
+            );
+
             let wm = inner.backpressure.config();
             let soft_throttle = hash_len >= wm.hash_low || meta_len >= wm.metadata_low;
-            let max_batch = if soft_throttle { 32 } else { 64 };
-            let avail = inner.sample_sem.available_permits();
+            let max_batch = if soft_throttle {
+                32
+            } else {
+                (target_concurrency / 3).clamp(64, 192)
+            };
+            let avail = target_concurrency
+                .saturating_sub(active_samples)
+                .min(inner.sample_sem.available_permits());
             let batch_size = avail.min(max_batch);
             if batch_size == 0 {
                 inner
@@ -3369,6 +3427,8 @@ mod tests {
             node_samples: observations.node_samples.snapshot(false),
             sample_new_by_family: [0; 2],
             sample_ignored_by_family: [0; 2],
+            adaptive_sample_timeout_ms: (2000, 2000),
+            kanban_sample_target: 200,
             paused: false,
             backpressure: true,
         };
