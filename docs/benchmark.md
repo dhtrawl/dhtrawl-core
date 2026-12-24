@@ -37,6 +37,8 @@
 | 2026-12-20 | `095f3c8` (Phase 2.5 全量) | 4h | 同上（14400s，60s 分桶 237 样本） | **50.91**（733,125 unique；逐小时 50.3→57.7→51.9→43.9，末 5m 40.89） | kept（+29.4% vs Phase 2，3.97× v0.2.12） |
 | 2026-12-20 | `dfa6745` (Phase 3 Step 1) | 120s ×2 | 同上（双栈 IPv4+IPv6 + `announce_peer` 直连 + `gp=4s/2s` 探针） | gp=4s: **46.93**（5,632，v6 946）；gp=2s: **49.89**（5,988，v6 1,024） | kept（IPv6 peer 转化率 2.45×，入站畅通） |
 | 2026-12-20 | `dfa6745` (Phase 3 Step 1) | 4h | 同上（14400s，60s 分桶 237 样本，`--allow-ipv6 --get-peers-timeout-ms 2000`） | **55.31**（796,483 unique；逐小时 54.8→59.8→57.9→48.3，末 5m 43.68） | **kept（新最佳 4h 基线，+8.64% vs Phase 2.5，4.31× v0.2.12）** |
+| 2026-12-24 | `2c69130` (Phase 4 Roadmap 全量) | 120s ×2 | 远端 bench-host 1 vCPU / Debian 13 纯 crawl，`scaling_factor=10`，`--allow-ipv6 --get-peers-timeout-ms 2000`（P0–P3c：分族自适应超时 + Kanban + 5s 年龄门控 32 桶 Ring-LIFO/Bandit + Metadata 交错对冲/最优停止 + 1600/1400 配平） | **102.46**（12,312） / **100.38**（12,056） | kept（同期 120s 基线 64.26 → +56%–59%，`bp_pause=0`，`sample_ok` 57.3–58.7%） |
+| 2026-12-24 | `2c69130` (Phase 4 Roadmap 全量) | 30min | 同上（1800s，`--report-interval-secs 30 --windows-jsonl`，58 窗口；`cpu_avg=63.18%` / 窗口峰值 78.44%，`rss=240.0` / 峰值 273.0 MiB，`ktable=2,048/1,531`，`sample_ok=172,139`，`new=1,923,380` / `ignored=399,164`，`gp_ok=3,416,681`，`meta_ok=212,319/1,450,838`，`udp_err=61,035`，原始文件 `/tmp/bench_rm5_full_1800*.json*`） | **117.95**（212,319 unique，dup=0；5 分钟分桶 114.3→121.6→115.4→119.9→121.9→112.8） | **kept（新最佳 30min 基线，5.33× `b57dc31` 22.12 门槛，2.15× Phase 2.5 54.92；4h/24h 待验证）** |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 

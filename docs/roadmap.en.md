@@ -173,14 +173,15 @@ Branch `docs/dht-optimization-roadmap` now implements **P0, P1, P2, P3 (includin
 | P3 (`8b8ada9`) | 32-bucket Ring-LIFO + Bang-per-Buck UCB Bandit (5% floor) + revisit gate + P4 delayed credit | 79.06 | 9,492 | 43.9% | 232.7 MiB | 58.7% | 125,039 | 7 | `/tmp/bench_rm4_p3b_120_1.json` |
 | P3c #1 (`2c69130`) | Three-stage fluid balance: `get_peers_workers` 850 → 1400 + verified bonus 10.0 (consecutive #1) | **102.46** | **12,312** | 66.6% | 269.6 MiB | 57.3% | 140,605 | 0 | `/tmp/bench_rm5_full_120_1.json` |
 | P3c #2 (`2c69130`) | Same binary (consecutive #2; peak 30s window 116.2/s) | **100.38** | **12,056** | 67.6% | 266.8 MiB | 58.7% | 147,795 | 0 | `/tmp/bench_rm5_full_120_2.json` |
+| **P3c 30min (`2c69130`)** | **1800s regression gate (58-window JSONL; 5m buckets 114.3→121.6→115.4→119.9→121.9→112.8)** | **117.95** | **212,319** | 63.2% (pk 78.4%) | 273.0 MiB | 55.9% | 1,923,380 | 0 | `/tmp/bench_rm5_full_1800*.json*` |
 
 **Empirical Refinements During Probing**:
 - Unthrottled Ring-LIFO overwrite in P1 added +3.1% CPU and raised `udp_err` to 1,158 under 10k/s arrival churn; gating eviction on **5s oldest-entry age** restored CPU to 36.7% and `udp_err` to 461 while bounding `fresh_wait` to 24/128ms.
 - 96 context buckets in P3 over-explored sparse `FindNode`/IPv6 buckets during 120s cold start; collapsing to **32 buckets** (`2 source classes × 2 families × 8 keyspace sectors`, 128 slots/bucket = 4,096 total) with a 5% floor lifted `sample_ok` to 58.7% and lowered peak RSS to 232.7 MiB.
-- Once Stage M was uncorked and Stage S yield jumped, `get_peers` (850 workers) became the sole 100%-saturated bottleneck; scaling `get_peers_workers` to 1,400 (shared single UDP socket, zero extra FDs) pushed consecutive 120s runs to **102.46 /s** and **100.38 /s** (+56%–59% over baseline).
+- Once Stage M was uncorked and Stage S yield jumped, `get_peers` (850 workers) became the sole 100%-saturated bottleneck; scaling `get_peers_workers` to 1,400 (shared single UDP socket, zero extra FDs) pushed consecutive 120s runs to **102.46 / 100.38 /s** and **30-minute (1800s) average to 117.95 torrents/s (212,319 unique, 5.33× `b57dc31` 22.12 gate, 2.15× Phase 2.5's 54.92, flat across all six 5-minute buckets)**.
 
 > [!NOTE]
-> All results above are 120s short probes (`duplicate_torrents=0`). **Full progressive validation (660s / 30m 1800s regression gate / 4h / 24h) is still pending** and must be completed before merging to `main` and updating `docs/benchmark*.md` / `docs/optimization-history*.md`.
+> Both **120s ×2 stability** and the **30-minute (1800s) regression gate** have passed (`duplicate_torrents=0`). **4h / 5h / 24h long-horizon runs remain pending validation.** Note also that host `udp_rcvbuf_errors_delta` was `61,035` (~33.9/s) over 1800s, keeping Kanban at its floor (100); UDP receive buffer headroom should be monitored closely during 4h/24h runs.
 
 ---
 

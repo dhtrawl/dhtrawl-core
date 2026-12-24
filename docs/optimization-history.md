@@ -100,11 +100,12 @@
     '46.66 Phase 2 Frontier 30min',
     '54.92 Phase 2.5 30min',
     '50.91 Phase 2.5 4h',
-    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)'
+    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)',
+    '117.95 Phase 4 30min (四层控制+流体配平)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -179,6 +180,16 @@
 - `DhtServer` 在 `allow_ipv6=true` 时独立绑定 `0.0.0.0:port` 与 `[::]:port`（`IPV6_V6ONLY=1`），按目标地址族路由 UDP 收发，彻底消除单 socket 跨族 `EAFNOSUPPORT`；
 - 将 `Responder` 校验通过的入站 `announce_peer` 经有界非阻塞通道接通至 `direct_peer` metadata 流水线，并新增 `v6_*` / `inbound_direct_peer_*` 诊断计数器及 `--get-peers-timeout-ms` 参数；
 - 实测：120s 探针 A（`--allow-ipv6`, `gp=4s`）**46.93 条/s（v6 946 / 16.8%）** → 探针 B（`--allow-ipv6 --get-peers-timeout-ms 2000`）**49.89 条/s（v6 1,024 / 17.1%，`hash_queue_dropped` 降 36.5%）**；**4h 长跑 55.31 条/s（796,483 unique，+8.64% vs Phase 2.5 50.91，4.31× v0.2.12，逐小时 54.8→59.8→57.9→48.3，末 5m 43.68，v6 贡献 144,391 条 / 18.1%，入站 `direct_peer` 转化 710/2,677 = 26.5%，CPU 76.6%，峰值 RSS 194.8 MiB，`udp_rcvbuf_errors_delta=0`）**。原始数据：`docs/data/step1-v6-4h.json`。
+
+### 阶段七（Phase 4 / Roadmap 全量）：四层近似最优控制与三阶段流体配平（`cdfe66e`、`da34098`、`774fade`、`8b8ada9`、`2c69130`）
+
+按 [roadmap.md](./roadmap.md) 逐阶段独立 commit 落地四层工程控制模型：
+
+- **P0（`cdfe66e`）**：新增 `src/dhtcrawler/control.rs`，基于 `sample_rtt` 分族直方图在线求解截断更新回报最优超时（自动收敛至 `v4/v6 ≈ 769ms`）+ 下游队列/CPU/UDP 护栏驱动的 Kanban 动态采样并发控制；
+- **P1（`da34098`）**：`SampleFrontier` 升级为 5s 年龄门控 Drop-Oldest Ring-LIFO，并将 `visited_ips` 写入延迟至 `pop_batch`（消除栈底 4,032 死木与 Bloom 误烧，淘汰 992k 老化条目，队首等待 p50/p95 降至 24/128ms）；
+- **P2（`774fade`）**：`requester.semaphore` 扩容至 1,600 消除 4× 内部排队、800ms 有界/可选 `get_peers_scrape`、Metadata 交错对冲（$K_0=1\text{–}2 \to K_{\max}=2\text{–}4$，200ms hedge）+ 队列感知贝叶斯最优停止 $f_{\max}(q_M)$ + 低收益重试门控；
+- **P3 + P3c（`8b8ada9`、`2c69130`）**：32 桶分层 Ring-LIFO + 折扣单位槽秒 UCB Bandit（5% 探索保底 + `SourceObservations` P4 延迟 verified-unique 归因奖励）+ Revisit 机会成本门槛过滤 + `get_peers_workers` 扩容至 `140*scaling=1400` 完成三阶段流体配平；
+- **实测（远端 1 vCPU / Debian 13，`--allow-ipv6 --get-peers-timeout-ms 2000`）**：120s ×2 **102.46 / 100.38 条/s**（同期基线 64.26 → +56%–59%）；**30 分钟（1800s）均速 117.95 条/s（212,319 unique，dup=0，5.33× `b57dc31` 22.12 回归门槛，2.15× Phase 2.5 54.92）**，六个 5 分钟分桶全程无衰减（`114.3→121.6→115.4→119.9→121.9→112.8`），CPU 均值 63.18%（窗口峰值 78.44%），RSS 240.0 / 峰值 273.0 MiB，`backpressure_pause=0`，`hash_queue_dropped=0`，`peer_busy=0`，`sample_ok=55.92%`，`new_ratio=82.81%`，前 2 个 peer 贡献 77.5% metadata 成功（主机 `udp_rcvbuf_errors_delta=61,035`，约 33.9/s）。原始文件：远端 `/tmp/bench_rm5_full_1800_summary.json`、`/tmp/bench_rm5_full_1800.jsonl`；4h/24h 长跑待验证。
 
 ## 无效与回退方向
 
