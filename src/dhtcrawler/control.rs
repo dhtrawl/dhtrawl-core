@@ -351,7 +351,7 @@ pub const CONTEXT_BUCKETS: usize = 32; // 2 source classes * 2 address families 
 const BANDIT_GAMMA: f64 = 0.995;
 const BANDIT_GLOBAL_GAMMA: f64 = 0.999;
 const BANDIT_UCB_BETA: f64 = 1.0;
-const BANDIT_VERIFIED_BONUS: f64 = 6.0;
+const BANDIT_VERIFIED_BONUS: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

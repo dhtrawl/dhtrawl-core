@@ -2625,7 +2625,7 @@ fn spawn_get_peers_workers(
     rx: mpsc::Receiver<HashRequest>,
     shutdown: CancellationToken,
 ) -> Vec<JoinHandle<()>> {
-    let workers = (85 * inner.config.scaling_factor.max(1)).clamp(32, 850);
+    let workers = (140 * inner.config.scaling_factor.max(1)).clamp(64, 1400);
     let rx = Arc::new(tokio::sync::Mutex::new(rx));
     let mut handles = Vec::with_capacity(workers);
     for _ in 0..workers {
