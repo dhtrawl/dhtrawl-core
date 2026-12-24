@@ -28,7 +28,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, Notify, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -965,7 +965,10 @@ struct Inner {
     kanban: KanbanSampleController,
     bandit: BanditScheduler,
     sought_node_id: RwLock<Id>,
+    started: AtomicBool,
     state: std::sync::atomic::AtomicU8,
+    pause_notify: Notify,
+    run_token: Mutex<CancellationToken>,
     shutdown: CancellationToken,
     lifecycle: Mutex<LifecycleTimes>,
 }
@@ -1001,6 +1004,12 @@ impl Crawler {
             server_config.enable_ipv6 = true;
         }
         let server = DhtServer::bind(&server_config, responder).await?;
+        let initial_state = if config.start_paused { 2 } else { 0 };
+        let initial_run_token = CancellationToken::new();
+        if config.start_paused {
+            server.set_paused(true);
+            initial_run_token.cancel();
+        }
         let client = DhtClient::new(server.clone(), node_id, config.allow_ipv6);
         let requester = MetadataRequester::new(RequesterConfig {
             request_timeout: config.metadata_requester_timeout,
@@ -1062,9 +1071,20 @@ impl Crawler {
             kanban,
             bandit: BanditScheduler::new(config.bandit_scheduling),
             sought_node_id: RwLock::new(Id::random()),
-            state: std::sync::atomic::AtomicU8::new(0),
+            started: AtomicBool::new(false),
+            state: std::sync::atomic::AtomicU8::new(initial_state),
+            pause_notify: Notify::new(),
+            run_token: Mutex::new(initial_run_token),
             shutdown: CancellationToken::new(),
-            lifecycle: Mutex::new(LifecycleTimes::default()),
+            lifecycle: Mutex::new(LifecycleTimes {
+                started_at: None,
+                paused_at: if config.start_paused {
+                    Some(SystemTime::now())
+                } else {
+                    None
+                },
+                stopped_at: None,
+            }),
         });
 
         Ok((
@@ -1149,10 +1169,12 @@ impl Crawler {
     pub fn start(&self, parent_shutdown: CancellationToken) -> Vec<JoinHandle<()>> {
         {
             let mut lifecycle = self.inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-            if lifecycle.started_at.is_some() || self.inner.shutdown.is_cancelled() {
+            if self.inner.started.swap(true, Ordering::AcqRel) || self.inner.shutdown.is_cancelled() {
                 return Vec::new();
             }
-            lifecycle.started_at = Some(SystemTime::now());
+            if !self.is_paused() {
+                lifecycle.started_at = Some(SystemTime::now());
+            }
         }
         let shutdown = self.inner.shutdown.clone();
         let discovered_rx = self
@@ -1244,6 +1266,8 @@ impl Crawler {
         let _lifecycle = self.inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(self.state(), CrawlerState::Running | CrawlerState::Resuming) {
             self.inner.state.store(1, Ordering::Release);
+            self.inner.server.set_paused(true);
+            self.inner.cancel_run_token();
             let inner = Arc::clone(&self.inner);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1264,9 +1288,14 @@ impl Crawler {
             let inner = Arc::clone(&self.inner);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                let _lifecycle = inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+                let mut lifecycle = inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
                 if inner.state() == CrawlerState::Resuming {
+                    inner.reset_run_token();
+                    inner.server.set_paused(false);
+                    lifecycle.started_at.get_or_insert_with(SystemTime::now);
+                    lifecycle.paused_at = None;
                     inner.state.store(0, Ordering::Release);
+                    inner.pause_notify.notify_waiters();
                 }
             });
         }
@@ -1283,8 +1312,10 @@ impl Crawler {
             return state;
         }
         self.inner.state.store(4, Ordering::Release);
+        self.inner.cancel_run_token();
         self.inner.server.stop();
         self.inner.shutdown.cancel();
+        self.inner.pause_notify.notify_waiters();
         CrawlerState::Stopping
     }
 
@@ -1342,6 +1373,23 @@ impl Inner {
             self.state(),
             CrawlerState::Pausing | CrawlerState::Paused | CrawlerState::Resuming
         )
+    }
+    fn run_token(&self) -> CancellationToken {
+        self.run_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    fn cancel_run_token(&self) {
+        self.run_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel();
+    }
+    fn reset_run_token(&self) {
+        let mut guard = self.run_token.lock().unwrap_or_else(|e| e.into_inner());
+        guard.cancel();
+        *guard = CancellationToken::new();
     }
     fn start_server(&self) -> Option<JoinHandle<()>> {
         self.server.start().map(|h| {
@@ -1571,6 +1619,22 @@ async fn sleep_or_shutdown(duration: Duration, shutdown: &CancellationToken) -> 
     }
 }
 
+async fn wait_while_paused(inner: &Inner, shutdown: &CancellationToken) -> bool {
+    while inner.is_paused() {
+        let notified = inner.pause_notify.notified();
+        if !inner.is_paused() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return true,
+            _ = notified => {}
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+    }
+    shutdown.is_cancelled()
+}
+
 async fn rotate_sought_node_id(inner: Arc<Inner>, shutdown: CancellationToken) {
     loop {
         if sleep_or_shutdown(Duration::from_secs(10), &shutdown).await {
@@ -1586,19 +1650,24 @@ async fn rotate_sought_node_id(inner: Arc<Inner>, shutdown: CancellationToken) {
 async fn bootstrap_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     let mut interval = Duration::ZERO;
     loop {
-        if inner.is_paused() {
-            if sleep_or_shutdown(Duration::from_millis(200), &shutdown).await {
-                return;
-            }
-            continue;
+        if wait_while_paused(&inner, &shutdown).await {
+            return;
         }
         if sleep_or_shutdown(interval, &shutdown).await {
             return;
         }
+        if inner.is_paused() {
+            continue;
+        }
+        let run_token = inner.run_token();
         for raw in &inner.config.bootstrap_nodes {
+            if inner.is_paused() || run_token.is_cancelled() {
+                break;
+            }
             let result = tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return,
+                _ = run_token.cancelled() => break,
                 result = inner.bootstrap_resolver.resolve(raw) => result,
             };
             let addrs = match result {
@@ -1609,6 +1678,9 @@ async fn bootstrap_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
                 }
             };
             for addr in addrs {
+                if inner.is_paused() || run_token.is_cancelled() {
+                    break;
+                }
                 let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                     inner
                         .counters
@@ -1621,9 +1693,14 @@ async fn bootstrap_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
                     break;
                 };
                 let inner_clone = Arc::clone(&inner);
+                let token = run_token.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    ping_node(inner_clone, Id::ZERO, addr).await;
+                    tokio::select! {
+                        biased;
+                        _ = token.cancelled() => {}
+                        _ = ping_node(inner_clone, Id::ZERO, addr) => {}
+                    }
                 });
             }
         }
@@ -1632,7 +1709,13 @@ async fn bootstrap_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
 }
 
 async fn ping_node(inner: Arc<Inner>, id: Id, addr: SocketAddr) {
+    if inner.is_paused() {
+        return;
+    }
     let res = observed_rpc(&inner.observations.stages[PING_RPC], addr, inner.client.ping(addr)).await;
+    if inner.is_paused() {
+        return;
+    }
     let mut node_id = id;
     let result = match res {
         Ok(response) => {
@@ -1665,8 +1748,15 @@ async fn ping_node(inner: Arc<Inner>, id: Id, addr: SocketAddr) {
 }
 
 async fn find_node(inner: Arc<Inner>, node: NodeSnapshot) {
+    if inner.is_paused() {
+        return;
+    }
     let target = inner.current_sought_id();
-    match observed_rpc(&inner.observations.stages[FIND_NODE_RPC], node.addr, inner.client.find_node(node.addr, target)).await {
+    let res = observed_rpc(&inner.observations.stages[FIND_NODE_RPC], node.addr, inner.client.find_node(node.addr, target)).await;
+    if inner.is_paused() {
+        return;
+    }
+    match res {
         Ok(res) => {
             inner.counters.find_node_ok.fetch_add(1, Ordering::Relaxed);
             inner
@@ -1696,14 +1786,14 @@ async fn find_node(inner: Arc<Inner>, node: NodeSnapshot) {
 
 async fn find_node_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     loop {
-        if inner.is_paused() {
-            if sleep_or_shutdown(Duration::from_millis(200), &shutdown).await {
-                return;
-            }
-            continue;
+        if wait_while_paused(&inner, &shutdown).await {
+            return;
         }
         if sleep_or_shutdown(Duration::from_secs(1), &shutdown).await {
             return;
+        }
+        if inner.is_paused() {
+            continue;
         }
         if inner.config.frontier_mode
             && inner.frontier.queue_len() >= FRONTIER_LOW_WATER
@@ -1715,7 +1805,11 @@ async fn find_node_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
             .checked_sub(Duration::from_secs(1))
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let nodes = inner.ktable.get_oldest_nodes(cutoff, 20);
+        let run_token = inner.run_token();
         for node in nodes {
+            if inner.is_paused() || run_token.is_cancelled() {
+                break;
+            }
             let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                 inner
                     .counters
@@ -1728,15 +1822,23 @@ async fn find_node_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
                 break;
             };
             let inner = Arc::clone(&inner);
+            let token = run_token.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                find_node(inner, node).await;
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => {}
+                    _ = find_node(inner, node) => {}
+                }
             });
         }
     }
 }
 
 async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot, claimed_at: Instant) {
+    if inner.is_paused() {
+        return;
+    }
     if !node.is_sample_info_hashes_candidate(SystemTime::now()) {
         return;
     }
@@ -1759,6 +1861,9 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot, claimed_at: In
         &inner.observations.stages[SAMPLE_RPC], node.addr,
         inner.client.sample_infohashes(node.addr, target),
     ).await;
+    if inner.is_paused() {
+        return;
+    }
     let request_elapsed = request_started.elapsed();
     if result.is_ok() {
         inner.observations.sample_rtt.record(family, request_elapsed);
@@ -1929,6 +2034,9 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot, claimed_at: In
 }
 
 async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
+    if inner.is_paused() {
+        return;
+    }
     let is_v6 = node.addr.is_ipv6();
     if is_v6 {
         inner
@@ -1951,6 +2059,9 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
         &inner.observations.stages[SAMPLE_RPC], node.addr,
         inner.client.sample_infohashes_with_timeout(node.addr, target, sample_timeout),
     ).await;
+    if inner.is_paused() {
+        return;
+    }
     let request_elapsed = request_started.elapsed();
     if result.is_ok() {
         inner.observations.sample_rtt.record(family, request_elapsed);
@@ -2140,8 +2251,14 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
 async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     if inner.config.frontier_mode {
         loop {
+            if wait_while_paused(&inner, &shutdown).await {
+                return;
+            }
             if sleep_or_shutdown(Duration::from_millis(250), &shutdown).await {
                 return;
+            }
+            if inner.is_paused() {
+                continue;
             }
             let hash_len = inner.hash_queue_len();
             let meta_len = inner.metadata_queue_len();
@@ -2235,7 +2352,11 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .frontier_ip_rotations
                     .fetch_add(batch.ip_rotations as u64, Ordering::Relaxed);
             }
+            let run_token = inner.run_token();
             for node in batch.nodes {
+                if inner.is_paused() || run_token.is_cancelled() {
+                    break;
+                }
                 let Ok(permit) = inner.sample_sem.clone().try_acquire_owned() else {
                     inner
                         .counters
@@ -2248,23 +2369,28 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .sample_dispatched_total
                     .fetch_add(1, Ordering::Relaxed);
                 let inner = Arc::clone(&inner);
+                let token = run_token.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    inner.observations.stages[SAMPLE_WORK]
-                        .work(sample_infohashes_frontier(Arc::clone(&inner), node)).await;
+                    tokio::select! {
+                        biased;
+                        _ = token.cancelled() => {}
+                        _ = inner.observations.stages[SAMPLE_WORK]
+                            .work(sample_infohashes_frontier(Arc::clone(&inner), node)) => {}
+                    }
                 });
             }
         }
     }
     loop {
-        if inner.is_paused() {
-            if sleep_or_shutdown(Duration::from_millis(200), &shutdown).await {
-                return;
-            }
-            continue;
+        if wait_while_paused(&inner, &shutdown).await {
+            return;
         }
         if sleep_or_shutdown(Duration::from_secs(1), &shutdown).await {
             return;
+        }
+        if inner.is_paused() {
+            continue;
         }
         let hash_len = inner.hash_queue_len();
         let meta_len = inner.metadata_queue_len();
@@ -2311,7 +2437,11 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
             .counters
             .sample_fallback_total
             .fetch_add(claim.fallback as u64, Ordering::Relaxed);
+        let run_token = inner.run_token();
         for node in claim.nodes {
+            if inner.is_paused() || run_token.is_cancelled() {
+                break;
+            }
             let Ok(permit) = inner.sample_sem.clone().try_acquire_owned() else {
                 inner
                     .counters
@@ -2324,10 +2454,15 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                 .sample_dispatched_total
                 .fetch_add(1, Ordering::Relaxed);
             let inner = Arc::clone(&inner);
+            let token = run_token.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                inner.observations.stages[SAMPLE_WORK]
-                    .work(sample_infohashes(Arc::clone(&inner), node, claimed_at)).await;
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => {}
+                    _ = inner.observations.stages[SAMPLE_WORK]
+                        .work(sample_infohashes(Arc::clone(&inner), node, claimed_at)) => {}
+                }
             });
         }
     }
@@ -2355,20 +2490,24 @@ async fn node_refresh_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
 
 async fn old_nodes_ping_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     loop {
-        if inner.is_paused() {
-            if sleep_or_shutdown(Duration::from_millis(200), &shutdown).await {
-                return;
-            }
-            continue;
+        if wait_while_paused(&inner, &shutdown).await {
+            return;
         }
         if sleep_or_shutdown(inner.config.get_oldest_nodes_interval, &shutdown).await {
             return;
+        }
+        if inner.is_paused() {
+            continue;
         }
         let cutoff = SystemTime::now()
             .checked_sub(inner.config.old_peer_threshold)
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let nodes = inner.ktable.get_oldest_nodes(cutoff, 64);
+        let run_token = inner.run_token();
         for node in nodes {
+            if inner.is_paused() || run_token.is_cancelled() {
+                break;
+            }
             let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                 inner
                     .counters
@@ -2381,9 +2520,14 @@ async fn old_nodes_ping_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
                 break;
             };
             let inner = Arc::clone(&inner);
+            let token = run_token.clone();
             tokio::spawn(async move {
                 let _permit = permit;
-                ping_node(inner, node.id, node.addr).await;
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => {}
+                    _ = ping_node(inner, node.id, node.addr) => {}
+                }
             });
         }
     }
@@ -2434,15 +2578,30 @@ fn spawn_discovered_nodes_loop(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
+            if wait_while_paused(&inner, &shutdown).await {
+                return;
+            }
+            let run_token = inner.run_token();
+            if run_token.is_cancelled() || inner.is_paused() {
+                continue;
+            }
             tokio::select! {
+                biased;
                 _ = shutdown.cancelled() => return,
+                _ = run_token.cancelled() => continue,
                 recv = rx.recv() => {
                     let Some(node) = recv else { return };
+                    if run_token.is_cancelled() || inner.is_paused() {
+                        continue;
+                    }
                     if !inner.ktable.would_accept(node.id) {
                         inner.counters.ktable_rejected.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
                     for node in filter_discovered_nodes(inner.as_ref(), &[node]) {
+                        if run_token.is_cancelled() || inner.is_paused() {
+                            break;
+                        }
                         let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                             inner.counters.node_sem_skipped.fetch_add(1, Ordering::Relaxed);
                             inner
@@ -2452,9 +2611,14 @@ fn spawn_discovered_nodes_loop(
                             break;
                         };
                         let inner = Arc::clone(&inner);
+                        let token = run_token.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
-                            ping_node(inner, node.id, node.addr).await;
+                            tokio::select! {
+                                biased;
+                                _ = token.cancelled() => {}
+                                _ = ping_node(inner, node.id, node.addr) => {}
+                            }
                         });
                     }
                 }
@@ -2464,6 +2628,9 @@ fn spawn_discovered_nodes_loop(
 }
 
 async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
+    if inner.is_paused() {
+        return;
+    }
     let Some(node_addr) = req.node else {
         if let Some(peer) = req.direct_peer {
             inner
@@ -2479,10 +2646,14 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
         }
         return;
     };
-    match observed_rpc(
+    let res = observed_rpc(
         &inner.observations.stages[GET_PEERS_RPC], node_addr,
         inner.client.get_peers_with_timeout(node_addr, req.info_hash, inner.config.get_peers_timeout),
-    ).await {
+    ).await;
+    if inner.is_paused() {
+        return;
+    }
+    match res {
         Ok(res) => {
             inner.counters.get_peers_ok.fetch_add(1, Ordering::Relaxed);
             if node_addr.is_ipv6() {
@@ -2634,17 +2805,33 @@ fn spawn_get_peers_workers(
         let shutdown = shutdown.clone();
         handles.push(tokio::spawn(async move {
             loop {
+                if wait_while_paused(&inner, &shutdown).await {
+                    return;
+                }
+                let run_token = inner.run_token();
+                if run_token.is_cancelled() || inner.is_paused() {
+                    continue;
+                }
                 let req = tokio::select! {
                     biased;
                     _ = shutdown.cancelled() => return,
+                    _ = run_token.cancelled() => continue,
                     req = async {
                         let mut guard = rx.lock().await;
                         guard.recv().await
                     } => req,
                 };
                 let Some(req) = req else { return };
-                inner.observations.stages[GET_PEERS_WORK]
-                    .work(get_peers_request(Arc::clone(&inner), req)).await;
+                if run_token.is_cancelled() || inner.is_paused() {
+                    continue;
+                }
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => return,
+                    _ = run_token.cancelled() => continue,
+                    _ = inner.observations.stages[GET_PEERS_WORK]
+                        .work(get_peers_request(Arc::clone(&inner), req)) => {}
+                }
             }
         }));
     }
@@ -2820,9 +3007,11 @@ async fn fetch_metadata_request(
         }
     };
 
+    let run_token = inner.run_token();
     let result = tokio::select! {
         biased;
         _ = inner.shutdown.cancelled() => None,
+        _ = run_token.cancelled() => None,
         result = tokio::time::timeout(budget, race) => Some(result),
     };
     set.shutdown().await;
@@ -2911,20 +3100,35 @@ fn spawn_metadata_workers(
         let shutdown = shutdown.clone();
         handles.push(tokio::spawn(async move {
             loop {
+                if wait_while_paused(&inner, &shutdown).await {
+                    return;
+                }
+                let run_token = inner.run_token();
+                if run_token.is_cancelled() || inner.is_paused() {
+                    continue;
+                }
                 let req = tokio::select! {
                     biased;
                     _ = shutdown.cancelled() => return,
+                    _ = run_token.cancelled() => continue,
                     req = async {
                         let mut guard = rx.lock().await;
                         guard.recv().await
                     } => req,
                 };
                 let Some(req) = req else { return };
+                if run_token.is_cancelled() || inner.is_paused() {
+                    continue;
+                }
                 let work = inner.observations.stages[METADATA_WORK].begin(None);
                 let resolution = inner.observations.stages[METADATA_RESOLUTION].begin(req.node);
                 let result = fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
                 if result.is_none() && shutdown.is_cancelled() {
                     return;
+                }
+                if result.is_none() && (run_token.is_cancelled() || inner.is_paused()) {
+                    work.finish(Outcome::Completed);
+                    continue;
                 }
                 resolution.finish(if result.is_some() { Outcome::Success } else { Outcome::OtherFailure });
                 inner.counters.metadata_processed.fetch_add(1, Ordering::Relaxed);
@@ -3005,10 +3209,22 @@ fn spawn_announce_loop(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
+            if wait_while_paused(&inner, &shutdown).await {
+                return;
+            }
+            let run_token = inner.run_token();
+            if run_token.is_cancelled() || inner.is_paused() {
+                continue;
+            }
             tokio::select! {
+                biased;
                 _ = shutdown.cancelled() => return,
+                _ = run_token.cancelled() => continue,
                 recv = rx.recv() => {
                     let Some(ev) = recv else { return };
+                    if run_token.is_cancelled() || inner.is_paused() {
+                        continue;
+                    }
                     if !valid_peer_addr(ev.peer, inner.config.allow_ipv6) {
                         continue;
                     }
@@ -3751,5 +3967,163 @@ mod tests {
         assert_eq!(bounded_ratio(10, 10), Some(1.0));
         assert_eq!(bounded_ratio(11, 10), None);
         assert_eq!(bounded_ratio(1, 0), None);
+    }
+
+    #[tokio::test]
+    async fn start_paused_keeps_crawler_idle_until_resumed() {
+        let bootstrap_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let bootstrap_addr = bootstrap_sock.local_addr().unwrap();
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp_addr = tcp_listener.local_addr().unwrap();
+
+        let mut config = CrawlerConfig::default();
+        config.scaling_factor = 1;
+        config.start_paused = true;
+        config.frontier_mode = true;
+        config.bootstrap_nodes = vec![bootstrap_addr.to_string()];
+        config.dht_server = ServerConfig {
+            addr: "127.0.0.1:0".parse().unwrap(),
+            enable_ipv6: false,
+            query_workers: 2,
+            query_queue_size: 16,
+            query_timeout: Duration::from_millis(200),
+        };
+
+        let (crawler, _rx) = Crawler::bind(config).await.unwrap();
+        assert_eq!(crawler.state(), CrawlerState::Paused);
+        assert!(crawler.server().is_paused());
+
+        let shutdown = CancellationToken::new();
+        let handles = crawler.start(shutdown.clone());
+
+        crawler
+            .inner
+            .metadata_tx
+            .send(MetadataRequest {
+                info_hash: Id::random(),
+                source_generation: None,
+                node: None,
+                peers: vec![tcp_addr],
+                alt_nodes: Vec::new(),
+                retries: 0,
+            })
+            .await
+            .unwrap();
+
+        let mut udp_buf = [0u8; 512];
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(350),
+                bootstrap_sock.recv_from(&mut udp_buf)
+            )
+            .await
+            .is_err(),
+            "start_paused crawler must not send bootstrap UDP packets"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), tcp_listener.accept())
+                .await
+                .is_err(),
+            "start_paused crawler must not open TCP metadata connections"
+        );
+        let snap = crawler.counters().snapshot();
+        assert_eq!(snap.sample_ticks, 0);
+        assert_eq!(snap.sample_dispatched_total, 0);
+
+        assert_eq!(crawler.resume(), CrawlerState::Resuming);
+        let (n, _) = tokio::time::timeout(
+            Duration::from_secs(2),
+            bootstrap_sock.recv_from(&mut udp_buf),
+        )
+        .await
+        .expect("resumed crawler should send bootstrap ping")
+        .unwrap();
+        assert!(n > 0);
+        let (_stream, _) = tokio::time::timeout(Duration::from_secs(2), tcp_listener.accept())
+            .await
+            .expect("resumed crawler should process queued metadata request")
+            .unwrap();
+        assert_eq!(crawler.state(), CrawlerState::Running);
+        assert!(!crawler.server().is_paused());
+
+        shutdown.cancel();
+        for h in handles {
+            h.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn pause_stops_frontier_sampling_and_cancels_inflight_tcp() {
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp_addr = tcp_listener.local_addr().unwrap();
+
+        let mut config = CrawlerConfig::default();
+        config.scaling_factor = 1;
+        config.frontier_mode = true;
+        config.bootstrap_nodes = Vec::new();
+        config.meta_info_timeout = Duration::from_secs(15);
+        config.metadata_requester_timeout = Duration::from_secs(15);
+        config.dht_server = ServerConfig {
+            addr: "127.0.0.1:0".parse().unwrap(),
+            enable_ipv6: false,
+            query_workers: 2,
+            query_queue_size: 16,
+            query_timeout: Duration::from_millis(200),
+        };
+
+        let (crawler, _rx) = Crawler::bind(config).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let handles = crawler.start(shutdown.clone());
+
+        crawler
+            .inner
+            .metadata_tx
+            .send(MetadataRequest {
+                info_hash: Id::random(),
+                source_generation: None,
+                node: None,
+                peers: vec![tcp_addr],
+                alt_nodes: Vec::new(),
+                retries: 0,
+            })
+            .await
+            .unwrap();
+
+        let (mut peer_stream, _) =
+            tokio::time::timeout(Duration::from_secs(2), tcp_listener.accept())
+                .await
+                .expect("running crawler should connect to peer")
+                .unwrap();
+
+        assert_eq!(crawler.pause(), CrawlerState::Pausing);
+        assert!(crawler.server().is_paused());
+
+        let mut drain_buf = [0u8; 256];
+        tokio::time::timeout(Duration::from_millis(500), async {
+            loop {
+                match peer_stream.read(&mut drain_buf).await {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+        })
+        .await
+        .expect("pausing must close in-flight peer TCP connections promptly");
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(crawler.state(), CrawlerState::Paused);
+        let ticks_at_pause = crawler.counters().snapshot().sample_ticks;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            crawler.counters().snapshot().sample_ticks,
+            ticks_at_pause,
+            "frontier sample_infohashes_loop must not tick while paused"
+        );
+
+        shutdown.cancel();
+        for h in handles {
+            h.abort();
+        }
     }
 }

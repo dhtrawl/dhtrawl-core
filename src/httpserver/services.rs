@@ -87,6 +87,7 @@ impl CrawlerController for RuntimeCrawlerController {
         json!({
             "scalingFactor": config.scaling_factor,
             "allowIpv6": config.allow_ipv6,
+            "startPaused": config.start_paused,
             "dhtListen": config.dht_server.addr.to_string(),
             "metadataTimeoutMs": config.metadata_requester_timeout.as_millis() as u64,
             "metaInfoTimeoutMs": config.meta_info_timeout.as_millis() as u64,
