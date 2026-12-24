@@ -27,6 +27,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 - [Performance Testing (English)](./benchmark.en.md) — real-DHT test conditions, standard commands, 120s, 30-min, 4-hour and 24-hour long-run results, public data comparison
 - [优化历程与测试脚本（简体中文）](./optimization-history.md) — 优化里程碑、无效/回退方向、bench/观测脚本用法
 - [Optimization History & Benchmark Scripts (English)](./optimization-history.en.md) — optimization milestones, ineffective/rollback directions, bench and observation script usage
+- [优化路线图（简体中文）](./roadmap.md) — 定量瓶颈诊断、四层近似最优工程模型、P0–P4 分阶段路线图与验收门槛
+- [Optimization Roadmap (English)](./roadmap.en.md) — quantitative bottleneck diagnosis, four-layer near-optimal model, P0–P4 phased roadmap and validation gates
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}

@@ -38,6 +38,7 @@ docker compose up -d
 - [文档首页（GitHub Pages）](https://zerokaze420.github.io/bitmagnet-rs/)
 - [性能测试](./docs/benchmark.md)
 - [优化历程](./docs/optimization-history.md)
+- [优化路线图](./docs/roadmap.md)
 - [部署与配置](./docs/deployment.md)
 - [贡献指南](./CONTRIBUTING.zh-CN.md)
 - [License](#license)

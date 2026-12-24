@@ -1,0 +1,167 @@
+# DHT Crawler Optimization Roadmap
+
+[简体中文](./roadmap.md) | English
+
+This roadmap defines the next-stage (Phase 3.5 / Phase 4) **four-layer near-optimal engineering model** and **phased implementation plan** for `dhtrawl-core`, grounded in live public-DHT run data (12-hour crawl record and Phase 0–Phase 3 Step 1 benchmarks; see [benchmark.en.md](./benchmark.en.md) and [optimization-history.en.md](./optimization-history.en.md)) and a source-level quantitative audit.
+
+> [!IMPORTANT]
+> This document strictly separates **measured facts / conservation-proven bounds** from **hypotheses pending validation**. Every optimization must follow the single-variable A/B workflow in `AGENTS.md` on `bench-host` (1 vCPU / 512 MiB) and pass regression gates before retention; regressions must be reverted and documented.
+
+---
+
+## 1. Objectives, Constraints, and Current Baseline
+
+- **Objective**: Maximize exact-unique verified metadata yield $\mathbb{E}[|S_T \setminus S_0|]$ over a finite horizon $T$ (equivalently `unique_torrents_per_sec`) under strict resource budgets.
+- **Target Hardware & Safety Guardrails**:
+  - 1 vCPU / 512 MiB RAM (`bench-host`), `scaling_factor=10`, pure crawl mode;
+  - Hard guardrails: bounded peak RSS ($< 0.85\,M_{\max}$), bounded FDs, near-zero `udp_rcvbuf_errors_delta`, compliance with BEP-51 revisit intervals and polite rate limits, and preserved inbound DHT serving.
+- **Current Validated Milestones**:
+  - 30-minute regression gate baseline: `b57dc31` (bench3) **22.12 torrents/s** (no new optimization may regress below this floor);
+  - Phase 2.5 (2s sample timeout + 4096 LIFO Frontier + 16M Bloom): 4h **50.91 torrents/s** (733,125 unique);
+  - Phase 3 Step 1 (dual-stack IPv4/IPv6 + inbound `announce_peer` + 2s `get_peers`): 4h **55.31 torrents/s** (796,483 unique);
+  - 12-hour single run (`allow_ipv6=true`, `get_peers_timeout_ms=2000`): **33.07 torrents/s** (1,428,699 unique, avg CPU **19.0%**, peak RSS **296.3 MiB**).
+
+---
+
+## 2. Quantitative Bottleneck Diagnosis (Verified Facts)
+
+Combining the 12h counters with the current implementation (`src/dhtcrawler/crawler.rs`, `src/dhtcrawler/frontier.rs`, `src/protocol/metainfo/requester.rs`), sample-path conservation and Little's Law establish the following structural bottlenecks without requiring stationarity assumptions:
+
+### 2.1 Upstream `sample_sem` Saturation by 2s Timeouts (91.2%+ Slot-Seconds Lost)
+- Code limits: `sample_sem = clamp(20 * scaling, 32, 200) = 200`; `frontier_sample_timeout` $\tau_S = 2.0\text{ s}$.
+- 12h measurements: `sample_dispatched_total = 5,808,768` (134.5/s), `sample_fail_timeout = 3,939,771` (67.82%), `sample_ok = 1,813,469` (42.0/s).
+- **Sample-path Little's Law lower bound**: Timeout requests alone lock up at least:
+  $$\bar{I}_{S,\text{timeout}} \ge \frac{3{,}939{,}771 \times 2.0}{43{,}200.0015} = \mathbf{182.40\text{ / }200\text{ (91.20\%)}}$$
+  Adding $43.26\text{ /s}$ responding requests (6.5–15.1 permits at 0.15–0.35s RTT) puts `sample_sem` utilization at **94.4%–98.8%** (consistent with the 187/200 in-flight residual at termination).
+- **Downstream headroom**:
+  - `get_peers` (850 workers): 586.4/s total (74.1/s fails $\le 148$ workers at 2s; 512.3/s ok $\approx 128$ workers at 0.25s) $\implies$ only **~32.5%** utilized;
+  - `backpressure_pause` fired only **89 times** over 12 hours;
+  - Average CPU was only **19.0%** on 1 vCPU, indicating substantial unused capacity.
+
+### 2.2 `SampleFrontier` Tail-Drop + LIFO Bottom-Starvation
+- Candidate arrival rate is $\approx 4{,}740\text{ /s}$ against a drain rate of $134.5\text{ /s}$ (**35:1 overload**), yielding a **96.67%** full-queue drop rate.
+- `SampleFrontier::push_discovered` tail-drops when `queue.len() >= 4096`, while `pop_batch` (default `lifo = true`) pops at most 64 items from the back every 250ms.
+- **Structural degradation**: Occupancy oscillates inside `[4032, 4096]`. Roughly **4,032 entries at the front sit unpopped for hours** (stale dead wood), reducing effective queue depth to 64; only the first ~15ms of each 250ms tick admits candidates, while the remaining **~94% of each tick blindly drops all arrivals**.
+
+### 2.3 Long-Run Novelty Depletion Starves Downstream Under Static Concurrency
+- Distinct-hash crawling follows a species-discovery decay with churn (Good–Turing / Gamma-Poisson): as cumulative seen hashes $M_t$ grow, novelty $\nu(M_t)$ monotonically declines (45.24% mean over 12h, lower in the tail).
+- With static `sample_sem = 200`, upstream novel-hash supply shrinks with $\nu(M_t)$, starving `get_peers`, `metadata`, and CPU in later hours.
+
+### 2.4 Metadata Concurrency Mismatch, Synchronous Scrape Hold, and 86% Failure Waste
+- **4:1 semaphore oversubscription**: Both `metadata_workers` and `requester.semaphore` are set to `850`, yet each worker races up to **4 concurrent peers**, creating up to `3400 : 850` contention and `Busy` errors;
+- **Synchronous `get_peers_scrape` hold**: After winning metadata, `fetch_metadata_request` still holds the worker to run a synchronous `get_peers_scrape` RPC;
+- **Unbounded effort on dead hashes**: 12h `metadata_failed = 8,874,327` (**86.13%**), incurring `peer_timeout = 11,783,539` + `peer_io = 3,269,979` (>15M failed peer attempts) without posterior-based early stopping.
+
+### 2.5 Address-Family Sample Efficiency Gap
+- Over 12h, IPv6 `sample_ok` rate is `248,573 / 1,179,865 = 21.07%` versus IPv4 `1,564,896 / 4,628,903 = 33.81%`. Both currently share the same 2s timeout and an unweighted queue.
+
+---
+
+## 3. Four-Layer Near-Optimal Engineering Model
+
+Rather than attempting an intractable full-state POMDP, we apply **timescale decomposition and Lagrangian relaxation** to produce four $O(1)$-overhead online control layers suitable for 1 vCPU / 512 MiB:
+
+```mermaid
+flowchart TD
+    L0["Layer 0: Macro Fluid Bottleneck + Kanban Concurrency Balancing<br/>(Every 5s: adapt L_S from downstream queues, CPU, and UDP guardrails)"]
+    L1["Layer 1: Truncated Renewal-Reward (Marginal Value Theorem)<br/>(Every 60s: solve per-family optimal tau_S* from sample_rtt histograms)"]
+    L2["Layer 2: Drop-Oldest Ring-LIFO + 96-Bucket Knapsack-Bandit<br/>(Mark visited on pop + bang-per-buck UCB + revisit opportunity threshold)"]
+    L3["Layer 3: Metadata Staggered Hedging + Bayesian Optimal Stopping<br/>(Semaphore alignment + K0=2 hedge + queue-aware f_max(q_M))"]
+
+    L0 --> L1 --> L2 --> L3
+    L3 -. "Queue watermarks / success rate / attribution feedback" .-> L0
+    L3 -. "Delayed credit assignment (verified unique)" .-> L2
+```
+
+1. **Layer 0 (Macro Fluid + Kanban Balancing)**:
+   Model novelty depletion via $\nu(M_t) = \nu_\infty + (1 - \nu_\infty)(1 + M_t/\kappa)^{-\alpha}$. Use a demand-pull Kanban controller to scale `sample` concurrency $L_S$ upward when downstream queues are starved and CPU/RSS/UDP guardrails are green, and step down rapidly on backlog, high CPU, or UDP drops.
+2. **Layer 1 (Truncated Renewal-Reward Optimal Timeout)**:
+   For each address family $f \in \{\text{v4}, \text{v6}\}$, maximize effective responses per slot-second:
+   $$\tau_f^* = \arg\max_{\tau \in [\tau_{\min}, \tau_{\max}]} \frac{\hat{F}_f(\tau)}{\int_0^\tau (1 - \hat{F}_f(t))\,dt + c_{\text{overhead}}}$$
+   The optimum satisfies hazard rate = average yield $h_f(\tau_f^*) = \Phi_f(\tau_f^*)$, solved directly on the existing 35-bucket `LiveObservations::sample_rtt` histograms.
+3. **Layer 2 (Frontier Admission, Knapsack-Bandit & Revisit Threshold)**:
+   - Switch to **Drop-Oldest Ring-LIFO** (evict oldest front entry on overflow; write `visited_ips` on pop/dispatch rather than push);
+   - Partition candidates into 96 low-dimensional context buckets `(address_family, source_stage, id_prefix_4bit)` (< 16 KB), maintain discounted EWMA reward-per-slot-second $\hat{u}_c / \hat{w}_c$, and schedule via Discounted UCB with a 10% exploration floor;
+   - Gate `schedule_revisit` with an opportunity-cost threshold: admit only when shrinkage-estimated revisit yield per slot-second (using `res.num` and observed novelty) $\ge \Phi_{\text{fresh}}$.
+4. **Layer 3 (Metadata Staggered Hedging & Bayesian Optimal Stopping)**:
+   - Align $W_M \cdot \bar{K}_{\text{eff}} \approx L_{\text{tcp}}$ and move `get_peers_scrape` off the critical worker path (or make it toggleable);
+   - Replace simultaneous 4-way launch at $t=0$ with **Staggered Hedging** ($K_0=2$ initially, hedging after $\delta_h \approx 200\text{ ms}$ or immediate fast `Io` failure up to $K_{\max}=4$);
+   - Apply a hierarchical Beta-Bernoulli optimal stopping cap $f_{\max}(q_M)$ indexed by `metadata_queue` pressure (try more peers when starved; fail-fast on dead hashes when backlogged).
+
+---
+
+## 4. Phased Implementation Roadmap (All Gains Pending Validation)
+
+> Each item must land in an **isolated single-variable commit**. Every phase requires local unit tests + release build followed by progressive validation on `bench-host`.
+
+### Stage 0 (Observability Gate)
+- **Goal**: Capture fresh baselines (30m + 4h) with `--windows-jsonl` to calibrate P0–P3 parameters.
+- **Required measurements**:
+  - Per-family `sample_success_rtt_by_dht_family` histograms (calibrates $\tau_{\text{v4}}^*, \tau_{\text{v6}}^*$ and $c_{\text{overhead}}$);
+  - Per-stage true `inflight`, queue `current`, and `slot-seconds`;
+  - Read-only diagnostic: marginal metadata success rate by peer attempt index $k=1,2,\dots$ (calibrates $p(f)$ decay);
+  - Windowed process CPU peak, `udp_rcvbuf_errors_delta`, and peak FDs.
+- **Acceptance**: Zero throughput regression and bounded memory overhead.
+
+### Stage 1 / P0: Kanban Dynamic `sample_sem` + Per-Family Adaptive $\tau_S^*$
+- **Step P0a (Per-family static/adaptive sample timeout)**:
+  - Split `sample_infohashes_frontier` timeout by v4/v6 and enable bounded periodic adaptation (e.g., $[0.8\text{s}, 2.5\text{s}]$ with smoothing/hysteresis) from `sample_rtt`.
+  - Hypothesis (pending validation): Reclaims slot-seconds lost to dead nodes and raises `sample_ok/s` without triggering `udp_rcvbuf_errors`.
+- **Step P0b (Kanban dynamic sample concurrency)**:
+  - Replace static `sample_sem = 200` with a controlled dynamic permit budget (e.g., `[100, 600]`) driven by `hash_queue` / `metadata_queue` watermarks and CPU/UDP guardrails.
+  - Hypothesis (pending validation): Counters long-run $\nu(M_t)$ depletion starvation and sustains higher mid/late-run throughput.
+
+### Stage 2 / P1: `SampleFrontier` Drop-Oldest Ring-LIFO + Pop-Time `visited_ips`
+- **Changes** (`src/dhtcrawler/frontier.rs`):
+  - Evict oldest (`pop_front`) on full queue before `push_back`;
+  - Check `visited_ips.contains(ip)` (plus bounded in-queue dedup) on push, and record `visited_ips.add(ip)` only on `pop_batch`;
+  - Add `frontier_evicted_oldest` counter to preserve exact queue conservation in `observability_window`.
+- **Hypothesis (pending validation)**: Eliminates the ~4,032-entry stale bottom and 94% tick blind-drop window, lowering candidate age and improving alive/novel-hash rate.
+
+### Stage 3 / P2: Metadata Racing Overhaul & Bayesian Optimal Stopping
+- **Step P2a (Concurrency alignment + optional/async `get_peers_scrape`)**:
+  - Balance `metadata_workers` against `requester.semaphore` to remove 4× contention and `peer_busy`;
+  - Add an `enable_scrape` flag or move scrape off the critical worker path for crawl-only workloads.
+- **Step P2b (Staggered Hedging)**:
+  - Launch $K_0=2$ peers at $t=0$ and hedge after $\delta_h \approx 200\text{ ms}$ (or fast `Io` error) up to $K_{\max}=4$.
+- **Step P2c (Queue-aware optimal stopping $f_{\max}(q_M)$)**:
+  - Cap per-hash peer attempts and retries dynamically based on `metadata_queue` pressure so dead hashes stop burning the 15s job budget.
+- **Hypothesis (pending validation)**: Reduces `peer_timeout`, TCP SYN, and FD waste while increasing verified unique output per TCP slot-second.
+
+### Stage 4 / P3: Contextual Knapsack-Bandit Scheduling & Revisit Threshold
+- **Step P3a (Revisit opportunity-cost admission)**:
+  - Gate `schedule_revisit` using `res.num`, shrinkage-estimated novelty, and the $\Phi_{\text{fresh}}$ baseline.
+- **Step P3b (96-bucket Bang-per-Buck UCB scheduling)**:
+  - Maintain bounded EWMA (reward / slot-second) per `(family, source_stage, id_prefix_4bit)` bucket with a 10% exploration floor, automatically balancing IPv4/IPv6 share and keyspace diversity.
+- **Hypothesis (pending validation)**: Raises marginal novelty per sample and flattens the 24h long-run decay curve.
+
+### Stage 5 / P4 (Medium/Long-Term Extensions)
+- **Delayed credit assignment**: Upgrade Bandit rewards from intermediate `sample_hashes_new` to terminal **verified unique metadata** via `SourceObservations` (`source_generation`);
+- **Fast-path inbound priority**: Reserve a dedicated fast lane for high-conversion inbound `announce_peer` `direct_peer` events;
+- **End-to-end backpressure**: Extend fluid control to full-stack deployments (PostgreSQL write latency + HTTP API isolation).
+
+---
+
+## 5. Validation Gates, Protocol, and Rollback Rules
+
+All work must strictly follow [AGENTS.md](../AGENTS.md):
+
+1. **Environment isolation**: Build only on `build-host`; benchmark only on `bench-host` (1 vCPU / 512 MiB). Never run concurrent benches or kill an active long run; use uniquely numbered binaries and raw JSON/JSONL artifacts.
+2. **Pre-commit checks**:
+   ```bash
+   cargo test --lib
+   cargo build --release
+   ```
+3. **Progressive duration validation**:
+   - **120s**: Two consecutive passing runs required to claim stability;
+   - **660s $\to$ 1800s (30m) $\to$ 4h/5h $\to$ 24h** progression;
+   - **Hard regression gate**: Any optimization averaging below **`b57dc31` baseline 22.12 torrents/s** over 30 minutes (or materially regressing vs. the latest Phase 3 Step 1 reference) must be **reverted** and documented.
+4. **Bilingual doc sync**: Record every measured run in `docs/benchmark.md` / `docs/benchmark.en.md`, `docs/optimization-history.md` / `docs/optimization-history.en.md`, and `docs/index.md`.
+
+---
+
+## 6. Explicit Non-Goals
+
+- **No exact global POMDP or game-theoretic equilibrium solver**: The global DHT graph and dedup state are unobservable, and public-DHT observations provide no evidence of strategic adversarial equilibrium;
+- **No proxy-metric optimization**: Reducing `frontier_dropped_full`, lowering `sample_timeout_rate`, or increasing `sample_hashes_new` is never an end goal—only **exact unique metadata / s** under identical resource constraints counts;
+- **No bundled multi-variable changes**: P0–P3 must never be merged in one untested bundle; every change must remain independently attributable and revertible.

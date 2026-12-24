@@ -38,6 +38,7 @@ External services and scrapers consume the core HTTP API (with optional static `
 - [Documentation home](https://zerokaze420.github.io/bitmagnet-rs/)
 - [Performance testing](./docs/benchmark.en.md)
 - [Optimization history](./docs/optimization-history.en.md)
+- [Optimization roadmap](./docs/roadmap.en.md)
 - [Deployment & configuration](./docs/deployment.en.md)
 - [Contributing](./CONTRIBUTING.md)
 - [License](#license)
