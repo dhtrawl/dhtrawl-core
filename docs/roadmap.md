@@ -160,7 +160,31 @@ flowchart TD
 
 ---
 
-## 6. 明确的非目标（Non-Goals）
+## 6. 分支实现进展与 120s 短测探针记录（大测试待跑 / Large Runs Pending）
+
+当前分支 `docs/dht-optimization-roadmap` 已完成 **P0、P1、P2、P3（含 P4 延迟归因）与 Stage G 流体配平** 全部代码实现与 120 项单元测试（`cargo test --lib` 全部通过），并在远端机 `bench-host`（`107.172.148.221`，1 vCPU，`--duration-secs 120 --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30 --json`）完成了逐阶段 120s 短测探针验证：
+
+| 阶段 / Commit | 核心改动 | 120s 均速（unique/s） | Unique 总量 | CPU | 峰值 RSS | `sample_ok` 率 | `sample_hashes_new` | 背压暂停 | 原始 JSON 路径 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 基线 (`fdd7de5`) | 当前 `main` 基线对照 | 64.26 | 7,719 | 36.6% | 236.5 MiB | 50.0% | 82,371 | 12 | `/tmp/bench_rm0_base_120.json` |
+| P0 (`cdfe66e`) | 分族截断更新回报最优超时（收敛至 `803/864ms`）+ Kanban 并发控制 | 66.17 | 7,948 | 36.4% | 243.3 MiB | 50.6% | 82,394 | 12 | `/tmp/bench_rm1_p0_120.json` |
+| P1 (`da34098`) | 5s 年龄门控 Drop-Oldest Ring-LIFO + 弹出时写 `visited_ips`（`fresh_wait` p50/p95=24/128ms） | 63.48 | 7,630 | 36.7% | 240.1 MiB | 49.4% | 81,393 | 12 | `/tmp/bench_rm2_p1b_120.json` |
+| P2 (`774fade`) | `requester` 1600 对齐 + 800ms 有界 Scrape + 交错对冲 + 贝叶斯最优停止 + 低收益重试门控 | 85.08 | 10,217 | 47.6% | 246.6 MiB | 48.9% | 118,647 | 0 | `/tmp/bench_rm3_p2b_120.json` |
+| P3 (`8b8ada9`) | 32 桶分层 Ring-LIFO + 单位槽秒 UCB Bandit（5% 探索）+ Revisit 机会成本门槛 + P4 延迟归因 | 79.06 | 9,492 | 43.9% | 232.7 MiB | 58.7% | 125,039 | 7 | `/tmp/bench_rm4_p3b_120_1.json` |
+| P3c #1 (`2c69130`) | 全链路流体配平：`get_peers_workers` 850 → 1400 + 延迟归因权重 10.0（连续验证 #1） | **102.46** | **12,312** | 66.6% | 269.6 MiB | 57.3% | 140,605 | 0 | `/tmp/bench_rm5_full_120_1.json` |
+| P3c #2 (`2c69130`) | 同上（连续验证 #2，单 30s 窗峰值 116.2/s） | **100.38** | **12,056** | 67.6% | 266.8 MiB | 58.7% | 147,795 | 0 | `/tmp/bench_rm5_full_120_2.json` |
+
+**实测迭代修正记录**：
+- P1 初版无节制淘汰全量候选导致单核 CPU +3.1% 与 `udp_err=1158`，修正为 **5s 年龄门控 Ring-LIFO** 后 CPU 回到 36.7%、`udp_err=461` 且队首新鲜度控制在 24/128ms；
+- P3 初版 96 桶在 120s 短跑中冷启动过度探索低响应 IPv6/FindNode 桶，收敛为 **32 桶**（`2 来源类 × 2 地址族 × 8 keyspace 扇区`，单桶 128 槽 = 4,096 总容量）+ 5% 探索保底后，`sample_ok` 跃升至 58.7%、RSS 降至 232.7 MiB；
+- 解封 Stage M 与提升 Stage S 后，`get_peers`（850 workers）成为唯一 100% 满载瓶颈；扩容至 1,400 workers（共享单 UDP socket，零额外 FD）后连续两次 120s 探针分别达 **102.46 /s** 与 **100.38 /s**（+56%–59% vs 基线）。
+
+> [!NOTE]
+> 上述均为 120s 短测探针结果（`duplicate_torrents=0`），**尚未完成 660s / 30 分钟（1800s 回归门槛）/ 4 小时 / 24 小时长跑大测试（pending validation）**。合并回 `main` 前仍需按第 5 节执行完整大测试并将最终结果同步写入 `docs/benchmark*.md` 与 `docs/optimization-history*.md`。
+
+---
+
+## 7. 明确的非目标（Non-Goals）
 
 - **不实现全状态精确 POMDP 或博弈论均衡求解器**：全网 DHT 图与去重集合不可观测，且公网无策略性对抗证据，不在核心路径引入高内存/高 CPU 的重型模型；
 - **不以单指标局部最优替代终端目标**：减少 `frontier_dropped_full`、降低 `sample_timeout_rate` 或提高 `sample_hashes_new` 均不是最终目标，一切以同等约束下的 **exact unique metadata / s** 为准；

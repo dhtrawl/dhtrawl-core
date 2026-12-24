@@ -160,7 +160,31 @@ All work must strictly follow [AGENTS.md](../AGENTS.md):
 
 ---
 
-## 6. Explicit Non-Goals
+## 6. Branch Implementation Status & 120s Short-Probe Results (Large Runs Pending)
+
+Branch `docs/dht-optimization-roadmap` now implements **P0, P1, P2, P3 (including P4 delayed credit assignment), and Stage G fluid balancing** with 120 passing library unit tests (`cargo test --lib`). Progressive 120s short probes were executed on remote `bench-host` (`107.172.148.221`, 1 vCPU, `--duration-secs 120 --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30 --json`):
+
+| Stage / Commit | Key Change | 120s Avg (unique/s) | Unique Total | CPU | Peak RSS | `sample_ok` Rate | `sample_hashes_new` | Backpressure Pauses | Raw JSON Path |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Base (`fdd7de5`) | Current `main` baseline reference | 64.26 | 7,719 | 36.6% | 236.5 MiB | 50.0% | 82,371 | 12 | `/tmp/bench_rm0_base_120.json` |
+| P0 (`cdfe66e`) | Per-family Marginal-Value adaptive timeout (`803/864ms`) + Kanban concurrency | 66.17 | 7,948 | 36.4% | 243.3 MiB | 50.6% | 82,394 | 12 | `/tmp/bench_rm1_p0_120.json` |
+| P1 (`da34098`) | 5s age-gated Drop-Oldest Ring-LIFO + pop-time `visited_ips` (`fresh_wait` p50/p95=24/128ms) | 63.48 | 7,630 | 36.7% | 240.1 MiB | 49.4% | 81,393 | 12 | `/tmp/bench_rm2_p1b_120.json` |
+| P2 (`774fade`) | `requester` 1600 alignment + 800ms scrape cap + staggered hedging + Bayesian stopping + retry gate | 85.08 | 10,217 | 47.6% | 246.6 MiB | 48.9% | 118,647 | 0 | `/tmp/bench_rm3_p2b_120.json` |
+| P3 (`8b8ada9`) | 32-bucket Ring-LIFO + Bang-per-Buck UCB Bandit (5% floor) + revisit gate + P4 delayed credit | 79.06 | 9,492 | 43.9% | 232.7 MiB | 58.7% | 125,039 | 7 | `/tmp/bench_rm4_p3b_120_1.json` |
+| P3c #1 (`2c69130`) | Three-stage fluid balance: `get_peers_workers` 850 → 1400 + verified bonus 10.0 (consecutive #1) | **102.46** | **12,312** | 66.6% | 269.6 MiB | 57.3% | 140,605 | 0 | `/tmp/bench_rm5_full_120_1.json` |
+| P3c #2 (`2c69130`) | Same binary (consecutive #2; peak 30s window 116.2/s) | **100.38** | **12,056** | 67.6% | 266.8 MiB | 58.7% | 147,795 | 0 | `/tmp/bench_rm5_full_120_2.json` |
+
+**Empirical Refinements During Probing**:
+- Unthrottled Ring-LIFO overwrite in P1 added +3.1% CPU and raised `udp_err` to 1,158 under 10k/s arrival churn; gating eviction on **5s oldest-entry age** restored CPU to 36.7% and `udp_err` to 461 while bounding `fresh_wait` to 24/128ms.
+- 96 context buckets in P3 over-explored sparse `FindNode`/IPv6 buckets during 120s cold start; collapsing to **32 buckets** (`2 source classes × 2 families × 8 keyspace sectors`, 128 slots/bucket = 4,096 total) with a 5% floor lifted `sample_ok` to 58.7% and lowered peak RSS to 232.7 MiB.
+- Once Stage M was uncorked and Stage S yield jumped, `get_peers` (850 workers) became the sole 100%-saturated bottleneck; scaling `get_peers_workers` to 1,400 (shared single UDP socket, zero extra FDs) pushed consecutive 120s runs to **102.46 /s** and **100.38 /s** (+56%–59% over baseline).
+
+> [!NOTE]
+> All results above are 120s short probes (`duplicate_torrents=0`). **Full progressive validation (660s / 30m 1800s regression gate / 4h / 24h) is still pending** and must be completed before merging to `main` and updating `docs/benchmark*.md` / `docs/optimization-history*.md`.
+
+---
+
+## 7. Explicit Non-Goals
 
 - **No exact global POMDP or game-theoretic equilibrium solver**: The global DHT graph and dedup state are unobservable, and public-DHT observations provide no evidence of strategic adversarial equilibrium;
 - **No proxy-metric optimization**: Reducing `frontier_dropped_full`, lowering `sample_timeout_rate`, or increasing `sample_hashes_new` is never an end goal—only **exact unique metadata / s** under identical resource constraints counts;
