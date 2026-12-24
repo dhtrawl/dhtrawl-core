@@ -101,11 +101,12 @@ See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curv
     '54.92 Phase 2.5 30min',
     '50.91 Phase 2.5 4h',
     '55.31 Phase 3 Step 1 4h (IPv6+gp2s)',
-    '117.95 Phase 4 30min (4-layer control+balance)'
+    '117.95 Phase 4 30min (4-layer control+balance)',
+    '66.66 Phase 4 4h (959k unique)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -189,7 +190,10 @@ Implemented the four-layer control model from [roadmap.en.md](./roadmap.en.md) i
 - **P1 (`da34098`)**: Upgraded `SampleFrontier` to a 5s age-gated Drop-Oldest Ring-LIFO with pop-time `visited_ips` marking (eliminating ~4,032-entry bottom stagnation and false Bloom burns; 992k stale evictions over 30m, fresh wait p50/p95 = 24/128ms);
 - **P2 (`774fade`)**: Aligned `requester.semaphore` to 1,600 (eliminating 4× internal contention), bounded/toggleable 800ms `get_peers_scrape`, staggered metadata hedging ($K_0=1\text{–}2 \to K_{\max}=2\text{–}4$, 200ms hedge), queue-aware Bayesian optimal stopping $f_{\max}(q_M)$, and backlog-gated retry;
 - **P3 + P3c (`8b8ada9`, `2c69130`)**: Stratified 32-bucket Ring-LIFO + discounted Bang-per-Buck UCB Bandit (5% exploration floor + `SourceObservations` P4 delayed verified-unique credit assignment) + revisit opportunity-cost gate + `get_peers_workers` scaled to `140*scaling=1400` for full three-stage fluid balance;
-- **Results (remote 1 vCPU / Debian 13, `--allow-ipv6 --get-peers-timeout-ms 2000`)**: 120s ×2 **102.46 / 100.38 torrents/s** (+56%–59% vs 64.26 same-day baseline); **30-minute (1800s) average 117.95 torrents/s (212,319 unique, dup=0, 5.33× `b57dc31` 22.12 regression gate, 2.15× Phase 2.5's 54.92)** with zero decay across all six 5-minute buckets (`114.3→121.6→115.4→119.9→121.9→112.8`), CPU avg 63.18% (window peak 78.44%), RSS 240.0 / peak 273.0 MiB, `backpressure_pause=0`, `hash_queue_dropped=0`, `peer_busy=0`, `sample_ok=55.92%`, `new_ratio=82.81%`, first 2 peer attempts winning 77.5% of metadata (host `udp_rcvbuf_errors_delta=61,035`, ~33.9/s). Raw files on remote host: `/tmp/bench_rm5_full_1800_summary.json`, `/tmp/bench_rm5_full_1800.jsonl`; 4h/24h long runs pending validation.
+- **Results (remote 1 vCPU / Debian 13, `--allow-ipv6 --get-peers-timeout-ms 2000`)**:
+  - **120s ×2**: **102.46 / 100.38 torrents/s** (+56%–59% vs 64.26 same-day baseline);
+  - **30-minute (1800s)**: **117.95 torrents/s** (212,319 unique, dup=0, 5.33× `b57dc31` 22.12 regression gate, 2.15× Phase 2.5's 54.92), flat across all six 5-minute buckets (`114.3→121.6→115.4→119.9→121.9→112.8`), avg CPU 63.18% (window peak 78.44%), peak RSS 273.0 MiB;
+  - **4-hour (14400s)**: **66.66 torrents/s (959,927 unique, dup=0, +20.5% vs Phase 3 Step 1's 55.31, 5.20× v0.2.12)**, hourly `102.76→59.12→54.70→50.77`, last 5m **51.84 torrents/s** (+18.7% vs Phase 3 Step 1's 43.68), avg CPU only **35.24%** (less than half of Phase 3 Step 1's 76.6%, 2.6× unique per CPU-second), peak RSS 312.3 MiB, `backpressure_pause=0`, `hash_queue_dropped=0`, `peer_busy=0`, zero Bloom rotations, Kanban auto-scaling from `100` to `210` in hours 2–4 (first 2 peer attempts winning 79.4% of metadata; host `udp_rcvbuf_errors_delta=99,129`). Compact series: `docs/data/phase4-4h.json`; 24h long run pending validation.
 
 ## Ineffective and rollback directions
 

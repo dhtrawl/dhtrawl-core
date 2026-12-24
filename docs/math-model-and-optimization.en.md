@@ -213,12 +213,13 @@ Validated on remote `bench-host` (`107.172.148.221`, 1 vCPU / Debian 13, `scalin
 
 1. **Layer 1 Theorem 1 confirmed**: Baseline `sample_rtt` measured p50=192ms, p95=384ms (99.5% $\le 512\text{ ms}$). The online solver converged smoothly from `2000ms` to **`769ms / 769ms`** (`v4/v6`) while `sample_ok` rose from 50.0% to **55.92%** (jointly with Bandit).
 2. **Layer 2 confirmed**: 5s age-gated 32-bucket Ring-LIFO bounded `fresh_wait` to **p50=24ms / p95=128ms** with 992,349 stale evictions over 30m and zero false Bloom burns; Bandit + delayed credit held 30m `sample_hashes_new` novelty at **82.81%** (1,923,380 / 2,322,544), while the revisit gate filtered 4,604 low-yield candidates.
-3. **Layer 3 Bayesian decay confirmed**: Over 30m (212,319 verified unique torrents), empirical wins by peer attempt index were:
+3. **Layer 3 Bayesian decay confirmed**: Over 4h (959,927 verified unique torrents), empirical wins by peer attempt index were:
 
-   $$[130{,}384,\; 42{,}893,\; 18{,}309,\; 11{,}101,\; 6{,}832,\; 4{,}943,\; 3{,}203,\; 5{,}888\text{ (8+)}]$$
+   $$[603{,}942,\; 200{,}888,\; 79{,}915,\; 47{,}064,\; 27{,}501,\; 18{,}844,\; 12{,}790,\; 22{,}113\text{ (8+)}]$$
 
-   Attempt 1 won **58.3%**, attempts 1–2 won **77.5%**, and attempts 1–4 won **90.7%**, closely tracking hierarchical Beta-Bernoulli decay, with `peer_busy = 0`, `backpressure_pause = 0`, and `early_stop = 40,583`.
-4. **End-to-end throughput**:
+   Attempt 1 won **59.6%**, attempts 1–2 won **79.4%**, and attempts 1–4 won **92.0%**, closely tracking hierarchical Beta-Bernoulli decay, with `peer_busy = 0`, `backpressure_pause = 0`, and `early_stop = 127,625`.
+4. **End-to-end throughput & long-run validation**:
    - **120s ×2**: `64.26 /s` baseline → **`102.46 /s` & `100.38 /s`** (+56%–59%);
    - **30-minute (1800s)**: **`117.95 torrents/s`** (`212,319 unique`, `dup=0`, **5.33×** `b57dc31` 22.12 regression gate, **2.15×** Phase 2.5's 54.92), flat across all six 5-minute buckets (`114.3→121.6→115.4→119.9→121.9→112.8`), avg CPU 63.18% / peak 78.44%, peak RSS 273.0 MiB;
-   - **4h / 24h long runs**: In progress / pending validation to verify long-horizon Kanban scaling under $\nu(M_t)$ depletion and host `udp_rcvbuf_errors_delta` bounds.
+   - **4-hour (14400s)**: **`66.66 torrents/s`** (`959,927 unique`, `dup=0`, **+20.5%** vs Phase 3 Step 1's `55.31/s`, **5.20×** v0.2.12), hourly `102.8→59.1→54.7→50.8`, last 5m **`51.84 /s`** (+18.7% vs Phase 3 Step 1's `43.68/s`), avg CPU only **35.24%** (2.6× unique per CPU-second), peak RSS 312.3 MiB; as $\nu(M_t)$ declined, Kanban automatically scaled `sample` concurrency upward `100 → 130 → 170 → 210` as predicted by the fluid model;
+   - **24h long run & Phase 4.1**: Pending validation; hours 2–4 left 70% CPU idle because Kanban's strict `udp_drop_delta > 0` trigger braked on single-packet host UDP drops, pointing to a drop-rate threshold as the next high-leverage gain.

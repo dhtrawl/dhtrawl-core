@@ -101,11 +101,12 @@
     '54.92 Phase 2.5 30min',
     '50.91 Phase 2.5 4h',
     '55.31 Phase 3 Step 1 4h (IPv6+gp2s)',
-    '117.95 Phase 4 30min (四层控制+流体配平)'
+    '117.95 Phase 4 30min (四层控制+流体配平)',
+    '66.66 Phase 4 4h (959k unique)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -189,7 +190,10 @@
 - **P1（`da34098`）**：`SampleFrontier` 升级为 5s 年龄门控 Drop-Oldest Ring-LIFO，并将 `visited_ips` 写入延迟至 `pop_batch`（消除栈底 4,032 死木与 Bloom 误烧，淘汰 992k 老化条目，队首等待 p50/p95 降至 24/128ms）；
 - **P2（`774fade`）**：`requester.semaphore` 扩容至 1,600 消除 4× 内部排队、800ms 有界/可选 `get_peers_scrape`、Metadata 交错对冲（$K_0=1\text{–}2 \to K_{\max}=2\text{–}4$，200ms hedge）+ 队列感知贝叶斯最优停止 $f_{\max}(q_M)$ + 低收益重试门控；
 - **P3 + P3c（`8b8ada9`、`2c69130`）**：32 桶分层 Ring-LIFO + 折扣单位槽秒 UCB Bandit（5% 探索保底 + `SourceObservations` P4 延迟 verified-unique 归因奖励）+ Revisit 机会成本门槛过滤 + `get_peers_workers` 扩容至 `140*scaling=1400` 完成三阶段流体配平；
-- **实测（远端 1 vCPU / Debian 13，`--allow-ipv6 --get-peers-timeout-ms 2000`）**：120s ×2 **102.46 / 100.38 条/s**（同期基线 64.26 → +56%–59%）；**30 分钟（1800s）均速 117.95 条/s（212,319 unique，dup=0，5.33× `b57dc31` 22.12 回归门槛，2.15× Phase 2.5 54.92）**，六个 5 分钟分桶全程无衰减（`114.3→121.6→115.4→119.9→121.9→112.8`），CPU 均值 63.18%（窗口峰值 78.44%），RSS 240.0 / 峰值 273.0 MiB，`backpressure_pause=0`，`hash_queue_dropped=0`，`peer_busy=0`，`sample_ok=55.92%`，`new_ratio=82.81%`，前 2 个 peer 贡献 77.5% metadata 成功（主机 `udp_rcvbuf_errors_delta=61,035`，约 33.9/s）。原始文件：远端 `/tmp/bench_rm5_full_1800_summary.json`、`/tmp/bench_rm5_full_1800.jsonl`；4h/24h 长跑待验证。
+- **实测（远端 1 vCPU / Debian 13，`--allow-ipv6 --get-peers-timeout-ms 2000`）**：
+  - **120s ×2**：**102.46 / 100.38 条/s**（同期基线 64.26 → +56%–59%）；
+  - **30 分钟（1800s）**：**117.95 条/s**（212,319 unique，dup=0，5.33× `b57dc31` 22.12 回归门槛，2.15× Phase 2.5 54.92），六个 5 分钟分桶全程无衰减（`114.3→121.6→115.4→119.9→121.9→112.8`），CPU 均值 63.18%（窗口峰值 78.44%），峰值 RSS 273.0 MiB；
+  - **4 小时（14400s）**：**66.66 条/s（959,927 unique，dup=0，+20.5% vs Phase 3 Step 1 55.31，5.20× v0.2.12）**，逐小时 `102.76→59.12→54.70→50.77`，末 5 分钟 **51.84 条/s**（+18.7% vs Phase 3 Step 1 43.68），CPU 均值仅 **35.24%**（不到 Phase 3 Step 1 76.6% 的一半，单位 CPU 产出 2.6×），峰值 RSS 312.3 MiB，`backpressure_pause=0`、`hash_queue_dropped=0`、`peer_busy=0`、三次 Bloom 轮换均为 0，Kanban 在 2–4h 自动从 `100` 扩至 `210`（前 2 个 peer 贡献 79.4% metadata 成功；主机 `udp_rcvbuf_errors_delta=99,129`）。紧凑数据：`docs/data/phase4-4h.json`；24h 超长跑待验证。
 
 ## 无效与回退方向
 
