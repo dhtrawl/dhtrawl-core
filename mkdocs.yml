@@ -1,0 +1,89 @@
+site_name: dhtrawl Documentation
+site_description: High-performance Rust DHT crawler, raw data core, contracts, mathematical model, and benchmarks
+repo_url: https://github.com/dhtrawl/dhtrawl-core
+repo_name: dhtrawl/dhtrawl-core
+docs_dir: docs
+use_directory_urls: false
+
+exclude_docs: |
+  _config.yml
+
+theme:
+  name: material
+  language: zh
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: blue grey
+      accent: light blue
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: blue grey
+      accent: light blue
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+nav:
+  - 首页 / Home: index.md
+  - 性能与优化 / Benchmarks:
+      - 性能测试 (中文): benchmark.md
+      - Performance Testing (EN): benchmark.en.md
+      - 优化历程 (中文): optimization-history.md
+      - Optimization History (EN): optimization-history.en.md
+      - 优化路线图 (中文): roadmap.md
+      - Optimization Roadmap (EN): roadmap.en.md
+  - 数学与观测 / Math & Observability:
+      - 数学建模与近似最优方法 (中文): math-model-and-optimization.md
+      - Mathematical Model & Control (EN): math-model-and-optimization.en.md
+      - 可观测性数学定义 (中文): observability-math.md
+      - Observability Math (EN): observability-math.en.md
+  - 架构与契约 / Contracts:
+      - 架构契约 (中文): contracts/architecture.md
+      - Architecture (EN): contracts/architecture.en.md
+      - 爬虫核心契约 (中文): contracts/crawler-core.md
+      - Crawler Core (EN): contracts/crawler-core.en.md
+      - 数据库契约 (中文): contracts/database.md
+      - Database (EN): contracts/database.en.md
+      - Core API 契约 (中文): contracts/core-api.md
+      - Core API (EN): contracts/core-api.en.md
+  - 部署 / Deployment:
+      - 部署与配置 (中文): deployment.md
+      - Deployment (EN): deployment.en.md
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - toc:
+      permalink: true
+
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js
+  - https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js
+  - javascripts/katex.js
+
+extra_css:
+  - https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css

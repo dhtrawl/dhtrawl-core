@@ -100,7 +100,8 @@ flowchart LR
 #### 1. 三级串联流体上界
 系统在时刻 $t$ 的有效稳态精确去重吞吐率受限于三阶段处理能力与主机硬资源中的最小项：
 
-$$\Theta(t) = \min\!\Big(
+$$
+\Theta(t) = \min\!\Big(
 \underbrace{\mu_{S,\text{ok}}(L_S,\tau_S)\cdot Y_S \cdot \nu(M_t) \cdot q_G \cdot q_M}_{\text{Stage S：发现与采样供给}},
 \;\;
 \underbrace{\frac{L_G}{\bar{W}_G(\tau_G)}\cdot \frac{q_G q_M}{r_G}}_{\text{Stage G：get\_peers 能力}},
@@ -110,7 +111,8 @@ $$\Theta(t) = \min\!\Big(
 \underbrace{\frac{C_{\text{cpu}}^{\max}}{\sum_r \alpha_r c_r^{\text{cpu}}}}_{\text{CPU 约束}},
 \;\;
 \underbrace{\frac{B_{\text{udp}}^{\max}}{\sum_r \alpha_r}}_{\text{UDP/FD 约束}}
-\Big)$$
+\Big)
+$$
 
 其中**物种发现耗尽函数**（Gamma-Poisson 流行度混合 + Churn 稳态新发底噪）满足：
 
@@ -119,11 +121,14 @@ $$\nu(M_t) = \nu_\infty + (1 - \nu_\infty)\left(1 + \frac{M_t}{\kappa}\right)^{-
 #### 2. 最优流体配平与 Kanban 控制律
 - **结构配平**：当 Stage M 与 Stage S 解封后，需按各阶段槽位吞吐比对齐工作池规模——`requester.semaphore` 扩容至 `160*scaling`（1,600）以匹配 850 个 `metadata_workers` 的交错对冲并发，共享单 UDP socket 的 `get_peers_workers` 扩容至 `140*scaling`（1,400）以承接上游新 hash 供给。
 - **动态 Kanban 控制律**（每 5s 更新 `sample` 并发目标 $L_S \in [L_{\min}, L_{\max}]=[100, 600]$）：
-  $$L_S \leftarrow \begin{cases}
+
+  $$
+  L_S \leftarrow \begin{cases}
   \min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land \text{CPU} \le 78\% \land \Delta\text{udp\_drop}=0 \land I_S \ge 0.75\,L_S \\
   \max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \Delta\text{udp\_drop} > 0 \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
   L_S & \text{死区保持}
-  \end{cases}$$
+  \end{cases}
+  $$
 
 ---
 
@@ -206,13 +211,13 @@ $$p(f) < \lambda_M(u_m)\cdot \bar{w}_{\text{peer}} \implies \text{停止尝试�
 
 | 数学层 / 算法模块 | 核心公式 / 参数 | 源码位置 | 可选 A/B 开关 |
 |---|---|---|---|
-| **Layer 0**：Kanban 动态采样并发 | $L_S \in [100, 600]$，5s 周期，CPU/UDP/队列护栏 | [control.rs](../src/dhtcrawler/control.rs) (`KanbanSampleController`)、[crawler.rs](../src/dhtcrawler/crawler.rs) | `--no-kanban-sample` |
-| **Layer 0**：三阶段流体并发配平 | `requester=1600`，`get_peers_workers=1400` | [crawler.rs](../src/dhtcrawler/crawler.rs) (`Crawler::bind`, `spawn_get_peers_workers`) | `--scaling-factor` |
-| **Layer 1**：截断更新回报最优超时 | $h_f(\tau_f^*)=\Phi_f(\tau_f^*)$，15s 离散直方图求解，$[768, 2500]\text{ ms}$ | [control.rs](../src/dhtcrawler/control.rs) (`AdaptiveSampleTimeout`, `solve_optimal_timeout_ms`)、[observation.rs](../src/dhtcrawler/observation.rs) | `--no-adaptive-sample-timeout`、`--frontier-sample-timeout-v6-ms` |
-| **Layer 2**：32 桶年龄门控 Ring-LIFO | 5s 老化淘汰 + 弹出时写 `visited_ips` | [frontier.rs](../src/dhtcrawler/frontier.rs) (`SampleFrontier`) | `--frontier-fifo`、`--frontier-queue-cap` |
-| **Layer 2**：32 桶 Knapsack-Bandit + P4 延迟归因 | $\gamma=0.995$，$\beta=1.0$，5% 探索，$B_{\text{verified}}=10.0$ | [control.rs](../src/dhtcrawler/control.rs) (`BanditScheduler`)、[observation.rs](../src/dhtcrawler/observation.rs) (`SourceObservations::success`) | `--no-bandit` |
-| **Layer 2**：Revisit 机会成本门槛 | $\text{revisit\_yield} \ge 0.85\,\Phi_{\text{fresh}}$ | [control.rs](../src/dhtcrawler/control.rs) (`should_schedule_revisit`)、[crawler.rs](../src/dhtcrawler/crawler.rs) | `--no-revisit-gate` |
-| **Layer 3**：交错对冲 + 贝叶斯最优停止 + 有界 Scrape | $K_0=1\text{–}2 \to K_{\max}=2\text{–}4$，$\delta_h=200\text{ ms}$，$f_{\max}\in\{3,6,10\}$，Scrape 800ms 上限 | [control.rs](../src/dhtcrawler/control.rs) (`metadata_race_plan`)、[crawler.rs](../src/dhtcrawler/crawler.rs) (`fetch_metadata_request`) | `--no-metadata-adaptive-race`、`--no-scrape` |
+| **Layer 0**：Kanban 动态采样并发 | $L_S \in [100, 600]$，5s 周期，CPU/UDP/队列护栏 | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`KanbanSampleController`)、[crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-kanban-sample` |
+| **Layer 0**：三阶段流体并发配平 | `requester=1600`，`get_peers_workers=1400` | [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`Crawler::bind`, `spawn_get_peers_workers`) | `--scaling-factor` |
+| **Layer 1**：截断更新回报最优超时 | $h_f(\tau_f^*)=\Phi_f(\tau_f^*)$，15s 离散直方图求解，$[768, 2500]\text{ ms}$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`AdaptiveSampleTimeout`, `solve_optimal_timeout_ms`)、[observation.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/observation.rs) | `--no-adaptive-sample-timeout`、`--frontier-sample-timeout-v6-ms` |
+| **Layer 2**：32 桶年龄门控 Ring-LIFO | 5s 老化淘汰 + 弹出时写 `visited_ips` | [frontier.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/frontier.rs) (`SampleFrontier`) | `--frontier-fifo`、`--frontier-queue-cap` |
+| **Layer 2**：32 桶 Knapsack-Bandit + P4 延迟归因 | $\gamma=0.995$，$\beta=1.0$，5% 探索，$B_{\text{verified}}=10.0$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`BanditScheduler`)、[observation.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/observation.rs) (`SourceObservations::success`) | `--no-bandit` |
+| **Layer 2**：Revisit 机会成本门槛 | $\text{revisit\_yield} \ge 0.85\,\Phi_{\text{fresh}}$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`should_schedule_revisit`)、[crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-revisit-gate` |
+| **Layer 3**：交错对冲 + 贝叶斯最优停止 + 有界 Scrape | $K_0=1\text{–}2 \to K_{\max}=2\text{–}4$，$\delta_h=200\text{ ms}$，$f_{\max}\in\{3,6,10\}$，Scrape 800ms 上限 | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`metadata_race_plan`)、[crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`fetch_metadata_request`) | `--no-metadata-adaptive-race`、`--no-scrape` |
 
 ---
 
@@ -223,7 +228,9 @@ $$p(f) < \lambda_M(u_m)\cdot \bar{w}_{\text{peer}} \implies \text{停止尝试�
 1. **Layer 1 定理 1 实测印证**：基线实测 `sample_rtt` p50=192ms、p95=384ms（99.5% $\le 512\text{ ms}$）；启用在线求解器后，$\tau_{\text{v4}}^*, \tau_{\text{v6}}^*$ 自动从 `2000ms` 平稳收敛至 **`769ms / 769ms`**，且 `sample_ok` 率不降反升（配合 Bandit 从 50.0% 升至 **55.92%**）。
 2. **Layer 2 实测印证**：5s 年龄门控 32 桶 Ring-LIFO 将 `fresh_wait` 压至 **p50=24ms / p95=128ms**，30 分钟内干净淘汰 992,349 条老化队首而不误烧 Bloom；Bandit + 延迟归因使 30 分钟 `sample_hashes_new` 新率维持在 **82.81%**（1,923,380 / 2,322,544），Revisit 门槛过滤了 4,604 个低产出重访节点。
 3. **Layer 3 贝叶斯递减曲线实测印证**：30 分钟 212,319 条成功 metadata 按 peer 尝试序号的真实分布为：
+
    $$[130{,}384,\; 42{,}893,\; 18{,}309,\; 11{,}101,\; 6{,}832,\; 4{,}943,\; 3{,}203,\; 5{,}888\text{ (8+)}]$$
+
    第 1 次尝试贡献 **58.3%**，前 2 次合计贡献 **77.5%**，前 4 次贡献 **90.7%**，与分层 Beta-Bernoulli 递减模型高度吻合；`peer_busy = 0`、`backpressure_pause = 0`、`early_stop = 40,583`。
 4. **端到端吞吐结果**：
    - **120s ×2**：基线 `64.26 /s` → **`102.46 /s` & `100.38 /s`**（+56%–59%）；

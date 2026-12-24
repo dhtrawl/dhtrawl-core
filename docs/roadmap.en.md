@@ -31,7 +31,9 @@ Combining the 12h counters with the current implementation (`src/dhtcrawler/craw
 - Code limits: `sample_sem = clamp(20 * scaling, 32, 200) = 200`; `frontier_sample_timeout` $\tau_S = 2.0\text{ s}$.
 - 12h measurements: `sample_dispatched_total = 5,808,768` (134.5/s), `sample_fail_timeout = 3,939,771` (67.82%), `sample_ok = 1,813,469` (42.0/s).
 - **Sample-path Little's Law lower bound**: Timeout requests alone lock up at least:
+
   $$\bar{I}_{S,\text{timeout}} \ge \frac{3{,}939{,}771 \times 2.0}{43{,}200.0015} = \mathbf{182.40\text{ / }200\text{ (91.20\%)}}$$
+
   Adding $43.26\text{ /s}$ responding requests (6.5–15.1 permits at 0.15–0.35s RTT) puts `sample_sem` utilization at **94.4%–98.8%** (consistent with the 187/200 in-flight residual at termination).
 - **Downstream headroom**:
   - `get_peers` (850 workers): 586.4/s total (74.1/s fails $\le 148$ workers at 2s; 512.3/s ok $\approx 128$ workers at 0.25s) $\implies$ only **~32.5%** utilized;
@@ -77,7 +79,9 @@ flowchart TD
    Model novelty depletion via $\nu(M_t) = \nu_\infty + (1 - \nu_\infty)(1 + M_t/\kappa)^{-\alpha}$. Use a demand-pull Kanban controller to scale `sample` concurrency $L_S$ upward when downstream queues are starved and CPU/RSS/UDP guardrails are green, and step down rapidly on backlog, high CPU, or UDP drops.
 2. **Layer 1 (Truncated Renewal-Reward Optimal Timeout)**:
    For each address family $f \in \{\text{v4}, \text{v6}\}$, maximize effective responses per slot-second:
+
    $$\tau_f^* = \arg\max_{\tau \in [\tau_{\min}, \tau_{\max}]} \frac{\hat{F}_f(\tau)}{\int_0^\tau (1 - \hat{F}_f(t))\,dt + c_{\text{overhead}}}$$
+
    The optimum satisfies hazard rate = average yield $h_f(\tau_f^*) = \Phi_f(\tau_f^*)$, solved directly on the existing 35-bucket `LiveObservations::sample_rtt` histograms.
 3. **Layer 2 (Frontier Admission, Knapsack-Bandit & Revisit Threshold)**:
    - Switch to **Drop-Oldest Ring-LIFO** (evict oldest front entry on overflow; write `visited_ips` on pop/dispatch rather than push);
@@ -144,7 +148,7 @@ flowchart TD
 
 ## 5. Validation Gates, Protocol, and Rollback Rules
 
-All work must strictly follow [AGENTS.md](../AGENTS.md):
+All work must strictly follow [AGENTS.md](https://github.com/dhtrawl/dhtrawl-core/blob/main/AGENTS.md):
 
 1. **Environment isolation**: Build only on `build-host`; benchmark only on `bench-host` (1 vCPU / 512 MiB). Never run concurrent benches or kill an active long run; use uniquely numbered binaries and raw JSON/JSONL artifacts.
 2. **Pre-commit checks**:

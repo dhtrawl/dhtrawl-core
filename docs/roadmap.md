@@ -31,7 +31,9 @@
 - 源码上限：`sample_sem` = `clamp(20 * scaling, 32, 200)` = **200**，`frontier_sample_timeout` $\tau_S = 2.0\text{ s}$。
 - 12h 实测：`sample_dispatched_total = 5,808,768`（134.5/s），`sample_fail_timeout = 3,939,771`（67.82%），`sample_ok = 1,813,469`（42.0/s）。
 - **样本路径 Little 定律下界**：仅超时请求占用的平均槽位即达：
+
   $$\bar{I}_{S,\text{timeout}} \ge \frac{3{,}939{,}771 \times 2.0}{43{,}200.0015} = \mathbf{182.40\text{ / }200\text{（91.20\%）}}$$
+
   加上 $43.26\text{ /s}$ 的响应请求（按常规 RTT 0.15–0.35s 计占 6.5–15.1 槽），`sample_sem` 实际利用率达 **94.4%–98.8%**（终止瞬时在途残差 187/200 亦印证此点）。
 - **对比下游余量**：
   - `get_peers`（850 workers）：总速率 586.4/s，失败 74.1/s（按 2s 计 $\le 148$ 槽）+ 成功 512.3/s（按 0.25s 计 $\approx 128$ 槽），利用率仅约 **32.5%**；
@@ -77,7 +79,9 @@ flowchart TD
    以物种耗尽模型 $\nu(M_t) = \nu_\infty + (1 - \nu_\infty)(1 + M_t/\kappa)^{-\alpha}$ 刻画上游供给衰减；通过需求拉动控制器动态调整 `sample` 并发上限 $L_S$，在下行队列饥饿且 CPU/RSS/UDP 护栏全绿时逐步增容，在队列积压、CPU 过载或出现 UDP 丢包时快速回退。
 2. **Layer 1（截断更新回报最优超时）**：
    对每个地址族 $f \in \{\text{v4}, \text{v6}\}$，最大化单位槽秒有效响应率：
+
    $$\tau_f^* = \arg\max_{\tau \in [\tau_{\min}, \tau_{\max}]} \frac{\hat{F}_f(\tau)}{\int_0^\tau (1 - \hat{F}_f(t))\,dt + c_{\text{overhead}}}$$
+
    最优解满足风险率等于均值回报率 $h_f(\tau_f^*) = \Phi_f(\tau_f^*)$，直接基于 `LiveObservations::sample_rtt` 的 35 桶直方图在线离散求解。
 3. **Layer 2（Frontier 准入、背包 Bandit 与 Revisit 门槛）**：
    - 改为 **Drop-Oldest Ring-LIFO**（满队淘汰最老队首、弹出派发时才写入 `visited_ips`）；
@@ -144,7 +148,7 @@ flowchart TD
 
 ## 5. 实验纪律、验收门槛与回退准则
 
-所有阶段严格遵守 [AGENTS.md](../AGENTS.md)：
+所有阶段严格遵守 [AGENTS.md](https://github.com/dhtrawl/dhtrawl-core/blob/main/AGENTS.md)：
 
 1. **环境隔离**：仅在 `build-host` 构建，仅在 `bench-host`（1 vCPU / 512 MiB）运行性能测试；不并发跑多个 bench，不覆盖或 kill 正在运行的长测，逐次使用独立编号二进制与原始 JSON/JSONL。
 2. **提交前必检**：

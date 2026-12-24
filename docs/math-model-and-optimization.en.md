@@ -94,7 +94,8 @@ flowchart LR
 #### 1. Three-Stage Tandem Fluid Throughput Bound
 Instantaneous exact-unique throughput is governed by the tightest stage or host resource:
 
-$$\Theta(t) = \min\!\Big(
+$$
+\Theta(t) = \min\!\Big(
 \underbrace{\mu_{S,\text{ok}}(L_S,\tau_S)\cdot Y_S \cdot \nu(M_t) \cdot q_G \cdot q_M}_{\text{Stage S: Discovery supply}},
 \;\;
 \underbrace{\frac{L_G}{\bar{W}_G(\tau_G)}\cdot \frac{q_G q_M}{r_G}}_{\text{Stage G: get\_peers capacity}},
@@ -104,7 +105,8 @@ $$\Theta(t) = \min\!\Big(
 \underbrace{\frac{C_{\text{cpu}}^{\max}}{\sum_r \alpha_r c_r^{\text{cpu}}}}_{\text{CPU bound}},
 \;\;
 \underbrace{\frac{B_{\text{udp}}^{\max}}{\sum_r \alpha_r}}_{\text{UDP/FD bound}}
-\Big)$$
+\Big)
+$$
 
 with **species-discovery novelty depletion** (Gamma-Poisson popularity mixture plus churn birth floor):
 
@@ -113,11 +115,14 @@ $$\nu(M_t) = \nu_\infty + (1 - \nu_\infty)\left(1 + \frac{M_t}{\kappa}\right)^{-
 #### 2. Structural Fluid Balance & Kanban Law
 - **Structural balance**: Align `requester.semaphore` to `160*scaling` (1,600) to serve 850 `metadata_workers` under staggered hedging without internal queuing, and scale `get_peers_workers` to `140*scaling` (1,400, sharing the single UDP socket with zero extra FDs) to absorb uncorked Stage S supply.
 - **Dynamic Kanban controller** (updates `sample` target $L_S \in [100, 600]$ every 5s):
-  $$L_S \leftarrow \begin{cases}
+
+  $$
+  L_S \leftarrow \begin{cases}
   \min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land \text{CPU} \le 78\% \land \Delta\text{udp\_drop}=0 \land I_S \ge 0.75\,L_S \\
   \max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \Delta\text{udp\_drop} > 0 \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
   L_S & \text{deadband hold}
-  \end{cases}$$
+  \end{cases}
+  $$
 
 ---
 
@@ -192,13 +197,13 @@ Replace simultaneous 4-way TCP launches at $t=0$ with initial width $K_0 \in \{1
 
 | Layer / Component | Core Formula / Parameters | Source Location | A/B CLI Flags |
 |---|---|---|---|
-| **Layer 0**: Kanban sample concurrency | $L_S \in [100, 600]$, 5s tick, CPU/UDP/queue guardrails | [control.rs](../src/dhtcrawler/control.rs) (`KanbanSampleController`), [crawler.rs](../src/dhtcrawler/crawler.rs) | `--no-kanban-sample` |
-| **Layer 0**: Three-stage fluid balance | `requester=1600`, `get_peers_workers=1400` | [crawler.rs](../src/dhtcrawler/crawler.rs) (`Crawler::bind`, `spawn_get_peers_workers`) | `--scaling-factor` |
-| **Layer 1**: Renewal-Reward optimal timeout | $h_f(\tau_f^*)=\Phi_f(\tau_f^*)$, 15s histogram solve, $[768, 2500]\text{ ms}$ | [control.rs](../src/dhtcrawler/control.rs) (`AdaptiveSampleTimeout`, `solve_optimal_timeout_ms`), [observation.rs](../src/dhtcrawler/observation.rs) | `--no-adaptive-sample-timeout`, `--frontier-sample-timeout-v6-ms` |
-| **Layer 2**: 32-bucket age-gated Ring-LIFO | 5s eviction age + pop-time `visited_ips` | [frontier.rs](../src/dhtcrawler/frontier.rs) (`SampleFrontier`) | `--frontier-fifo`, `--frontier-queue-cap` |
-| **Layer 2**: 32-bucket Knapsack-Bandit + P4 credit | $\gamma=0.995$, $\beta=1.0$, 5% floor, $B_{\text{verified}}=10.0$ | [control.rs](../src/dhtcrawler/control.rs) (`BanditScheduler`), [observation.rs](../src/dhtcrawler/observation.rs) (`SourceObservations::success`) | `--no-bandit` |
-| **Layer 2**: Revisit opportunity-cost gate | $\text{revisit\_yield} \ge 0.85\,\Phi_{\text{fresh}}$ | [control.rs](../src/dhtcrawler/control.rs) (`should_schedule_revisit`), [crawler.rs](../src/dhtcrawler/crawler.rs) | `--no-revisit-gate` |
-| **Layer 3**: Staggered hedging + optimal stopping + bounded scrape | $K_0=1\text{–}2 \to K_{\max}=2\text{–}4$, $\delta_h=200\text{ ms}$, $f_{\max}\in\{3,6,10\}$, 800ms scrape cap | [control.rs](../src/dhtcrawler/control.rs) (`metadata_race_plan`), [crawler.rs](../src/dhtcrawler/crawler.rs) (`fetch_metadata_request`) | `--no-metadata-adaptive-race`, `--no-scrape` |
+| **Layer 0**: Kanban sample concurrency | $L_S \in [100, 600]$, 5s tick, CPU/UDP/queue guardrails | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`KanbanSampleController`), [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-kanban-sample` |
+| **Layer 0**: Three-stage fluid balance | `requester=1600`, `get_peers_workers=1400` | [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`Crawler::bind`, `spawn_get_peers_workers`) | `--scaling-factor` |
+| **Layer 1**: Renewal-Reward optimal timeout | $h_f(\tau_f^*)=\Phi_f(\tau_f^*)$, 15s histogram solve, $[768, 2500]\text{ ms}$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`AdaptiveSampleTimeout`, `solve_optimal_timeout_ms`), [observation.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/observation.rs) | `--no-adaptive-sample-timeout`, `--frontier-sample-timeout-v6-ms` |
+| **Layer 2**: 32-bucket age-gated Ring-LIFO | 5s eviction age + pop-time `visited_ips` | [frontier.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/frontier.rs) (`SampleFrontier`) | `--frontier-fifo`, `--frontier-queue-cap` |
+| **Layer 2**: 32-bucket Knapsack-Bandit + P4 credit | $\gamma=0.995$, $\beta=1.0$, 5% floor, $B_{\text{verified}}=10.0$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`BanditScheduler`), [observation.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/observation.rs) (`SourceObservations::success`) | `--no-bandit` |
+| **Layer 2**: Revisit opportunity-cost gate | $\text{revisit\_yield} \ge 0.85\,\Phi_{\text{fresh}}$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`should_schedule_revisit`), [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-revisit-gate` |
+| **Layer 3**: Staggered hedging + optimal stopping + bounded scrape | $K_0=1\text{–}2 \to K_{\max}=2\text{–}4$, $\delta_h=200\text{ ms}$, $f_{\max}\in\{3,6,10\}$, 800ms scrape cap | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`metadata_race_plan`), [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`fetch_metadata_request`) | `--no-metadata-adaptive-race`, `--no-scrape` |
 
 ---
 
@@ -209,7 +214,9 @@ Validated on remote `bench-host` (`107.172.148.221`, 1 vCPU / Debian 13, `scalin
 1. **Layer 1 Theorem 1 confirmed**: Baseline `sample_rtt` measured p50=192ms, p95=384ms (99.5% $\le 512\text{ ms}$). The online solver converged smoothly from `2000ms` to **`769ms / 769ms`** (`v4/v6`) while `sample_ok` rose from 50.0% to **55.92%** (jointly with Bandit).
 2. **Layer 2 confirmed**: 5s age-gated 32-bucket Ring-LIFO bounded `fresh_wait` to **p50=24ms / p95=128ms** with 992,349 stale evictions over 30m and zero false Bloom burns; Bandit + delayed credit held 30m `sample_hashes_new` novelty at **82.81%** (1,923,380 / 2,322,544), while the revisit gate filtered 4,604 low-yield candidates.
 3. **Layer 3 Bayesian decay confirmed**: Over 30m (212,319 verified unique torrents), empirical wins by peer attempt index were:
+
    $$[130{,}384,\; 42{,}893,\; 18{,}309,\; 11{,}101,\; 6{,}832,\; 4{,}943,\; 3{,}203,\; 5{,}888\text{ (8+)}]$$
+
    Attempt 1 won **58.3%**, attempts 1–2 won **77.5%**, and attempts 1–4 won **90.7%**, closely tracking hierarchical Beta-Bernoulli decay, with `peer_busy = 0`, `backpressure_pause = 0`, and `early_stop = 40,583`.
 4. **End-to-end throughput**:
    - **120s ×2**: `64.26 /s` baseline → **`102.46 /s` & `100.38 /s`** (+56%–59%);
