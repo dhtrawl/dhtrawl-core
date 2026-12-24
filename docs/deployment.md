@@ -19,7 +19,6 @@ docker compose up -d
 | DHT 入口（core） | `3334/udp` |
 | PostgreSQL | Compose 内部服务 `postgres`，端口 `5432` |
 | 数据持久化 | `postgres-data` Docker 卷 |
-| 插件清单 | 根目录 `./plugins` 挂载到 core `/plugins` |
 
 服务：
 
@@ -45,7 +44,7 @@ docker compose down
 |---|---|---|
 | `DATABASE_URL` | `postgres://postgres:postgres@postgres:5432/bitmagnet?sslmode=disable` | PostgreSQL 读写连接串 |
 | `RUST_LOG` | `info` | `tracing-subscriber` 日志过滤级别 |
-| `PLUGINS_DIR` / `--plugins-dir` | `plugins` | 插件清单目录；core 扫描 `plugin.json` 并在 `/api/v1/plugins` 返回 |
+| `API_TOKEN` / `--api-token` | 空 | 可选静态 API Token，供外部服务/脚本通过 `Authorization: Bearer <token>` 调用核心 HTTP API |
 | `CORS_ALLOWED_ORIGINS` | 空 | 跨域前端的精确 Origin 白名单，逗号分隔 |
 | `FRONTEND_BASE_URL` | 空 | OIDC 登录回调后的前端跳转地址 |
 | `OIDC_REDIRECT_PATH` | `/auth/oidc/callback` | OIDC 回调路径 |
@@ -65,7 +64,7 @@ docker compose down
 | `--database-url` | `DATABASE_URL` 或本地默认值 | PostgreSQL 连接串 |
 | `--http-listen` | `:3333` | core HTTP 监听地址 |
 | `--base-path` | 空 | URL 基础路径前缀 |
-| `--plugins-dir` | 空 | 插件清单目录 |
+| `--api-token` | `API_TOKEN` 或空 | 可选静态 API Token |
 | `--dht-listen` | `0.0.0.0:3334` | DHT UDP 监听地址 |
 | `--scaling-factor` | `10` | 爬虫并发扩展系数 |
 | `--allow-ipv6` | 关闭 | 启用 IPv6 节点/peer |
@@ -104,9 +103,7 @@ cargo test
 
 ## 数据库与外部消费
 
-其他服务/刮削插件应使用只读 PostgreSQL 角色直接读取核心库，优先读取版本化视图 `v_torrents_v1`、`v_torrent_files_v1`，并使用 `(created_at, info_hash)` / `(updated_at, info_hash)` 游标增量拉取。详细表结构、授权 SQL 和消费者约束见 [数据库契约](./contracts/database.md)。
-
-插件约定见 [插件契约](./contracts/plugin.md)：插件是独立进程/容器，语言不限，清单放在 `PLUGINS_DIR/<id>/plugin.json`；core 提供 `/api/v1/plugins` 清单发现。
+其他外部服务/刮削器可通过核心 HTTP API（支持 `API_TOKEN` 鉴权）访问数据，或使用只读 PostgreSQL 角色直接读取核心库，优先读取版本化视图 `v_torrents_v1`、`v_torrent_files_v1`，并使用 `(created_at, info_hash)` / `(updated_at, info_hash)` 游标增量拉取。详细表结构、授权 SQL 和消费者约束见 [数据库契约](./contracts/database.md)。
 
 ## LPK（懒猫微服）
 
@@ -120,7 +117,7 @@ LPK 使用 [`lzc-manifest.yml`](../lzc-manifest.yml) 与 [`package.yml`](../pack
 - 服务拆分为 `web`、`core`、`postgres`；
 - `web` 为统一应用入口，保持单域名与 OIDC 回调路径；
 - 数据持久化在 `/lzcapp/var/postgres`；
-- 插件作为可选服务后续加入。
+- 外部扩展服务可作为独立客户端通过核心 HTTP API 或只读数据库接入。
 
 ## API 与入口
 

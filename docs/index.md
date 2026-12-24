@@ -1,6 +1,6 @@
 # dhtrawl Documentation
 
-High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata fetching, PostgreSQL raw data storage, basic REST API, and standalone Web UI with out-of-process plugins.
+High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata fetching, PostgreSQL raw data storage, decoupled HTTP API, and standalone Web UI.
 
 ## 部署与配置 / Deployment & Configuration
 
@@ -15,12 +15,11 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 - [Crawler Core Contract (English)](./contracts/crawler-core.en.md) — public interfaces, dedup semantics, metrics and benchmark validation
 - [数据库契约（简体中文）](./contracts/database.md) — 原始表、版本化只读视图、增量消费与只读权限
 - [Database Contract (English)](./contracts/database.en.md) — raw tables, versioned read-only views, incremental consumption and read-only roles
-- [Core API 契约（简体中文）](./contracts/core-api.md) — REST `/api/v1`、认证、搜索、爬虫运行控制与插件发现接口
-- [Core API Contract (English)](./contracts/core-api.en.md) — REST `/api/v1`, auth, search, crawler runtime control and plugin discovery endpoints
-- [插件契约（简体中文）](./contracts/plugin.md) — 进程外插件、清单发现、路由、只读数据访问
-- [Plugin Contract (English)](./contracts/plugin.en.md) — out-of-process plugins, manifest discovery, routing, read-only data access
+- [Core API 契约（简体中文）](./contracts/core-api.md) — REST `/api/v1`、认证（含静态 API Token）、搜索与爬虫运行控制接口
+- [Core API Contract (English)](./contracts/core-api.en.md) — REST `/api/v1`, auth (including static API token), search and crawler runtime control endpoints
+- [节点与请求可观测性数学定义（简体中文）](./observability-math.md) — 窗口指标、匿名节点样本、来源标签与 JSONL
+- [Node and request observability (English)](./observability-math.en.md) — window metrics, anonymous node samples, source labels and JSONL
 - [OpenAPI v1](./contracts/openapi.v1.yaml) — core REST API machine-readable specification
-- [Plugin Manifest JSON Schema](./contracts/plugin-manifest.schema.json) — plugin manifest v1 schema
 
 ## 性能测试与优化 / Benchmarks & Optimization
 

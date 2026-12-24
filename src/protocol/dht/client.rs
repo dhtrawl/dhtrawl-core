@@ -48,6 +48,8 @@ pub struct SampleInfoHashesResult {
     pub nodes: Vec<NodeInfo>,
     pub num: i64,
     pub interval: i64,
+    /// Raw BEP-51 interval; preserves missing vs explicitly advertised zero.
+    pub interval_raw: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -294,6 +296,7 @@ fn parse_sample_infohashes_result(res: &RecvMsg) -> Result<SampleInfoHashesResul
         nodes: extract_nodes(&res.msg),
         num: ret.num.unwrap_or(0),
         interval: ret.interval.unwrap_or(0),
+        interval_raw: ret.interval,
     })
 }
 
@@ -342,6 +345,26 @@ mod tests {
     use super::*;
     use crate::protocol::dht::ktable::{HashPeer, KTable};
     use std::net::IpAddr;
+
+    #[test]
+    fn sample_response_preserves_raw_interval_and_legacy_default() {
+        for interval in [None, Some(0), Some(-1), Some(300)] {
+            let response = RecvMsg {
+                msg: Msg {
+                    r: Some(Return {
+                        id: Id([1; 20]),
+                        interval,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                from: NodeAddr::new("192.0.2.1".parse().unwrap(), 6881),
+            };
+            let parsed = parse_sample_infohashes_result(&response).unwrap();
+            assert_eq!(parsed.interval_raw, interval);
+            assert_eq!(parsed.interval, interval.unwrap_or(0));
+        }
+    }
 
     #[test]
     fn extract_nodes_and_values_filter_zero_port() {

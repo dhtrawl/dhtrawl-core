@@ -19,7 +19,6 @@ Default configuration lives in [`docker-compose.yml`](../docker-compose.yml):
 | DHT entry (core) | `3334/udp` |
 | PostgreSQL | Compose internal service `postgres`, port `5432` |
 | Persistence | `postgres-data` Docker volume |
-| Plugin manifests | `./plugins` mounted into core at `/plugins` |
 
 Services:
 
@@ -45,7 +44,7 @@ Use `docker compose down -v` only when you want to delete the PostgreSQL data vo
 |---|---|---|
 | `DATABASE_URL` | `postgres://postgres:postgres@postgres:5432/bitmagnet?sslmode=disable` | PostgreSQL read/write connection string |
 | `RUST_LOG` | `info` | `tracing-subscriber` log filter |
-| `PLUGINS_DIR` / `--plugins-dir` | `plugins` | Plugin manifest directory; core scans `plugin.json` and exposes it at `/api/v1/plugins` |
+| `API_TOKEN` / `--api-token` | empty | Optional static API token for external services/scripts via `Authorization: Bearer <token>` |
 | `CORS_ALLOWED_ORIGINS` | empty | Exact Origin allowlist for cross-origin frontends, comma-separated |
 | `FRONTEND_BASE_URL` | empty | Frontend redirect URL after OIDC callback |
 | `OIDC_REDIRECT_PATH` | `/auth/oidc/callback` | OIDC callback path |
@@ -65,7 +64,7 @@ Use `docker compose down -v` only when you want to delete the PostgreSQL data vo
 | `--database-url` | `DATABASE_URL` or local default | PostgreSQL connection string |
 | `--http-listen` | `:3333` | Core HTTP listen address |
 | `--base-path` | empty | URL base path prefix |
-| `--plugins-dir` | empty | Plugin manifest directory |
+| `--api-token` | `API_TOKEN` or empty | Optional static API token |
 | `--dht-listen` | `0.0.0.0:3334` | DHT UDP listen address |
 | `--scaling-factor` | `10` | Crawler concurrency scaling factor |
 | `--allow-ipv6` | off | Enable IPv6 nodes/peers |
@@ -104,9 +103,7 @@ cargo test
 
 ## Database and External Consumers
 
-Other services/scraping plugins should use a read-only PostgreSQL role directly against the core database, preferably reading versioned views `v_torrents_v1` and `v_torrent_files_v1`, and pulling incrementally with `(created_at, info_hash)` / `(updated_at, info_hash)` cursors. See the [Database Contract](./contracts/database.en.md) for schema, grant SQL, and consumer constraints.
-
-See the [Plugin Contract](./contracts/plugin.en.md) for plugin conventions: independent processes/containers in any language, manifest at `PLUGINS_DIR/<id>/plugin.json`, and core manifest discovery at `/api/v1/plugins`.
+External services and scrapers can consume data via the core HTTP API (with optional `API_TOKEN` auth) or use a read-only PostgreSQL role directly against the core database, preferably reading versioned views `v_torrents_v1` and `v_torrent_files_v1`, and pulling incrementally with `(created_at, info_hash)` / `(updated_at, info_hash)` cursors. See the [Database Contract](./contracts/database.en.md) for schema, grant SQL, and consumer constraints.
 
 ## LPK (LazyCat)
 
@@ -120,7 +117,7 @@ LPK uses [`lzc-manifest.yml`](../lzc-manifest.yml) and [`package.yml`](../packag
 - Services are split into `web`, `core`, and `postgres`;
 - `web` is the unified application entry, preserving the single domain and OIDC callback path;
 - Data persists in `/lzcapp/var/postgres`;
-- Plugins are added later as optional services.
+- External extension services connect independently via the core HTTP API or read-only database access.
 
 ## API and Endpoints
 

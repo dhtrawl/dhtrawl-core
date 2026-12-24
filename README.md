@@ -5,7 +5,7 @@ English | [简体中文](./README.zh-CN.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 [![Rust 2021](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
-`dhtrawl` is a high-performance Rust DHT crawler and raw data core: DHT discovery, BEP 9 metadata fetching, PostgreSQL raw data storage, basic REST API, and a standalone Web UI. Scraping and peripheral APIs are designed as out-of-process plugins.
+`dhtrawl` is a high-performance Rust DHT crawler and raw data core: DHT discovery, BEP 9 metadata fetching, PostgreSQL raw data storage, a decoupled HTTP API, and a standalone Web UI. Scraping and peripheral services run as independent external clients consuming the HTTP API or read-only PostgreSQL views.
 
 > **Alpha notice:** This project is in **Alpha** and only partially validated in production. Protocols, APIs, and configuration may still change. See [docs/contracts](./docs/contracts/architecture.md) for the v1 architecture and interface contracts.
 
@@ -21,7 +21,7 @@ Open `http://localhost:3333/`. The stack consists of:
 - `postgres`: raw torrent data (`torrents`, `torrent_files`, `torrent_pieces`, `torrents_torrent_sources`, `torrent_sources`);
 - `web`: static SPA and gateway, reverse-proxying `/api/*`, `/auth/*`, `/metrics`, `/healthz`, `/status` to core.
 
-Other services and scraping plugins consume PostgreSQL directly through a read-only role. See [deployment.md](./docs/deployment.md) and the [contracts](./docs/contracts/architecture.md).
+External services and scrapers consume the core HTTP API (with optional static `API_TOKEN` auth) or PostgreSQL directly through a read-only role. See [deployment.md](./docs/deployment.md) and the [contracts](./docs/contracts/architecture.md).
 
 ## Contracts
 
@@ -29,7 +29,6 @@ Other services and scraping plugins consume PostgreSQL directly through a read-o
 - [Crawler Core Contract](./docs/contracts/crawler-core.en.md)
 - [Database Contract](./docs/contracts/database.en.md)
 - [Core API Contract](./docs/contracts/core-api.en.md)
-- [Plugin Contract](./docs/contracts/plugin.en.md)
 - [OpenAPI v1](./docs/contracts/openapi.v1.yaml)
 
 ## Links

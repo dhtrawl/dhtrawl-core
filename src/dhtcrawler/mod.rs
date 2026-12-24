@@ -4,6 +4,7 @@ pub mod config;
 pub mod crawler;
 pub mod frontier;
 pub mod ignore_hashes;
+pub mod observation;
 
 pub use config::CrawlerConfig;
 pub use crawler::{Crawler, DiscoveredTorrent, ScrapeStats};

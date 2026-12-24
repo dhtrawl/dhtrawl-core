@@ -1,7 +1,7 @@
 usage: |
   访问地址：https://{{ .S.AppDomain }}
   dhtrawl 是高性能 Rust DHT 爬虫与原始数据核心：DHT 爬取、BEP 9 元数据抓取、PostgreSQL 原始数据存储与基础查询 API。
-  Web UI 与 API 网关由独立 web 服务提供；插件为可选服务。
+  Web UI 与 API 网关由独立 web 服务提供；外部客户端与服务通过核心 HTTP API 或只读 PostgreSQL 消费数据。
   首次启动会自动初始化 PostgreSQL 并开始抓取，数据保存在 /lzcapp/var/postgres。
 application:
   subdomain: dhtrawl
@@ -31,7 +31,6 @@ services:
     environment:
       - DATABASE_URL=postgres://postgres:postgres@postgres:5432/bitmagnet?sslmode=disable
       - RUST_LOG=info
-      - PLUGINS_DIR=/plugins
       - OIDC_REDIRECT_PATH=/auth/oidc/callback
       - OIDC_CLIENT_ID=${LAZYCAT_AUTH_OIDC_CLIENT_ID}
       - OIDC_CLIENT_SECRET=${LAZYCAT_AUTH_OIDC_CLIENT_SECRET}

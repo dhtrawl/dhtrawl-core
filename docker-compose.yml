@@ -23,7 +23,8 @@ services:
       RUST_LOG: info
       MALLOC_ARENA_MAX: "2"
       MALLOC_TRIM_THRESHOLD_: "131072"
-      PLUGINS_DIR: /plugins
+      # Optional static API token for external clients/services (Authorization: Bearer <token>)
+      # API_TOKEN: your-secret-token
       # Standalone frontend origins for CORS (exact origins, comma-separated)
       # CORS_ALLOWED_ORIGINS: https://panel.example
       # LazyCat OIDC (optional)
@@ -32,8 +33,6 @@ services:
       # OIDC_CLIENT_SECRET: your-client-secret
       # OIDC_ISSUER_URI: https://your-box.heiyu.space/sys/oauth
       # FRONTEND_BASE_URL: https://your-app.example/
-    volumes:
-      - ./plugins:/plugins:ro
     depends_on:
       postgres:
         condition: service_healthy
