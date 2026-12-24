@@ -24,10 +24,12 @@
 
 Core 支持：
 
-1. **Bearer token**：`Authorization: Bearer <token>`；通过 `POST /api/v1/auth/login` 或 `setup-initial-admin` 获取；
+1. **Bearer token**：`Authorization: Bearer <token>`；支持两种形式：
+   - 会话 JWT：通过 `POST /api/v1/auth/login` 或 `setup-initial-admin` 获取；
+   - 静态 API Token：通过环境变量 `API_TOKEN` 或 `--api-token` 配置，适用于外部服务/脚本直接调用核心 HTTP API（具备管理员权限，`authMethod` 为 `api_token`）；
 2. **同源 Cookie**：OIDC 登录回调和本地登录可设置 `HttpOnly`、`SameSite=Lax`、`Secure` 会话 Cookie（默认名 `bm_session`）；同源网关部署下浏览器自动携带；
 3. **OIDC**：`GET /auth/oidc/login` 发起跳转；`GET /auth/oidc/callback` 完成登录并跳回前端；
-4. **认证关闭**：部署未启用认证时，所有接口按匿名/管理员默认权限访问；由部署显式配置。
+4. **认证关闭**：部署未启用本地认证、OIDC 且未配置 `API_TOKEN` 时，所有接口按匿名/管理员默认权限访问；由部署显式配置。
 
 ### 2.2 访问规则
 
@@ -259,36 +261,9 @@ Core 只返回**原始爬虫数据**；响应中 MUST NOT 包含内容分类、�
 - `files`：文件数组，元素包含 `index`、`path`、`extension`、`size`、`createdAt`、`updatedAt`；
 - `piecesAvailable`：是否保存了 pieces（boolean），不默认返回 pieces 二进制内容。
 
-## 7. 插件发现接口
+## 7. 认证接口
 
-### 7.1 `GET /api/v1/plugins`
-
-返回由 `PLUGINS_DIR` 清单发现的可选插件列表：
-
-```json
-{
-  "plugins": [
-    {
-      "id": "tmdb",
-      "name": "TMDB Scraper",
-      "version": "0.1.0",
-      "apiVersion": 1,
-      "routePrefix": "/plugins/tmdb",
-      "healthPath": "/healthz",
-      "capabilities": ["scrape"],
-      "enabled": true,
-      "health": "unknown"
-    }
-  ]
-}
-```
-
-- 插件进程生命周期由编排器管理，core 只做清单发现；清单在每次请求时重新扫描以支持热加载；
-- `health` 可为 `unknown`/`healthy`/`unhealthy`，core 不阻塞在该检查上。
-
-## 8. 认证接口
-
-- `GET /auth/providers` → `{ authEnabled, oidcEnabled, localEnabled }`；
+- `GET /auth/providers` → `{ authEnabled, oidcEnabled, localEnabled, apiTokenEnabled }`；
 - `GET /auth/oidc/login` → `302` 跳转到 OIDC 提供方；
 - `GET /auth/oidc/callback?code=&state=` → 完成 OIDC 登录，设置会话 Cookie/重定向前端；错误时返回 `400/401`；
 - `POST /api/v1/auth/setup-initial-admin` → `{ username, password }` → `{ token, user }`（仅首次初始化）；
@@ -296,9 +271,9 @@ Core 只返回**原始爬虫数据**；响应中 MUST NOT 包含内容分类、�
 - `GET /api/v1/auth/me` → 当前会话状态（`authenticated`、`username`、`role`、`authMethod`）；
 - `POST /api/v1/auth/logout` → `204` 并清除 Cookie/会话。
 
-本地登录返回的 `token` 为 Bearer token，前端可存于 localStorage；OIDC 登录依赖同源 Cookie，跨域独立部署时需要网关或后续 token handoff 方案。
+本地登录返回的 `token` 为 Bearer token，前端可存于 localStorage；静态 `API_TOKEN` 同样通过 `Authorization: Bearer <token>` 传递，供外部服务或运维脚本调用；OIDC 登录依赖同源 Cookie，跨域独立部署时需要网关或后续 token handoff 方案。
 
-## 9. 版本与兼容
+## 8. 版本与兼容
 
 - `/api/v1` 内向后兼容：只新增可选字段，不删除/重命名字段，不改变字段含义；
 - 响应中新增字段时，客户端 MUST 忽略未知字段；

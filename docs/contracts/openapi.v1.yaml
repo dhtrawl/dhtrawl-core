@@ -13,7 +13,6 @@ tags:
   - name: operational
   - name: crawler
   - name: torrents
-  - name: plugins
   - name: auth
 paths:
   /healthz:
@@ -220,24 +219,6 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-  /api/v1/plugins:
-    get:
-      tags: [plugins]
-      summary: Discovered optional plugins
-      security:
-        - bearerAuth: []
-        - cookieAuth: []
-      responses:
-        "200":
-          description: Plugin list
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PluginList"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
   /auth/providers:
     get:
       tags: [auth]
@@ -600,51 +581,6 @@ components:
           format: int64
         hasNextPage:
           type: boolean
-    PluginInfo:
-      type: object
-      required:
-        - id
-        - name
-        - version
-        - apiVersion
-        - routePrefix
-        - capabilities
-        - enabled
-      properties:
-        id:
-          type: string
-          pattern: "^[a-z0-9][a-z0-9-]*$"
-        name:
-          type: string
-        version:
-          type: string
-        apiVersion:
-          type: integer
-          const: 1
-        routePrefix:
-          type: string
-          pattern: "^/plugins/[a-z0-9][a-z0-9-]*$"
-        healthPath:
-          type: string
-          default: /healthz
-        capabilities:
-          type: array
-          items:
-            type: string
-        enabled:
-          type: boolean
-        health:
-          type: string
-          enum: [unknown, healthy, unhealthy]
-          default: unknown
-    PluginList:
-      type: object
-      required: [plugins]
-      properties:
-        plugins:
-          type: array
-          items:
-            $ref: "#/components/schemas/PluginInfo"
     AuthProviders:
       type: object
       required: [authEnabled, oidcEnabled, localEnabled]
@@ -654,6 +590,8 @@ components:
         oidcEnabled:
           type: boolean
         localEnabled:
+          type: boolean
+        apiTokenEnabled:
           type: boolean
     AuthUser:
       type: object

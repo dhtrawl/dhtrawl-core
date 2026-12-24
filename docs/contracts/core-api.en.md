@@ -24,10 +24,12 @@ This document defines the stable HTTP API contract of `dhtrawl-core`. External A
 
 Core supports:
 
-1. **Bearer token**: `Authorization: Bearer <token>`; obtained from `POST /api/v1/auth/login` or `setup-initial-admin`;
+1. **Bearer token**: `Authorization: Bearer <token>`, supporting two forms:
+   - Session JWT obtained from `POST /api/v1/auth/login` or `setup-initial-admin`;
+   - Static API token configured via `API_TOKEN` / `--api-token` for external services and scripts calling the core HTTP API directly (admin role, `authMethod: "api_token"`);
 2. **Same-origin cookie**: OIDC callback and local login may set an `HttpOnly`, `SameSite=Lax`, `Secure` session cookie (default name `bm_session`); automatically sent by browsers in same-origin gateway deployments;
 3. **OIDC**: `GET /auth/oidc/login` starts the redirect; `GET /auth/oidc/callback` completes login and redirects back to the frontend;
-4. **Auth disabled**: when authentication is not enabled by deployment, endpoints use anonymous/default-admin permissions explicitly configured by deployment.
+4. **Auth disabled**: when local auth, OIDC, and `API_TOKEN` are all disabled/unset, endpoints use anonymous/default-admin permissions explicitly configured by deployment.
 
 ### 2.2 Access Rules
 
@@ -259,36 +261,9 @@ Response `TorrentDetail` adds to the list item fields:
 - `files`: array of `{ index, path, extension, size, createdAt, updatedAt }`;
 - `piecesAvailable`: whether pieces were saved (boolean); binary pieces are not returned by default.
 
-## 7. Plugin Discovery Endpoint
+## 7. Auth Endpoints
 
-### 7.1 `GET /api/v1/plugins`
-
-Returns optional plugins discovered from `PLUGINS_DIR` manifests:
-
-```json
-{
-  "plugins": [
-    {
-      "id": "tmdb",
-      "name": "TMDB Scraper",
-      "version": "0.1.0",
-      "apiVersion": 1,
-      "routePrefix": "/plugins/tmdb",
-      "healthPath": "/healthz",
-      "capabilities": ["scrape"],
-      "enabled": true,
-      "health": "unknown"
-    }
-  ]
-}
-```
-
-- Plugin process lifecycle is managed by the orchestrator; core only discovers manifests, rescanning on every request for hot reload;
-- `health` may be `unknown`/`healthy`/`unhealthy`; core MUST NOT block on this check.
-
-## 8. Auth Endpoints
-
-- `GET /auth/providers` → `{ authEnabled, oidcEnabled, localEnabled }`;
+- `GET /auth/providers` → `{ authEnabled, oidcEnabled, localEnabled, apiTokenEnabled }`;
 - `GET /auth/oidc/login` → `302` redirect to the OIDC provider;
 - `GET /auth/oidc/callback?code=&state=` → completes OIDC login, sets session cookie/redirects to frontend; errors return `400/401`;
 - `POST /api/v1/auth/setup-initial-admin` → `{ username, password }` → `{ token, user }` (first-time setup only);
@@ -296,9 +271,9 @@ Returns optional plugins discovered from `PLUGINS_DIR` manifests:
 - `GET /api/v1/auth/me` → current session status (`authenticated`, `username`, `role`, `authMethod`);
 - `POST /api/v1/auth/logout` → `204`, clears cookie/session.
 
-The `token` returned by local login is a Bearer token and may be stored in localStorage by the frontend. OIDC login depends on same-origin cookies; cross-origin standalone deployments require a gateway or a future token-handoff flow.
+The `token` returned by local login is a Bearer token and may be stored in localStorage by the frontend. A configured static `API_TOKEN` is also accepted via `Authorization: Bearer <token>` for external services and scripts. OIDC login depends on same-origin cookies; cross-origin standalone deployments require a gateway or a future token-handoff flow.
 
-## 9. Versioning and Compatibility
+## 8. Versioning and Compatibility
 
 - Within `/api/v1`, changes are backward compatible: only optional fields may be added; fields MUST NOT be removed/renamed or have their meaning changed;
 - Clients MUST ignore unknown response fields;

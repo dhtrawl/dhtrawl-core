@@ -9,7 +9,6 @@ use dhtrawl::protocol::dht::responder::Responder;
 use dhtrawl::protocol::dht::server::{DhtServer, ServerConfig};
 use dhtrawl::protocol::id::Id;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -95,8 +94,8 @@ struct WorkerRunArgs {
     http_listen: String,
     #[arg(long, default_value = "")]
     base_path: String,
-    #[arg(long)]
-    plugins_dir: Option<PathBuf>,
+    #[arg(long, env = "API_TOKEN")]
+    api_token: Option<String>,
     #[arg(long, default_value = "0.0.0.0:3334")]
     dht_listen: SocketAddr,
     #[arg(long, value_delimiter = ',')]
@@ -306,7 +305,7 @@ async fn run_worker(args: WorkerRunArgs) -> Result<(), Box<dyn std::error::Error
         let http_config = HttpConfig {
             local_address: args.http_listen,
             base_path: args.base_path,
-            plugins_dir: args.plugins_dir,
+            api_token: args.api_token,
             runtime: runtime.clone(),
         };
         let pool = db.pool().clone();

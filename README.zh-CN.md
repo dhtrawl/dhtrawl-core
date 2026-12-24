@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 [![Rust 2021](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
-`dhtrawl` 是高性能 Rust DHT 爬虫与原始数据核心：负责 DHT 发现、BEP 9 元数据抓取、PostgreSQL 原始数据存储、基础 REST API 与独立 Web UI。刮削和外围 API 以进程外插件方式扩展。
+`dhtrawl` 是高性能 Rust DHT 爬虫与原始数据核心：负责 DHT 发现、BEP 9 元数据抓取、PostgreSQL 原始数据存储、解耦的 HTTP API 与独立 Web UI。刮削与外围服务作为独立外部客户端，通过 HTTP API 或只读 PostgreSQL 视图消费数据。
 
 > **Alpha 提示：** 本项目处于 **Alpha** 阶段，仅经过部分线上验证，协议、API 和配置仍可能变化。v1 架构与接口契约见 [docs/contracts](./docs/contracts/architecture.md)。
 
@@ -21,7 +21,7 @@ docker compose up -d
 - `postgres`：原始种子数据（`torrents`、`torrent_files`、`torrent_pieces`、`torrents_torrent_sources`、`torrent_sources`）；
 - `web`：独立静态 SPA 与网关，将 `/api/*`、`/auth/*`、`/metrics`、`/healthz`、`/status` 反向代理到 core。
 
-其他服务和刮削插件通过只读账号直接消费 PostgreSQL。部署与配置见 [deployment.md](./docs/deployment.md)，接口与数据契约见 [契约文档](./docs/contracts/architecture.md)。
+外部服务和刮削器可通过核心 HTTP API（支持静态 `API_TOKEN` 鉴权）或只读账号直接消费 PostgreSQL。部署与配置见 [deployment.md](./docs/deployment.md)，接口与数据契约见 [契约文档](./docs/contracts/architecture.md)。
 
 ## 契约
 
@@ -29,7 +29,6 @@ docker compose up -d
 - [爬虫核心契约](./docs/contracts/crawler-core.md)
 - [数据库契约](./docs/contracts/database.md)
 - [Core API 契约](./docs/contracts/core-api.md)
-- [插件契约](./docs/contracts/plugin.md)
 - [OpenAPI v1](./docs/contracts/openapi.v1.yaml)
 
 ## 链接

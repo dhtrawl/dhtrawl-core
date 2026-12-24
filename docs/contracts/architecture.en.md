@@ -4,26 +4,26 @@
 
 **Contract Version:** v1  
 **Status:** Draft  
-**Applies to:** the `dhtrawl` repository, core service, web UI, database schema, and external plugins.
+**Applies to:** the `dhtrawl` repository, core service, web UI, database schema, and external clients/consumers.
 
-This document defines the long-term architectural boundaries of `dhtrawl`. All subsequent implementations, database migrations, APIs, plugins, and frontend changes MUST comply with this contract. Breaking changes MUST update this contract and bump its version first.
+This document defines the long-term architectural boundaries of `dhtrawl`. All subsequent implementations, database migrations, APIs, external consumers, and frontend changes MUST comply with this contract. Breaking changes MUST update this contract and bump its version first.
 
 ## 1. Goals and Non-goals
 
 ### 1.1 Goals
 
 - Provide a **high-performance Rust DHT crawler core** responsible for DHT discovery, BEP 9 metadata fetching, deduplication, node maintenance, and raw torrent data persistence.
-- Keep core service (`dhtrawl-core`) capabilities for basic search/detail queries, authentication, status, and metrics.
+- Keep `dhtrawl-core` as a pure core engine exposing a decoupled HTTP API for search/detail queries, crawler runtime control, authentication (including static API token), status, and metrics.
 - Keep the core database limited to **raw crawler-produced data** that other services consume directly in read-only mode.
 - Serve the frontend (`dhtrawl-web`) as an independent static SPA, not embedded in the core binary.
-- Extend scraping-site adapters and peripheral business APIs as **out-of-process plugins** that can be enabled, upgraded, and resource-limited independently.
+- Run scraping-site adapters and peripheral business services as **fully decoupled external clients/services** consuming the core HTTP API or read-only PostgreSQL views; the core does not discover, host, or proxy external services.
 
 ### 1.2 Non-goals
 
 - The core MUST NOT contain a content classifier or external-site scraping (TMDB, TVDB, ThePornDB, etc.).
 - The core MUST NOT contain RSS, Prowlarr, BitTorrent client push, saved searches, tags, import batches, or other peripheral business features.
-- The core MUST NOT load plugin code into its own process and MUST NOT require plugins to use the same language as the core.
-- The core database MUST NOT store scraping results; plugins MUST use their own database, schema, or storage.
+- The core MUST NOT provide a plugin host, manifest scanner, or plugin reverse proxy; external services interact with the core through the HTTP API or read-only database views.
+- The core database MUST NOT store scraping results; external services MUST use their own database, schema, or storage.
 
 ## 2. Components and Responsibilities
 
@@ -32,7 +32,7 @@ This document defines the long-term architectural boundaries of `dhtrawl`. All s
 | `dhtrawl-core` | DHT crawler algorithm, dedup, BEP 9 metadata fetching, raw data persistence, basic search/detail/auth/status APIs | Writes raw tables such as `torrents` |
 | `postgres` | Stores core raw data and core auth state | Core writes; consumers read-only |
 | `dhtrawl-web` | Static SPA and unified gateway entry; proxies `/api/v1`, `/auth`, `/metrics` etc. to core | No direct database access |
-| `dhtrawl-plugin-*` | Optional plugins: scraping-site adapters, Torznab, RSS/Prowlarr, external integrations, etc. | Reads core DB read-only; writes own storage |
+| External services / clients | Independent scrapers, Torznab, RSS/Prowlarr, scripts, or integrations | Consumes core HTTP API or read-only core DB; writes own storage |
 | `dhtrawl-bench` | Protocol/algorithm microbenchmarks and real-DHT crawl benchmarks | Never writes the production database |
 
 ## 3. Data Flow and Boundaries
@@ -49,9 +49,8 @@ dhtrawl-core: raw storage writer
   ▼
 PostgreSQL raw schema / versioned views
   │  read-only role
-  ├──────────────► dhtrawl-core search/query API
-  ├──────────────► dhtrawl-plugin-* (scraping / peripheral API)
-  └──────────────► other read-only consumers
+  ├──────────────► dhtrawl-core HTTP API (search/detail/control/metrics)
+  └──────────────► external read-only consumers (scrapers / indexers)
                          │
                          ▼
                     dhtrawl-web / external clients
@@ -59,13 +58,14 @@ PostgreSQL raw schema / versioned views
 
 ### 3.1 Mandatory Boundaries
 
-- The crawler algorithm core MUST NOT depend on `sqlx`, `axum`, the classifier, or plugin code.
+- The crawler algorithm core MUST NOT depend on `sqlx`, `axum`, or the classifier.
+- The HTTP API layer MUST be decoupled from crawler internals and storage implementations via trait/service boundaries.
 - Crawler output MUST be delivered to the persistence layer via a bounded `DiscoveredTorrent` event stream. Persistence issues MUST be solved with backpressure or batching and MUST NOT reach into crawler algorithm internals.
 - The crawler hot path MUST NOT make network HTTP calls per info_hash or issue per-row database queries; in-memory dedup MUST remain low-latency on the hot path.
 - Search queries MUST use read-only dedicated connection resources and timeout limits and MUST NOT enter the crawler hot loop.
-- Plugins MUST run as separate processes/containers. Plugin crashes, timeouts, or rate limits MUST NOT block or terminate the core crawler.
-- Plugins MUST use a read-only database role for the core database and **MUST NOT** write core raw tables.
-- Browser frontends MUST NOT connect directly to PostgreSQL; they access data through the core API or controlled API plugins.
+- External consumers MUST run as separate processes/containers. Their crashes, timeouts, or rate limits MUST NOT block or terminate the core crawler.
+- External consumers accessing the core database MUST use a read-only database role and **MUST NOT** write core raw tables.
+- Browser frontends MUST NOT connect directly to PostgreSQL; they access data through the core HTTP API.
 
 ## 4. Performance and Long-Run Invariants
 
@@ -91,11 +91,10 @@ Target deployment shape:
 ```text
 dhtrawl-web (public entry + gateway)
   ├─ static SPA
-  ├─ /api/v1/*, /auth/*, /metrics, /healthz -> dhtrawl-core
-  └─ /plugins/{id}/* -> optional plugin service
-dhtrawl-core (internal HTTP + UDP 3334)
+  └─ /api/v1/*, /auth/*, /metrics, /healthz, /status -> dhtrawl-core
+dhtrawl-core (core daemon: HTTP API + UDP 3334)
 postgres
-optional: dhtrawl-plugin-*
+optional: external clients / scrapers (consume core HTTP API or read-only postgres)
 ```
 
 ## 6. Contract Management and Versioning
@@ -110,6 +109,4 @@ optional: dhtrawl-plugin-*
 - [Crawler Core Contract](./crawler-core.en.md)
 - [Database Contract](./database.en.md)
 - [Core API Contract](./core-api.en.md)
-- [Plugin Contract](./plugin.en.md)
 - [OpenAPI v1](./openapi.v1.yaml)
-- [Plugin Manifest JSON Schema](./plugin-manifest.schema.json)

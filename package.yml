@@ -14,7 +14,7 @@ permissions:
 locales:
   zh-CN:
     name: dhtrawl
-    description: 高性能 Rust DHT 爬虫与原始数据核心，支持插件扩展与独立 Web UI。
+    description: 高性能 Rust DHT 爬虫与原始数据核心，提供 HTTP API 与独立 Web UI。
   en-US:
     name: dhtrawl
-    description: High-performance Rust DHT crawler and raw data core with plugin extensibility and standalone Web UI.
+    description: High-performance Rust DHT crawler and raw data core with HTTP API and standalone Web UI.
