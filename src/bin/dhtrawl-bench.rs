@@ -74,6 +74,10 @@ struct CrawlArgs {
     no_adaptive_sample_timeout: bool,
     #[arg(long, help = "Disable Kanban dynamic sample concurrency controller")]
     no_kanban_sample: bool,
+    #[arg(long, help = "Disable adaptive metadata staggered hedging and optimal stopping")]
+    no_metadata_adaptive_race: bool,
+    #[arg(long, help = "Disable post-metadata get_peers scrape RPC")]
+    no_scrape: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -631,6 +635,12 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     }
     if args.no_kanban_sample {
         config.kanban_sample_concurrency = false;
+    }
+    if args.no_metadata_adaptive_race {
+        config.metadata_adaptive_race = false;
+    }
+    if args.no_scrape {
+        config.enable_scrape = false;
     }
     if let Some(cap) = args.frontier_queue_cap {
         config.frontier_queue_cap = cap.max(1);

@@ -1,7 +1,10 @@
 use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
-use crate::dhtcrawler::control::{AdaptiveSampleTimeout, KanbanInput, KanbanSampleController};
+use crate::dhtcrawler::control::{
+    metadata_race_plan, AdaptiveSampleTimeout, KanbanInput, KanbanSampleController,
+    MetadataRacePlan,
+};
 use crate::dhtcrawler::frontier::{FrontierNode, SampleFrontier, SpliderTargetGen, DEFAULT_FRONTIER_QUEUE_CAP};
 use crate::dhtcrawler::ignore_hashes::IgnoreHashes;
 use crate::dhtcrawler::observation::{
@@ -258,6 +261,7 @@ pub struct CrawlerCounters {
     metadata_banned: AtomicU64,
     metadata_budget_timeout: AtomicU64,
     metadata_all_peers_failed: AtomicU64,
+    metadata_early_stopped: AtomicU64,
     peer_timeout: AtomicU64,
     peer_busy: AtomicU64,
     peer_io: AtomicU64,
@@ -355,6 +359,7 @@ pub struct CrawlerStats {
     pub metadata_banned: u64,
     pub metadata_budget_timeout: u64,
     pub metadata_all_peers_failed: u64,
+    pub metadata_early_stopped: u64,
     pub peer_timeout: u64,
     pub peer_busy: u64,
     pub peer_io: u64,
@@ -561,6 +566,7 @@ impl CrawlerCounters {
             metadata_banned: get(&self.metadata_banned),
             metadata_budget_timeout: get(&self.metadata_budget_timeout),
             metadata_all_peers_failed: get(&self.metadata_all_peers_failed),
+            metadata_early_stopped: get(&self.metadata_early_stopped),
             peer_timeout: get(&self.peer_timeout),
             peer_busy: get(&self.peer_busy),
             peer_io: get(&self.peer_io),
@@ -641,6 +647,7 @@ struct LiveObservations {
     node_samples: NodeSamples,
     sample_new_by_family: [AtomicU64; 2],
     sample_ignored_by_family: [AtomicU64; 2],
+    metadata_success_by_attempt: [AtomicU64; 8],
 }
 
 const PING_RPC: usize = 0;
@@ -698,6 +705,7 @@ pub struct CrawlerObservation {
     node_samples: NodeSampleSnapshot,
     sample_new_by_family: [u64; 2],
     sample_ignored_by_family: [u64; 2],
+    metadata_success_by_attempt: [u64; 8],
     adaptive_sample_timeout_ms: (u64, u64),
     kanban_sample_target: usize,
     paused: bool,
@@ -846,7 +854,8 @@ impl CrawlerObservation {
         window.state["control"] = serde_json::json!({
             "adaptive_sample_timeout_v4_ms": self.adaptive_sample_timeout_ms.0,
             "adaptive_sample_timeout_v6_ms": self.adaptive_sample_timeout_ms.1,
-            "kanban_sample_target": self.kanban_sample_target
+            "kanban_sample_target": self.kanban_sample_target,
+            "metadata_success_by_attempt": self.metadata_success_by_attempt
         });
         window.state["backpressure"] = serde_json::json!(self.backpressure);
         let dht = &self.stages[..=SCRAPE_RPC];
@@ -989,7 +998,7 @@ impl Crawler {
         let client = DhtClient::new(server.clone(), node_id, config.allow_ipv6);
         let requester = MetadataRequester::new(RequesterConfig {
             request_timeout: config.metadata_requester_timeout,
-            max_concurrent_requests: (85 * scaling).clamp(64, 850),
+            max_concurrent_requests: (160 * scaling).clamp(128, 1600),
         });
 
         let (output_tx, output_rx) = mpsc::channel(1000);
@@ -1101,6 +1110,7 @@ impl Crawler {
             node_samples: inner.observations.node_samples.snapshot(advance_source_window),
             sample_new_by_family: std::array::from_fn(|i| inner.observations.sample_new_by_family[i].load(Ordering::Relaxed)),
             sample_ignored_by_family: std::array::from_fn(|i| inner.observations.sample_ignored_by_family[i].load(Ordering::Relaxed)),
+            metadata_success_by_attempt: std::array::from_fn(|i| inner.observations.metadata_success_by_attempt[i].load(Ordering::Relaxed)),
             adaptive_sample_timeout_ms: inner.adaptive_timeout.current_ms(),
             kanban_sample_target: inner.kanban.target(),
             paused: self.is_paused(),
@@ -2608,13 +2618,36 @@ async fn fetch_metadata_request(
     let budget = inner.config.meta_info_timeout;
     let started = tokio::time::Instant::now();
     let info_hash = req.info_hash;
+    let total_candidates = peers.len();
+
+    let plan = if inner.config.metadata_adaptive_race {
+        let meta_cap = inner.metadata_tx.max_capacity().max(1);
+        let hash_cap = inner.get_peers_tx.max_capacity().max(1);
+        metadata_race_plan(
+            inner.metadata_queue_len() as f64 / meta_cap as f64,
+            inner.hash_queue_len() as f64 / hash_cap as f64,
+        )
+    } else {
+        MetadataRacePlan {
+            initial_parallel: 4,
+            max_parallel: 4,
+            hedge_delay: Duration::ZERO,
+            max_peer_attempts: total_candidates,
+            allow_retry: true,
+        }
+    };
+    let capped_early = total_candidates > plan.max_peer_attempts;
 
     let mut set = tokio::task::JoinSet::new();
     let race = async {
-        let mut iter = peers.into_iter();
-        let spawn_next = |set: &mut tokio::task::JoinSet<(SocketAddr, Result<_, _>)>,
-                          iter: &mut std::vec::IntoIter<SocketAddr>| {
+        let mut iter = peers.into_iter().take(plan.max_peer_attempts);
+        let mut attempt_seq = 0usize;
+        let spawn_next = |set: &mut tokio::task::JoinSet<(usize, SocketAddr, Result<_, _>)>,
+                          iter: &mut std::iter::Take<std::vec::IntoIter<SocketAddr>>,
+                          attempt_seq: &mut usize| -> bool {
             if let Some(peer) = iter.next() {
+                *attempt_seq += 1;
+                let idx = *attempt_seq;
                 let inner = Arc::clone(&inner);
                 set.spawn(async move {
                     let guard = inner.observations.stages[PEER_ATTEMPT].begin(Some(peer));
@@ -2624,22 +2657,47 @@ async fn fetch_metadata_request(
                         Err(RequesterError::Timeout) => Outcome::Timeout,
                         Err(_) => Outcome::OtherFailure,
                     });
-                    (peer, result)
+                    (idx, peer, result)
                 });
+                true
+            } else {
+                false
             }
         };
-        for _ in 0..4 {
-            spawn_next(&mut set, &mut iter);
+        for _ in 0..plan.initial_parallel {
+            if !spawn_next(&mut set, &mut iter, &mut attempt_seq) {
+                break;
+            }
         }
         loop {
-            let Some(joined) = set.join_next().await else {
+            if set.is_empty() {
+                return None;
+            }
+            let can_hedge = !plan.hedge_delay.is_zero()
+                && set.len() < plan.max_parallel
+                && iter.len() > 0;
+            let joined = if can_hedge {
+                tokio::select! {
+                    res = set.join_next() => res,
+                    _ = tokio::time::sleep(plan.hedge_delay) => {
+                        spawn_next(&mut set, &mut iter, &mut attempt_seq);
+                        continue;
+                    }
+                }
+            } else {
+                set.join_next().await
+            };
+            let Some(joined) = joined else {
                 return None;
             };
-            let Ok((peer, result)) = joined else {
+            let Ok((attempt_idx, peer, result)) = joined else {
                 continue;
             };
             match result {
                 Ok(resp) => {
+                    let bucket = attempt_idx.saturating_sub(1).min(7);
+                    inner.observations.metadata_success_by_attempt[bucket]
+                        .fetch_add(1, Ordering::Relaxed);
                     return Some((peer, resp));
                 }
                 Err(err) => {
@@ -2687,7 +2745,9 @@ async fn fetch_metadata_request(
                     if !matches!(err, RequesterError::Busy) {
                         inner.failed_peers.add(peer);
                     }
-                    spawn_next(&mut set, &mut iter);
+                    if set.len() < plan.max_parallel {
+                        spawn_next(&mut set, &mut iter, &mut attempt_seq);
+                    }
                 }
             }
         }
@@ -2706,6 +2766,12 @@ async fn fetch_metadata_request(
                 .counters
                 .metadata_all_peers_failed
                 .fetch_add(1, Ordering::Relaxed);
+            if capped_early {
+                inner
+                    .counters
+                    .metadata_early_stopped
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             return None;
         }
         Err(_) => {
@@ -2735,10 +2801,10 @@ async fn fetch_metadata_request(
 
     let mut scrape = None;
     let elapsed = started.elapsed();
-    if elapsed < budget {
+    if inner.config.enable_scrape && elapsed < budget {
         if let Some(node_addr) = req.node {
             if node_addr.port() > 0 {
-                let remaining = budget - elapsed;
+                let remaining = (budget - elapsed).min(inner.config.scrape_timeout);
                 if let Ok(scrape_res) = observed_rpc(
                     &inner.observations.stages[SCRAPE_RPC], node_addr,
                     rpc_with_outer_timeout(
@@ -2824,24 +2890,35 @@ fn spawn_metadata_workers(
                         .metadata_failed
                         .fetch_add(1, Ordering::Relaxed);
                     if req.retries < 1 {
-                        if let Some(alt) = req
-                            .alt_nodes
-                            .iter()
-                            .find(|a| Some(**a) != req.node)
-                            .copied()
-                        {
-                            inner
-                                .counters
-                                .metadata_retries_sent
-                                .fetch_add(1, Ordering::Relaxed);
-                            inner.send_followup_hash(HashRequest {
-                                info_hash: req.info_hash,
-                                source_generation: req.source_generation,
-                                node: Some(alt),
-                                direct_peer: None,
-                                depth: 1,
-                                retries: req.retries + 1,
-                            });
+                        let allow_retry = if inner.config.metadata_adaptive_race {
+                            let meta_util = inner.metadata_queue_len() as f64
+                                / inner.metadata_tx.max_capacity().max(1) as f64;
+                            let hash_util = inner.hash_queue_len() as f64
+                                / inner.get_peers_tx.max_capacity().max(1) as f64;
+                            metadata_race_plan(meta_util, hash_util).allow_retry
+                        } else {
+                            true
+                        };
+                        if allow_retry {
+                            if let Some(alt) = req
+                                .alt_nodes
+                                .iter()
+                                .find(|a| Some(**a) != req.node)
+                                .copied()
+                            {
+                                inner
+                                    .counters
+                                    .metadata_retries_sent
+                                    .fetch_add(1, Ordering::Relaxed);
+                                inner.send_followup_hash(HashRequest {
+                                    info_hash: req.info_hash,
+                                    source_generation: req.source_generation,
+                                    node: Some(alt),
+                                    direct_peer: None,
+                                    depth: 1,
+                                    retries: req.retries + 1,
+                                });
+                            }
                         }
                     }
                 }
@@ -3435,6 +3512,7 @@ mod tests {
             node_samples: observations.node_samples.snapshot(false),
             sample_new_by_family: [0; 2],
             sample_ignored_by_family: [0; 2],
+            metadata_success_by_attempt: [0; 8],
             adaptive_sample_timeout_ms: (2000, 2000),
             kanban_sample_target: 200,
             paused: false,

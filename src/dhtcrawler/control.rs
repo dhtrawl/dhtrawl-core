@@ -303,6 +303,49 @@ impl KanbanSampleController {
     }
 }
 
+/// Queue-aware Lagrangian policy for Stage M (Staggered Hedging + Bayesian Optimal Stopping).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetadataRacePlan {
+    pub initial_parallel: usize,
+    pub max_parallel: usize,
+    pub hedge_delay: Duration,
+    pub max_peer_attempts: usize,
+    pub allow_retry: bool,
+}
+
+pub fn metadata_race_plan(meta_queue_util: f64, hash_queue_util: f64) -> MetadataRacePlan {
+    if meta_queue_util >= 0.55 {
+        // High shadow price lambda_M: avoid 4x SYN waste, fail fast on dead hashes,
+        // suppress low-yield retries so fresh hashes are prioritized.
+        MetadataRacePlan {
+            initial_parallel: 1,
+            max_parallel: 2,
+            hedge_delay: Duration::from_millis(200),
+            max_peer_attempts: 3,
+            allow_retry: false,
+        }
+    } else if meta_queue_util >= 0.20 {
+        // Normal load: staggered hedging K0=2 -> Kmax=4 after 200ms, stop after 6 peers.
+        MetadataRacePlan {
+            initial_parallel: 2,
+            max_parallel: 4,
+            hedge_delay: Duration::from_millis(200),
+            max_peer_attempts: 6,
+            allow_retry: false,
+        }
+    } else {
+        // Starved downstream: low lambda_M -> dig deeper into candidate peers;
+        // only send low-yield (~3.4%) alt-node retries when get_peers is also idle.
+        MetadataRacePlan {
+            initial_parallel: 2,
+            max_parallel: 4,
+            hedge_delay: Duration::from_millis(200),
+            max_peer_attempts: 10,
+            allow_retry: meta_queue_util < 0.15 && hash_queue_util < 0.15,
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn read_proc_cpu_ticks() -> Option<u64> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
@@ -404,5 +447,28 @@ mod tests {
         // High metadata queue -> multiplicative backoff.
         let down_mq = ctrl.compute_next_target(200, 190, 100, 4000, 1400, 2000, Some(40.0), 0);
         assert_eq!(down_mq, 170);
+    }
+
+    #[test]
+    fn metadata_race_plan_tightens_under_backlog_and_expands_when_starved() {
+        let starved = metadata_race_plan(0.05, 0.10);
+        assert_eq!(starved.initial_parallel, 2);
+        assert_eq!(starved.max_parallel, 4);
+        assert_eq!(starved.max_peer_attempts, 10);
+        assert!(starved.allow_retry);
+
+        let gp_busy = metadata_race_plan(0.05, 0.25);
+        assert!(!gp_busy.allow_retry);
+
+        let normal = metadata_race_plan(0.40, 0.20);
+        assert_eq!(normal.initial_parallel, 2);
+        assert_eq!(normal.max_peer_attempts, 6);
+        assert!(!normal.allow_retry);
+
+        let backlogged = metadata_race_plan(0.70, 0.50);
+        assert_eq!(backlogged.initial_parallel, 1);
+        assert_eq!(backlogged.max_parallel, 2);
+        assert_eq!(backlogged.max_peer_attempts, 3);
+        assert!(!backlogged.allow_retry);
     }
 }
