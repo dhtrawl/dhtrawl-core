@@ -39,6 +39,7 @@ External services and scrapers consume the core HTTP API (with optional static `
 - [Performance testing](./docs/benchmark.en.md)
 - [Optimization history](./docs/optimization-history.en.md)
 - [Optimization roadmap](./docs/roadmap.en.md)
+- [Mathematical formulation & near-optimal control](./docs/math-model-and-optimization.en.md)
 - [Deployment & configuration](./docs/deployment.en.md)
 - [Contributing](./CONTRIBUTING.md)
 - [License](#license)

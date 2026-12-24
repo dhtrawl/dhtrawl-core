@@ -2,7 +2,7 @@
 
 简体中文 | [English](./roadmap.en.md)
 
-本文档基于真实公网 DHT 运行数据（12 小时运行记录及 Phase 0–Phase 3 Step 1 实测基准，详见 [benchmark.md](./benchmark.md) 与 [optimization-history.md](./optimization-history.md)）和源码级定量审计，给出下一阶段（Phase 3.5 / Phase 4）的**四层近似最优工程模型**与**分阶段实施路线图**。
+本文档基于真实公网 DHT 运行数据（12 小时运行记录及 Phase 0–Phase 3 Step 1 实测基准，详见 [benchmark.md](./benchmark.md) 与 [optimization-history.md](./optimization-history.md)）和源码级定量审计，给出下一阶段（Phase 3.5 / Phase 4）的**四层近似最优工程模型**与**分阶段实施路线图**。完整数学建模、定理证明与 POMDP 核查见 [math-model-and-optimization.md](./math-model-and-optimization.md)。
 
 > [!IMPORTANT]
 > 本文档严格区分**已实测/可由守恒律证明的事实**与**待验证假设（pending validation）**。所有优化项均需遵循 `AGENTS.md` 的单变量 A/B 验收流程，在 `bench-host`（1 vCPU / 512 MiB）实测通过回归门槛后方可保留，否则回退并记录。

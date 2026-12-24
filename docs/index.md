@@ -29,6 +29,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 - [Optimization History & Benchmark Scripts (English)](./optimization-history.en.md) — optimization milestones, ineffective/rollback directions, bench and observation script usage
 - [优化路线图（简体中文）](./roadmap.md) — 定量瓶颈诊断、四层近似最优工程模型、P0–P4 分阶段路线图与验收门槛
 - [Optimization Roadmap (English)](./roadmap.en.md) — quantitative bottleneck diagnosis, four-layer near-optimal model, P0–P4 phased roadmap and validation gates
+- [数学建模与工程近似最优方法（简体中文）](./math-model-and-optimization.md) — POMDP 核查、样本路径 Little 定律证明、截断更新回报定理、背包 Bandit、贝叶斯最优停止与源码映射
+- [Mathematical Formulation & Near-Optimal Control (English)](./math-model-and-optimization.en.md) — POMDP proof audit, sample-path Little's Law bounds, Marginal Value Theorem, Knapsack-Bandit, Bayesian optimal stopping and code mapping
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}

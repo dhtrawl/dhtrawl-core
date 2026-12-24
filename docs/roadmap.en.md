@@ -2,7 +2,7 @@
 
 [简体中文](./roadmap.md) | English
 
-This roadmap defines the next-stage (Phase 3.5 / Phase 4) **four-layer near-optimal engineering model** and **phased implementation plan** for `dhtrawl-core`, grounded in live public-DHT run data (12-hour crawl record and Phase 0–Phase 3 Step 1 benchmarks; see [benchmark.en.md](./benchmark.en.md) and [optimization-history.en.md](./optimization-history.en.md)) and a source-level quantitative audit.
+This roadmap defines the next-stage (Phase 3.5 / Phase 4) **four-layer near-optimal engineering model** and **phased implementation plan** for `dhtrawl-core`, grounded in live public-DHT run data (12-hour crawl record and Phase 0–Phase 3 Step 1 benchmarks; see [benchmark.en.md](./benchmark.en.md) and [optimization-history.en.md](./optimization-history.en.md)) and a source-level quantitative audit. For full mathematical derivations, proof audits, and theorem statements, see [math-model-and-optimization.en.md](./math-model-and-optimization.en.md).
 
 > [!IMPORTANT]
 > This document strictly separates **measured facts / conservation-proven bounds** from **hypotheses pending validation**. Every optimization must follow the single-variable A/B workflow in `AGENTS.md` on `bench-host` (1 vCPU / 512 MiB) and pass regression gates before retention; regressions must be reverted and documented.

@@ -39,6 +39,7 @@ docker compose up -d
 - [性能测试](./docs/benchmark.md)
 - [优化历程](./docs/optimization-history.md)
 - [优化路线图](./docs/roadmap.md)
+- [数学建模与工程近似最优方法](./docs/math-model-and-optimization.md)
 - [部署与配置](./docs/deployment.md)
 - [贡献指南](./CONTRIBUTING.zh-CN.md)
 - [License](#license)
