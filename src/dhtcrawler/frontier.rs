@@ -1,7 +1,7 @@
 use crate::dhtcrawler::bootstrap::canonical_ip;
 use crate::protocol::id::Id;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -13,6 +13,9 @@ pub const DEFAULT_REVISIT_HEAP_CAP: usize = 8_192;
 pub const DEFAULT_VISITED_IP_CAP: usize = 4_000_000;
 pub const DEFAULT_VISITED_IP_FP_RATE: f64 = 0.001;
 pub const DEFAULT_VISITED_IP_ROTATION: Duration = Duration::from_secs(6 * 60 * 60);
+/// Minimum age of the oldest queued fresh node before Ring-LIFO evicts it on overflow.
+/// Keeps queue staleness bounded (~5s) while preserving O(1) fast-path drop under 35:1 overload.
+pub const DEFAULT_RING_EVICT_MIN_AGE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrontierNode {
@@ -161,6 +164,19 @@ impl RotatingIpFilter {
         }
     }
 
+    fn contains(&mut self, ip: IpAddr, now: Instant) -> (bool, bool) {
+        let rotated = self.maybe_rotate(now);
+        let (buf, len) = Self::ip_bytes(ip);
+        let key = &buf[..len];
+        let in_current = self.current.contains(key);
+        let in_previous = self
+            .previous
+            .as_ref()
+            .map(|b| b.contains(key))
+            .unwrap_or(false);
+        (in_current || in_previous, rotated)
+    }
+
     fn test_and_add(&mut self, ip: IpAddr, now: Instant) -> (bool, bool) {
         let rotated = self.maybe_rotate(now);
         let (buf, len) = Self::ip_bytes(ip);
@@ -196,10 +212,12 @@ pub struct PopBatch {
     pub nodes: Vec<FrontierNode>,
     pub fresh: usize,
     pub revisit: usize,
+    pub ip_rotations: usize,
 }
 
 struct FrontierInner {
     queue: VecDeque<(Id, SocketAddr, Instant)>,
+    queued_ips: HashSet<IpAddr>,
     max_queue: usize,
     lifo: bool,
     revisit: BinaryHeap<Reverse<RevisitEntry>>,
@@ -269,6 +287,7 @@ impl SampleFrontier {
         Self {
             inner: Mutex::new(FrontierInner {
                 queue: VecDeque::with_capacity(max_queue.min(4096)),
+                queued_ips: HashSet::with_capacity(max_queue.min(4096)),
                 max_queue: max_queue.max(1),
                 lifo,
                 revisit: BinaryHeap::new(),
@@ -304,6 +323,50 @@ impl SampleFrontier {
             if !is_public(ip) {
                 continue;
             }
+            if inner.lifo {
+                // Age-gated Drop-Oldest Ring-LIFO:
+                // - When full and the oldest entry is still fresh (< DEFAULT_RING_EVICT_MIN_AGE),
+                //   take the O(1) fast-path drop without touching Bloom/HashSet under the lock.
+                // - Once the oldest entry ages past the threshold, evict it to eliminate stale
+                //   bottom-of-stack dead wood, while deferring visited_ips marking until pop_batch.
+                let full = inner.queue.len() >= inner.max_queue;
+                if full {
+                    let oldest_stale = inner
+                        .queue
+                        .front()
+                        .map(|(_, _, ready_at)| {
+                            now.saturating_duration_since(*ready_at) >= DEFAULT_RING_EVICT_MIN_AGE
+                        })
+                        .unwrap_or(false);
+                    if !oldest_stale {
+                        out.dropped_full += 1;
+                        out.dropped_full_fresh += 1;
+                        continue;
+                    }
+                }
+                if inner.queued_ips.contains(&ip) {
+                    out.deduped += 1;
+                    continue;
+                }
+                let (seen, rotated) = inner.visited_ips.contains(ip, now);
+                if rotated {
+                    out.ip_rotations += 1;
+                }
+                if seen {
+                    out.deduped += 1;
+                    continue;
+                }
+                if full {
+                    if let Some((_, old_addr, _)) = inner.queue.pop_front() {
+                        inner.queued_ips.remove(&canonical_ip(old_addr.ip()));
+                        out.expired += 1;
+                    }
+                }
+                inner.queue.push_back((id, addr, now));
+                inner.queued_ips.insert(ip);
+                out.enqueued += 1;
+                continue;
+            }
             if inner.queue.len() >= inner.max_queue {
                 out.dropped_full += 1;
                 out.dropped_full_fresh += 1;
@@ -332,6 +395,7 @@ impl SampleFrontier {
         let mut nodes = Vec::with_capacity(limit.min(inner.queue.len() + inner.revisit.len()));
         let mut revisit = 0usize;
         let mut fresh = 0usize;
+        let mut ip_rotations = 0usize;
 
         while nodes.len() < limit {
             let due = inner
@@ -362,6 +426,17 @@ impl SampleFrontier {
             let Some((id, addr, ready_at)) = next else {
                 break;
             };
+            if inner.lifo {
+                let ip = canonical_ip(addr.ip());
+                inner.queued_ips.remove(&ip);
+                let (seen, rotated) = inner.visited_ips.test_and_add(ip, now);
+                if rotated {
+                    ip_rotations += 1;
+                }
+                if seen {
+                    continue;
+                }
+            }
             nodes.push(FrontierNode {
                 id,
                 addr,
@@ -375,6 +450,7 @@ impl SampleFrontier {
             nodes,
             fresh,
             revisit,
+            ip_rotations,
         }
     }
 
@@ -593,5 +669,67 @@ mod tests {
         assert_eq!(batch.fresh, 2);
         assert_eq!(batch.nodes[0].id, Id([3; 20]));
         assert_eq!(batch.nodes[1].id, Id([2; 20]));
+    }
+
+    #[test]
+    fn frontier_ring_lifo_evicts_oldest_without_burning_visited_bloom() {
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let now_clone = Arc::clone(&now);
+        let frontier = SampleFrontier::new_with_order(
+            2,
+            true,
+            4,
+            100,
+            0.001,
+            Duration::from_secs(3600),
+            Box::new(move || *now_clone.lock().unwrap()),
+        );
+        let out = frontier.push_discovered(
+            [
+                (Id([1; 20]), addr(8, 8, 4, 1)),
+                (Id([2; 20]), addr(8, 8, 4, 2)),
+                (Id([3; 20]), addr(8, 8, 4, 3)), // fast-path dropped while oldest is < 5s
+            ],
+            false,
+            |_| true,
+        );
+        assert_eq!(out.enqueued, 2);
+        assert_eq!(out.dropped_full, 1);
+        assert_eq!(out.expired, 0);
+
+        // Advance clock past DEFAULT_RING_EVICT_MIN_AGE so oldest entry becomes eligible for eviction.
+        *now.lock().unwrap() += DEFAULT_RING_EVICT_MIN_AGE + Duration::from_secs(1);
+        let out_evict = frontier.push_discovered(
+            [
+                (Id([22; 20]), addr(8, 8, 4, 2)), // duplicate while in queue
+                (Id([3; 20]), addr(8, 8, 4, 3)),  // evicts stale oldest (8.8.4.1)
+            ],
+            false,
+            |_| true,
+        );
+        assert_eq!(out_evict.enqueued, 1);
+        assert_eq!(out_evict.deduped, 1);
+        assert_eq!(out_evict.expired, 1);
+        assert_eq!(out_evict.dropped_full, 0);
+        assert_eq!(frontier.queue_len(), 2);
+
+        let batch = frontier.pop_batch(4);
+        assert_eq!(batch.fresh, 2);
+        assert_eq!(batch.nodes[0].id, Id([3; 20]));
+        assert_eq!(batch.nodes[1].id, Id([2; 20]));
+
+        // Evicted 8.8.4.1 was never dispatched, so it can still be admitted later;
+        // popped 8.8.4.2 and 8.8.4.3 are now marked visited and deduped.
+        let out2 = frontier.push_discovered(
+            [
+                (Id([1; 20]), addr(8, 8, 4, 1)),
+                (Id([2; 20]), addr(8, 8, 4, 2)),
+                (Id([3; 20]), addr(8, 8, 4, 3)),
+            ],
+            false,
+            |_| true,
+        );
+        assert_eq!(out2.enqueued, 1);
+        assert_eq!(out2.deduped, 2);
     }
 }

@@ -1390,6 +1390,8 @@ impl Inner {
                     .fetch_add(out.dropped_full as u64, Ordering::Relaxed);
                 self.counters.frontier_dropped_full_fresh.fetch_add(out.dropped_full_fresh as u64, Ordering::Relaxed);
                 self.counters.frontier_dropped_full_revisit.fetch_add(out.dropped_full_revisit as u64, Ordering::Relaxed);
+            }
+            if out.expired > 0 {
                 self.counters.frontier_expired.fetch_add(out.expired as u64, Ordering::Relaxed);
             }
             if out.ip_rotations > 0 {
@@ -2152,6 +2154,12 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .counters
                     .frontier_popped_revisit
                     .fetch_add(batch.revisit as u64, Ordering::Relaxed);
+            }
+            if batch.ip_rotations > 0 {
+                inner
+                    .counters
+                    .frontier_ip_rotations
+                    .fetch_add(batch.ip_rotations as u64, Ordering::Relaxed);
             }
             for node in batch.nodes {
                 let Ok(permit) = inner.sample_sem.clone().try_acquire_owned() else {
