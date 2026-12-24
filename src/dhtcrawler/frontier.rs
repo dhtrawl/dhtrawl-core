@@ -1,4 +1,5 @@
 use crate::dhtcrawler::bootstrap::canonical_ip;
+use crate::dhtcrawler::control::{context_bucket, BanditScheduler, NodeSource, CONTEXT_BUCKETS};
 use crate::protocol::id::Id;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet, VecDeque};
@@ -24,6 +25,8 @@ pub struct FrontierNode {
     pub is_revisit: bool,
     /// Fresh admission time or scheduled revisit eligibility time.
     pub ready_at: Instant,
+    /// Low-dimensional context bucket `(source, family, 4-bit ID prefix)` for Bandit scheduling.
+    pub context_bucket: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +34,7 @@ struct RevisitEntry {
     next_sample_at: Instant,
     id: Id,
     addr: SocketAddr,
+    context_bucket: u8,
 }
 
 impl Ord for RevisitEntry {
@@ -216,7 +220,12 @@ pub struct PopBatch {
 }
 
 struct FrontierInner {
-    queue: VecDeque<(Id, SocketAddr, Instant)>,
+    queue: VecDeque<(Id, SocketAddr, Instant, u8)>,
+    /// Stratified per-context-bucket Ring-LIFO queues used when `lifo && max_queue >= CONTEXT_BUCKETS`.
+    stratified: bool,
+    buckets: Vec<VecDeque<(Id, SocketAddr, Instant)>>,
+    per_bucket_cap: usize,
+    total_queued: usize,
     queued_ips: HashSet<IpAddr>,
     max_queue: usize,
     lifo: bool,
@@ -284,11 +293,29 @@ impl SampleFrontier {
         now: Box<dyn Fn() -> Instant + Send + Sync>,
     ) -> Self {
         let init_now = now();
+        let max_queue = max_queue.max(1);
+        let stratified = lifo && max_queue >= CONTEXT_BUCKETS;
+        let per_bucket_cap = if stratified {
+            (max_queue / CONTEXT_BUCKETS).max(1)
+        } else {
+            0
+        };
+        let buckets = if stratified {
+            (0..CONTEXT_BUCKETS)
+                .map(|_| VecDeque::with_capacity(per_bucket_cap.min(64)))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             inner: Mutex::new(FrontierInner {
-                queue: VecDeque::with_capacity(max_queue.min(4096)),
+                queue: VecDeque::with_capacity(if stratified { 0 } else { max_queue.min(4096) }),
+                stratified,
+                buckets,
+                per_bucket_cap,
+                total_queued: 0,
                 queued_ips: HashSet::with_capacity(max_queue.min(4096)),
-                max_queue: max_queue.max(1),
+                max_queue,
                 lifo,
                 revisit: BinaryHeap::new(),
                 max_revisit,
@@ -309,6 +336,16 @@ impl SampleFrontier {
         allow_ipv6: bool,
         is_public: impl Fn(IpAddr) -> bool,
     ) -> PushOutcome {
+        self.push_discovered_with_source(nodes, NodeSource::Sample, allow_ipv6, is_public)
+    }
+
+    pub fn push_discovered_with_source(
+        &self,
+        nodes: impl IntoIterator<Item = (Id, SocketAddr)>,
+        source: NodeSource,
+        allow_ipv6: bool,
+        is_public: impl Fn(IpAddr) -> bool,
+    ) -> PushOutcome {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let now = (inner.now)();
         let mut out = PushOutcome::default();
@@ -317,22 +354,19 @@ impl SampleFrontier {
                 continue;
             }
             let ip = canonical_ip(addr.ip());
-            if !allow_ipv6 && matches!(ip, IpAddr::V6(_)) {
+            let is_v6 = matches!(ip, IpAddr::V6(_));
+            if !allow_ipv6 && is_v6 {
                 continue;
             }
             if !is_public(ip) {
                 continue;
             }
-            if inner.lifo {
-                // Age-gated Drop-Oldest Ring-LIFO:
-                // - When full and the oldest entry is still fresh (< DEFAULT_RING_EVICT_MIN_AGE),
-                //   take the O(1) fast-path drop without touching Bloom/HashSet under the lock.
-                // - Once the oldest entry ages past the threshold, evict it to eliminate stale
-                //   bottom-of-stack dead wood, while deferring visited_ips marking until pop_batch.
-                let full = inner.queue.len() >= inner.max_queue;
+            let bucket = context_bucket(source, is_v6, id);
+            if inner.stratified {
+                let b_idx = bucket as usize;
+                let full = inner.buckets[b_idx].len() >= inner.per_bucket_cap;
                 if full {
-                    let oldest_stale = inner
-                        .queue
+                    let oldest_stale = inner.buckets[b_idx]
                         .front()
                         .map(|(_, _, ready_at)| {
                             now.saturating_duration_since(*ready_at) >= DEFAULT_RING_EVICT_MIN_AGE
@@ -357,13 +391,57 @@ impl SampleFrontier {
                     continue;
                 }
                 if full {
-                    if let Some((_, old_addr, _)) = inner.queue.pop_front() {
+                    if let Some((_, old_addr, _)) = inner.buckets[b_idx].pop_front() {
                         inner.queued_ips.remove(&canonical_ip(old_addr.ip()));
+                        inner.total_queued = inner.total_queued.saturating_sub(1);
                         out.expired += 1;
                     }
                 }
-                inner.queue.push_back((id, addr, now));
+                inner.buckets[b_idx].push_back((id, addr, now));
                 inner.queued_ips.insert(ip);
+                inner.total_queued += 1;
+                out.enqueued += 1;
+                continue;
+            }
+            if inner.lifo {
+                // Age-gated Drop-Oldest Ring-LIFO (flat mode for small max_queue < 96).
+                let full = inner.queue.len() >= inner.max_queue;
+                if full {
+                    let oldest_stale = inner
+                        .queue
+                        .front()
+                        .map(|(_, _, ready_at, _)| {
+                            now.saturating_duration_since(*ready_at) >= DEFAULT_RING_EVICT_MIN_AGE
+                        })
+                        .unwrap_or(false);
+                    if !oldest_stale {
+                        out.dropped_full += 1;
+                        out.dropped_full_fresh += 1;
+                        continue;
+                    }
+                }
+                if inner.queued_ips.contains(&ip) {
+                    out.deduped += 1;
+                    continue;
+                }
+                let (seen, rotated) = inner.visited_ips.contains(ip, now);
+                if rotated {
+                    out.ip_rotations += 1;
+                }
+                if seen {
+                    out.deduped += 1;
+                    continue;
+                }
+                if full {
+                    if let Some((_, old_addr, _, _)) = inner.queue.pop_front() {
+                        inner.queued_ips.remove(&canonical_ip(old_addr.ip()));
+                        inner.total_queued = inner.total_queued.saturating_sub(1);
+                        out.expired += 1;
+                    }
+                }
+                inner.queue.push_back((id, addr, now, bucket));
+                inner.queued_ips.insert(ip);
+                inner.total_queued += 1;
                 out.enqueued += 1;
                 continue;
             }
@@ -380,19 +458,24 @@ impl SampleFrontier {
                 out.deduped += 1;
                 continue;
             }
-            inner.queue.push_back((id, addr, now));
+            inner.queue.push_back((id, addr, now, bucket));
+            inner.total_queued += 1;
             out.enqueued += 1;
         }
         out
     }
 
     pub fn pop_batch(&self, limit: usize) -> PopBatch {
+        self.pop_batch_scored(limit, None)
+    }
+
+    pub fn pop_batch_scored(&self, limit: usize, bandit: Option<&BanditScheduler>) -> PopBatch {
         if limit == 0 {
             return PopBatch::default();
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let now = (inner.now)();
-        let mut nodes = Vec::with_capacity(limit.min(inner.queue.len() + inner.revisit.len()));
+        let mut nodes = Vec::with_capacity(limit.min(inner.total_queued + inner.revisit.len()));
         let mut revisit = 0usize;
         let mut fresh = 0usize;
         let mut ip_rotations = 0usize;
@@ -412,21 +495,44 @@ impl SampleFrontier {
                     addr: entry.addr,
                     is_revisit: true,
                     ready_at: entry.next_sample_at,
+                    context_bucket: entry.context_bucket,
                 });
                 revisit += 1;
             }
         }
 
-        while nodes.len() < limit {
-            let next = if inner.lifo {
-                inner.queue.pop_back()
-            } else {
-                inner.queue.pop_front()
-            };
-            let Some((id, addr, ready_at)) = next else {
-                break;
-            };
-            if inner.lifo {
+        if inner.stratified {
+            let mut non_empty = [false; CONTEXT_BUCKETS];
+            for (i, q) in inner.buckets.iter().enumerate() {
+                non_empty[i] = !q.is_empty();
+            }
+            let mut rr_cursor = 0usize;
+            while nodes.len() < limit && inner.total_queued > 0 {
+                let picked = if let Some(b) = bandit {
+                    b.select_bucket(&non_empty)
+                } else {
+                    let mut found = None;
+                    for offset in 0..CONTEXT_BUCKETS {
+                        let idx = (rr_cursor + offset) % CONTEXT_BUCKETS;
+                        if non_empty[idx] {
+                            rr_cursor = (idx + 1) % CONTEXT_BUCKETS;
+                            found = Some(idx);
+                            break;
+                        }
+                    }
+                    found
+                };
+                let Some(b_idx) = picked else {
+                    break;
+                };
+                let Some((id, addr, ready_at)) = inner.buckets[b_idx].pop_back() else {
+                    non_empty[b_idx] = false;
+                    continue;
+                };
+                if inner.buckets[b_idx].is_empty() {
+                    non_empty[b_idx] = false;
+                }
+                inner.total_queued = inner.total_queued.saturating_sub(1);
                 let ip = canonical_ip(addr.ip());
                 inner.queued_ips.remove(&ip);
                 let (seen, rotated) = inner.visited_ips.test_and_add(ip, now);
@@ -436,14 +542,46 @@ impl SampleFrontier {
                 if seen {
                     continue;
                 }
+                nodes.push(FrontierNode {
+                    id,
+                    addr,
+                    is_revisit: false,
+                    ready_at,
+                    context_bucket: b_idx as u8,
+                });
+                fresh += 1;
             }
-            nodes.push(FrontierNode {
-                id,
-                addr,
-                is_revisit: false,
-                ready_at,
-            });
-            fresh += 1;
+        } else {
+            while nodes.len() < limit {
+                let next = if inner.lifo {
+                    inner.queue.pop_back()
+                } else {
+                    inner.queue.pop_front()
+                };
+                let Some((id, addr, ready_at, bucket)) = next else {
+                    break;
+                };
+                inner.total_queued = inner.total_queued.saturating_sub(1);
+                if inner.lifo {
+                    let ip = canonical_ip(addr.ip());
+                    inner.queued_ips.remove(&ip);
+                    let (seen, rotated) = inner.visited_ips.test_and_add(ip, now);
+                    if rotated {
+                        ip_rotations += 1;
+                    }
+                    if seen {
+                        continue;
+                    }
+                }
+                nodes.push(FrontierNode {
+                    id,
+                    addr,
+                    is_revisit: false,
+                    ready_at,
+                    context_bucket: bucket,
+                });
+                fresh += 1;
+            }
         }
 
         PopBatch {
@@ -455,6 +593,17 @@ impl SampleFrontier {
     }
 
     pub fn schedule_revisit(&self, id: Id, addr: SocketAddr, delay: Duration) -> bool {
+        let bucket = context_bucket(NodeSource::Sample, canonical_ip(addr.ip()).is_ipv6(), id);
+        self.schedule_revisit_with_bucket(id, addr, delay, bucket)
+    }
+
+    pub fn schedule_revisit_with_bucket(
+        &self,
+        id: Id,
+        addr: SocketAddr,
+        delay: Duration,
+        context_bucket: u8,
+    ) -> bool {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.max_revisit == 0 || inner.revisit.len() >= inner.max_revisit {
             return false;
@@ -464,6 +613,7 @@ impl SampleFrontier {
             next_sample_at,
             id,
             addr,
+            context_bucket,
         }));
         true
     }
@@ -471,15 +621,14 @@ impl SampleFrontier {
     /// Fresh and revisit occupancy sampled under the same lock.
     pub fn occupancy(&self) -> (usize, usize, usize, usize) {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (inner.queue.len(), inner.max_queue, inner.revisit.len(), inner.max_revisit)
+        (inner.total_queued, inner.max_queue, inner.revisit.len(), inner.max_revisit)
     }
 
     pub fn queue_len(&self) -> usize {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .queue
-            .len()
+            .total_queued
     }
 
     pub fn revisit_len(&self) -> usize {
@@ -731,5 +880,36 @@ mod tests {
         );
         assert_eq!(out2.enqueued, 1);
         assert_eq!(out2.deduped, 2);
+    }
+
+    #[test]
+    fn stratified_frontier_isolates_keyspace_and_uses_bandit_scoring() {
+        let frontier = SampleFrontier::new_configured(4096, true);
+        let bandit = BanditScheduler::new(true);
+        // Train bucket for (Sample, v4, prefix 0x0) as high-yield and prefix 0xF as low-yield.
+        let id_hi = Id([0x01; 20]);
+        let id_lo = Id([0xF1; 20]);
+        let b_hi = context_bucket(NodeSource::Sample, false, id_hi);
+        let b_lo = context_bucket(NodeSource::Sample, false, id_lo);
+        for _ in 0..30 {
+            bandit.record_sample(b_hi, 12, 0.25, true);
+            bandit.record_sample(b_lo, 0, 1.5, true);
+        }
+        let out = frontier.push_discovered_with_source(
+            [
+                (id_lo, addr(8, 8, 5, 1)),
+                (id_hi, addr(8, 8, 5, 2)),
+            ],
+            NodeSource::Sample,
+            false,
+            |_| true,
+        );
+        assert_eq!(out.enqueued, 2);
+        assert_eq!(frontier.queue_len(), 2);
+
+        let batch = frontier.pop_batch_scored(1, Some(&bandit));
+        assert_eq!(batch.fresh, 1);
+        assert_eq!(batch.nodes[0].id, id_hi);
+        assert_eq!(batch.nodes[0].context_bucket, b_hi);
     }
 }

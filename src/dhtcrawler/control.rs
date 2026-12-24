@@ -3,6 +3,7 @@
 //! 2. Demand-pull Kanban concurrency controller for `sample_infohashes` permits.
 
 use crate::dhtcrawler::observation::{HistogramSnapshot, StageSnapshot, BOUNDS_MS, BUCKETS};
+use crate::protocol::id::Id;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -346,6 +347,175 @@ pub fn metadata_race_plan(meta_queue_util: f64, hash_queue_util: f64) -> Metadat
     }
 }
 
+pub const CONTEXT_BUCKETS: usize = 32; // 2 source classes * 2 address families * 8 3-bit ID prefixes
+const BANDIT_GAMMA: f64 = 0.995;
+const BANDIT_GLOBAL_GAMMA: f64 = 0.999;
+const BANDIT_UCB_BETA: f64 = 1.0;
+const BANDIT_VERIFIED_BONUS: f64 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NodeSource {
+    Sample = 0,
+    GetPeers = 1,
+    FindNode = 2,
+}
+
+#[inline]
+pub fn context_bucket(source: NodeSource, is_v6: bool, id: Id) -> u8 {
+    // Group Sample separately from GetPeers/FindNode so sparse FindNode buckets
+    // do not dilute cold-start exploration (2 * 2 * 8 = 32 buckets, 128 slots each = 4096).
+    let s = if matches!(source, NodeSource::Sample) { 0 } else { 1 };
+    let f = is_v6 as usize;
+    let p = (id.0[0] >> 5) as usize;
+    (s * 16 + f * 8 + p) as u8
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct BanditArm {
+    eff_pulls: f64,
+    ewma_reward: f64,
+    ewma_cost_secs: f64,
+}
+
+struct BanditInner {
+    arms: [BanditArm; CONTEXT_BUCKETS],
+    total_eff_pulls: f64,
+    fresh_ewma_reward: f64,
+    fresh_ewma_cost_secs: f64,
+    pop_seq: u64,
+}
+
+/// 96-bucket discounted Bang-per-Buck Knapsack-Bandit (UCB) with delayed verified-unique credit.
+pub struct BanditScheduler {
+    enabled: bool,
+    inner: Mutex<BanditInner>,
+}
+
+impl BanditScheduler {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            inner: Mutex::new(BanditInner {
+                arms: [BanditArm::default(); CONTEXT_BUCKETS],
+                total_eff_pulls: 0.0,
+                fresh_ewma_reward: 6.0,
+                fresh_ewma_cost_secs: 1.0,
+                pop_seq: 0,
+            }),
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn record_sample(&self, bucket: u8, new_hashes: u64, slot_secs: f64, is_fresh: bool) {
+        let idx = (bucket as usize).min(CONTEXT_BUCKETS - 1);
+        let cost = slot_secs.clamp(0.01, 10.0);
+        let reward = new_hashes as f64;
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let (old_pulls, new_pulls) = {
+            let arm = &mut st.arms[idx];
+            let old = arm.eff_pulls;
+            arm.eff_pulls = arm.eff_pulls * BANDIT_GAMMA + 1.0;
+            arm.ewma_reward = arm.ewma_reward * BANDIT_GAMMA + reward;
+            arm.ewma_cost_secs = arm.ewma_cost_secs * BANDIT_GAMMA + cost;
+            (old, arm.eff_pulls)
+        };
+        st.total_eff_pulls = (st.total_eff_pulls - old_pulls + new_pulls).max(0.0);
+        if is_fresh {
+            st.fresh_ewma_reward = st.fresh_ewma_reward * BANDIT_GLOBAL_GAMMA + reward;
+            st.fresh_ewma_cost_secs = st.fresh_ewma_cost_secs * BANDIT_GLOBAL_GAMMA + cost;
+        }
+    }
+
+    /// Delayed credit assignment from verified unique metadata output (P4).
+    pub fn record_verified_bonus(&self, bucket: u8) {
+        let idx = (bucket as usize).min(CONTEXT_BUCKETS - 1);
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.arms[idx].ewma_reward += BANDIT_VERIFIED_BONUS;
+    }
+
+    pub fn fresh_yield_per_sec(&self) -> f64 {
+        let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.fresh_ewma_reward / st.fresh_ewma_cost_secs.max(0.1)
+    }
+
+    /// Pick next non-empty context bucket using 10% exploration floor + 90% Bang-per-Buck UCB.
+    pub fn select_bucket(&self, non_empty: &[bool; CONTEXT_BUCKETS]) -> Option<usize> {
+        let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.pop_seq = st.pop_seq.wrapping_add(1);
+        if !self.enabled {
+            let start = (st.pop_seq as usize) % CONTEXT_BUCKETS;
+            for offset in 0..CONTEXT_BUCKETS {
+                let idx = (start + offset) % CONTEXT_BUCKETS;
+                if non_empty[idx] {
+                    return Some(idx);
+                }
+            }
+            return None;
+        }
+        // 5% mandatory exploration floor: pick least-sampled non-empty bucket.
+        if st.pop_seq % 20 == 0 {
+            let mut best_idx = None;
+            let mut min_pulls = f64::INFINITY;
+            for (idx, &has) in non_empty.iter().enumerate() {
+                if has && st.arms[idx].eff_pulls < min_pulls {
+                    min_pulls = st.arms[idx].eff_pulls;
+                    best_idx = Some(idx);
+                }
+            }
+            return best_idx;
+        }
+        let log_n = (st.total_eff_pulls + 2.0).ln().max(0.0);
+        let mut best_idx = None;
+        let mut best_score = f64::NEG_INFINITY;
+        for (idx, &has) in non_empty.iter().enumerate() {
+            if !has {
+                continue;
+            }
+            let arm = &st.arms[idx];
+            // Smooth prior (2.0 / 0.5 = 4.0 new hashes/slot-s) prevents cold-start collapse.
+            let rate = (arm.ewma_reward + 2.0) / (arm.ewma_cost_secs + 0.5);
+            let bonus = BANDIT_UCB_BETA * (log_n / (arm.eff_pulls + 1.0)).sqrt();
+            let score = rate + bonus;
+            if score > best_score {
+                best_score = score;
+                best_idx = Some(idx);
+            }
+        }
+        best_idx
+    }
+}
+
+/// Opportunity-cost admission gate for BEP-51 revisit scheduling (P3).
+/// Returns true iff expected revisit yield per slot-second >= 0.85 * fresh baseline.
+pub fn should_schedule_revisit(
+    discovered_new: usize,
+    samples_returned: usize,
+    total_num: i64,
+    interval_secs: u64,
+    observed_rtt_secs: f64,
+    timeout_secs: f64,
+    fresh_yield_per_sec: f64,
+) -> bool {
+    if discovered_new == 0 || samples_returned == 0 || total_num <= samples_returned as i64 {
+        return false;
+    }
+    let m = samples_returned as f64;
+    let k = discovered_new as f64;
+    let n = total_num as f64;
+    let novelty = (k + 1.0) / (m + 2.0);
+    let remaining_cap = (n - m).min(m);
+    let p_stay = (-(interval_secs as f64) / 3600.0).exp();
+    let expected_new = remaining_cap * novelty * p_stay;
+    let expected_cost = p_stay * observed_rtt_secs.clamp(0.05, timeout_secs.max(0.1))
+        + (1.0 - p_stay) * timeout_secs.max(0.2);
+    let revisit_yield = expected_new / expected_cost.max(0.05);
+    revisit_yield >= 0.85 * fresh_yield_per_sec.max(1.0)
+}
+
 #[cfg(target_os = "linux")]
 fn read_proc_cpu_ticks() -> Option<u64> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
@@ -470,5 +640,38 @@ mod tests {
         assert_eq!(backlogged.max_parallel, 2);
         assert_eq!(backlogged.max_peer_attempts, 3);
         assert!(!backlogged.allow_retry);
+    }
+
+    #[test]
+    fn bandit_prefers_higher_bang_per_buck_and_preserves_exploration() {
+        let bandit = BanditScheduler::new(true);
+        for _ in 0..40 {
+            bandit.record_sample(0, 10, 0.3, true); // high yield/slot-s (~33/s)
+            bandit.record_sample(1, 1, 1.5, true);  // low yield/slot-s (~0.67/s)
+        }
+        let mut mask = [false; CONTEXT_BUCKETS];
+        mask[0] = true;
+        mask[1] = true;
+        mask[2] = true; // never pulled -> should be picked during exploration
+        let mut picks = [0usize; 3];
+        for _ in 0..20 {
+            let b = bandit.select_bucket(&mask).unwrap();
+            picks[b] += 1;
+            if b == 2 {
+                bandit.record_sample(2, 0, 1.5, true);
+            }
+        }
+        assert!(picks[0] > picks[1], "high-yield arm 0 must dominate arm 1: {picks:?}");
+        assert!(picks[2] >= 1, "unexplored arm 2 must be explored: {picks:?}");
+    }
+
+    #[test]
+    fn revisit_gate_rejects_exhausted_or_low_yield_nodes_and_admits_whales() {
+        // Exhausted node (num <= samples) rejected
+        assert!(!should_schedule_revisit(8, 8, 8, 300, 0.2, 0.8, 5.0));
+        // Whale node (num=500, 12/16 new, 300s interval, 0.2s RTT) admitted
+        assert!(should_schedule_revisit(12, 16, 500, 300, 0.2, 0.8, 5.0));
+        // Low-novelty, 1h interval node rejected
+        assert!(!should_schedule_revisit(1, 16, 32, 3600, 0.4, 0.8, 5.0));
     }
 }

@@ -557,6 +557,7 @@ struct SourceEntry {
     hash: Id,
     generation: u64,
     first_family: usize,
+    origin_bucket: Option<u8>,
     families: u8,
     first_at: Instant,
     rotations: [u64; 2],
@@ -666,6 +667,16 @@ impl SourceObservations {
     // Observe every sample, including ignore-filter hits. Admission is still
     // decided entirely by the existing filter; only admitted work carries a token.
     pub fn sample(&self, hash: Id, family: usize, rotations: [u64; 2]) -> u64 {
+        self.sample_with_bucket(hash, family, None, rotations)
+    }
+
+    pub fn sample_with_bucket(
+        &self,
+        hash: Id,
+        family: usize,
+        origin_bucket: Option<u8>,
+        rotations: [u64; 2],
+    ) -> u64 {
         let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
         let index = self.index(hash, table.slots.len());
         if let Some(mut entry) = table.slots[index].filter(|entry| entry.hash == hash) {
@@ -682,12 +693,14 @@ impl SourceObservations {
         let generation = table.generation;
         let window_epoch = table.window_epoch;
         table.slots[index] = Some(SourceEntry {
-            hash, generation, first_family: family, families: 1 << family,
+            hash, generation, first_family: family, origin_bucket, families: 1 << family,
             first_at: Instant::now(), rotations, window_epoch, repeated: false, resolved: false,
         });
         generation
     }
 
+    /// Records verified metadata success and returns the originating bandit context bucket
+    /// on the first resolution (for delayed credit assignment).
     pub fn success(
         &self,
         hash: Id,
@@ -696,7 +709,7 @@ impl SourceObservations {
         retry: bool,
         rotations: [u64; 2],
         winning_peer: SocketAddr,
-    ) {
+    ) -> Option<u8> {
         let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
         let peer_family = canonical_ip(winning_peer.ip()).is_ipv6() as usize;
         table.counts.winning_peer_success[peer_family] += 1;
@@ -706,7 +719,7 @@ impl SourceObservations {
         if direct {
             table.counts.unknown += 1;
             table.counts.unknown_direct += 1;
-            return;
+            return None;
         }
         let index = self.index(hash, table.slots.len());
         let Some(mut entry) = table.slots[index].filter(|entry| {
@@ -714,7 +727,7 @@ impl SourceObservations {
         }) else {
             table.counts.unknown += 1;
             table.counts.unknown_cache_miss += 1;
-            return;
+            return None;
         };
         if entry.families == 3 {
             table.counts.ambiguous += 1;
@@ -723,6 +736,7 @@ impl SourceObservations {
         } else {
             table.counts.first_touch_ipv6 += 1;
         }
+        let first_resolution = !entry.resolved;
         if entry.resolved {
             table.counts.repeated_successes += 1;
         }
@@ -741,6 +755,7 @@ impl SourceObservations {
         table.age.record(entry.first_at.elapsed());
         entry.resolved = true;
         table.slots[index] = Some(entry);
+        first_resolution.then_some(entry.origin_bucket).flatten()
     }
 
     pub fn snapshot(&self, advance_window: bool) -> (SourceCounts, HistogramSnapshot, bool) {

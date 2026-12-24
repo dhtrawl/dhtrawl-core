@@ -2,8 +2,8 @@ use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
 use crate::dhtcrawler::control::{
-    metadata_race_plan, AdaptiveSampleTimeout, KanbanInput, KanbanSampleController,
-    MetadataRacePlan,
+    metadata_race_plan, should_schedule_revisit, AdaptiveSampleTimeout, BanditScheduler,
+    KanbanInput, KanbanSampleController, MetadataRacePlan, NodeSource,
 };
 use crate::dhtcrawler::frontier::{FrontierNode, SampleFrontier, SpliderTargetGen, DEFAULT_FRONTIER_QUEUE_CAP};
 use crate::dhtcrawler::ignore_hashes::IgnoreHashes;
@@ -302,6 +302,7 @@ pub struct CrawlerCounters {
     frontier_popped_fresh: AtomicU64,
     frontier_popped_revisit: AtomicU64,
     frontier_revisit_scheduled: AtomicU64,
+    frontier_revisit_rejected_low_yield: AtomicU64,
     frontier_ip_rotations: AtomicU64,
     v6_sample_dispatched: AtomicU64,
     v6_sample_ok: AtomicU64,
@@ -406,6 +407,7 @@ pub struct CrawlerStats {
     pub frontier_popped_fresh: u64,
     pub frontier_popped_revisit: u64,
     pub frontier_revisit_scheduled: u64,
+    pub frontier_revisit_rejected_low_yield: u64,
     pub frontier_ip_rotations: u64,
     pub v6_sample_dispatched: u64,
     pub v6_sample_ok: u64,
@@ -613,6 +615,7 @@ impl CrawlerCounters {
             frontier_popped_fresh: get(&self.frontier_popped_fresh),
             frontier_popped_revisit: get(&self.frontier_popped_revisit),
             frontier_revisit_scheduled: get(&self.frontier_revisit_scheduled),
+            frontier_revisit_rejected_low_yield: get(&self.frontier_revisit_rejected_low_yield),
             frontier_ip_rotations: get(&self.frontier_ip_rotations),
             v6_sample_dispatched: get(&self.v6_sample_dispatched),
             v6_sample_ok: get(&self.v6_sample_ok),
@@ -708,6 +711,7 @@ pub struct CrawlerObservation {
     metadata_success_by_attempt: [u64; 8],
     adaptive_sample_timeout_ms: (u64, u64),
     kanban_sample_target: usize,
+    bandit_fresh_yield_per_sec: f64,
     paused: bool,
     backpressure: bool,
 }
@@ -855,6 +859,7 @@ impl CrawlerObservation {
             "adaptive_sample_timeout_v4_ms": self.adaptive_sample_timeout_ms.0,
             "adaptive_sample_timeout_v6_ms": self.adaptive_sample_timeout_ms.1,
             "kanban_sample_target": self.kanban_sample_target,
+            "bandit_fresh_yield_per_sec": self.bandit_fresh_yield_per_sec,
             "metadata_success_by_attempt": self.metadata_success_by_attempt
         });
         window.state["backpressure"] = serde_json::json!(self.backpressure);
@@ -958,6 +963,7 @@ struct Inner {
     sample_sem_max: usize,
     adaptive_timeout: AdaptiveSampleTimeout,
     kanban: KanbanSampleController,
+    bandit: BanditScheduler,
     sought_node_id: RwLock<Id>,
     state: std::sync::atomic::AtomicU8,
     shutdown: CancellationToken,
@@ -1054,6 +1060,7 @@ impl Crawler {
             sample_sem_max,
             adaptive_timeout,
             kanban,
+            bandit: BanditScheduler::new(config.bandit_scheduling),
             sought_node_id: RwLock::new(Id::random()),
             state: std::sync::atomic::AtomicU8::new(0),
             shutdown: CancellationToken::new(),
@@ -1113,6 +1120,7 @@ impl Crawler {
             metadata_success_by_attempt: std::array::from_fn(|i| inner.observations.metadata_success_by_attempt[i].load(Ordering::Relaxed)),
             adaptive_sample_timeout_ms: inner.adaptive_timeout.current_ms(),
             kanban_sample_target: inner.kanban.target(),
+            bandit_fresh_yield_per_sec: inner.bandit.fresh_yield_per_sec(),
             paused: self.is_paused(),
             backpressure: inner.backpressure.paused.load(Ordering::Relaxed),
         }
@@ -1366,7 +1374,11 @@ impl Inner {
         .await;
     }
 
-    async fn send_discovered_nodes(&self, nodes: impl IntoIterator<Item = (Id, SocketAddr)>) {
+    async fn send_discovered_nodes(
+        &self,
+        source: NodeSource,
+        nodes: impl IntoIterator<Item = (Id, SocketAddr)>,
+    ) {
         if self.config.frontier_mode {
             let allow_ipv6 = self.config.allow_ipv6;
             let need_ktable = self.ktable.node_count() < FRONTIER_KTABLE_TARGET;
@@ -1380,7 +1392,7 @@ impl Inner {
             }
             let out = self
                 .frontier
-                .push_discovered(collected, allow_ipv6, is_public_ip);
+                .push_discovered_with_source(collected, source, allow_ipv6, is_public_ip);
             if out.enqueued > 0 {
                 self.counters
                     .frontier_enqueued
@@ -1665,7 +1677,10 @@ async fn find_node(inner: Arc<Inner>, node: NodeSnapshot) {
                 .ktable
                 .put_node(node.id, node.addr, &[NodeOption::Responded]);
             inner
-                .send_discovered_nodes(res.nodes.into_iter().map(|n| (n.id, n.addr)))
+                .send_discovered_nodes(
+                    NodeSource::FindNode,
+                    res.nodes.into_iter().map(|n| (n.id, n.addr)),
+                )
                 .await;
         }
         Err(err) => {
@@ -1864,7 +1879,10 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot, claimed_at: In
                 ],
             );
             inner
-                .send_discovered_nodes(res.nodes.into_iter().map(|n| (n.id, n.addr)))
+                .send_discovered_nodes(
+                    NodeSource::Sample,
+                    res.nodes.into_iter().map(|n| (n.id, n.addr)),
+                )
                 .await;
         }
         Err(ClientError::Krpc(_)) => {
@@ -1966,8 +1984,8 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                         .ignore_hashes_rotations
                         .fetch_add(1, Ordering::Relaxed);
                 }
-                let source_generation = Some(inner.observations.sources.sample(
-                    *sample, family, [
+                let source_generation = Some(inner.observations.sources.sample_with_bucket(
+                    *sample, family, Some(node.context_bucket), [
                         inner.counters.ignore_hashes_rotations.load(Ordering::Relaxed),
                         inner.counters.metadata_seen_rotations.load(Ordering::Relaxed),
                     ],
@@ -2002,6 +2020,12 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 }
             }
             node_sample.finish_processing();
+            inner.bandit.record_sample(
+                node.context_bucket,
+                discovered_count as u64,
+                request_elapsed.as_secs_f64(),
+                !node.is_revisit,
+            );
             if discovered_count == 0 {
                 inner
                     .counters
@@ -2015,9 +2039,32 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 };
                 let interval =
                     raw_interval.clamp(MIN_SAMPLE_INTERVAL_SECS, MAX_SAMPLE_INTERVAL_SECS);
-                if inner
+                let admit_revisit = if inner.config.revisit_opportunity_gate {
+                    should_schedule_revisit(
+                        discovered_count,
+                        res.samples.len(),
+                        res.num,
+                        interval,
+                        request_elapsed.as_secs_f64(),
+                        sample_timeout.as_secs_f64(),
+                        inner.bandit.fresh_yield_per_sec(),
+                    )
+                } else {
+                    true
+                };
+                if !admit_revisit {
+                    inner
+                        .counters
+                        .frontier_revisit_rejected_low_yield
+                        .fetch_add(1, Ordering::Relaxed);
+                } else if inner
                     .frontier
-                    .schedule_revisit(node.id, node.addr, Duration::from_secs(interval))
+                    .schedule_revisit_with_bucket(
+                        node.id,
+                        node.addr,
+                        Duration::from_secs(interval),
+                        node.context_bucket,
+                    )
                 {
                     inner
                         .counters
@@ -2035,10 +2082,19 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 );
             }
             inner
-                .send_discovered_nodes(res.nodes.into_iter().map(|n| (n.id, n.addr)))
+                .send_discovered_nodes(
+                    NodeSource::Sample,
+                    res.nodes.into_iter().map(|n| (n.id, n.addr)),
+                )
                 .await;
         }
         Err(ClientError::Krpc(_)) => {
+            inner.bandit.record_sample(
+                node.context_bucket,
+                0,
+                request_elapsed.as_secs_f64(),
+                !node.is_revisit,
+            );
             inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
             if is_v6 {
                 inner
@@ -2052,6 +2108,12 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 .fetch_add(1, Ordering::Relaxed);
         }
         Err(err) => {
+            inner.bandit.record_sample(
+                node.context_bucket,
+                0,
+                request_elapsed.as_secs_f64(),
+                !node.is_revisit,
+            );
             inner.counters.sample_fail.fetch_add(1, Ordering::Relaxed);
             if is_v6 {
                 inner
@@ -2147,7 +2209,9 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            let batch = inner.frontier.pop_batch(batch_size);
+            let batch = inner
+                .frontier
+                .pop_batch_scored(batch_size, Some(&inner.bandit));
             inner.counters.sample_ticks.fetch_add(1, Ordering::Relaxed);
             inner
                 .counters
@@ -2434,7 +2498,10 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
             }
             let res_nodes = res.nodes;
             inner
-                .send_discovered_nodes(res_nodes.clone().into_iter().map(|n| (n.id, n.addr)))
+                .send_discovered_nodes(
+                    NodeSource::GetPeers,
+                    res_nodes.clone().into_iter().map(|n| (n.id, n.addr)),
+                )
                 .await;
             let raw_values = res.values;
             let values: Vec<SocketAddr> = raw_values
@@ -2862,14 +2929,16 @@ fn spawn_metadata_workers(
                 resolution.finish(if result.is_some() { Outcome::Success } else { Outcome::OtherFailure });
                 inner.counters.metadata_processed.fetch_add(1, Ordering::Relaxed);
                 if let Some((torrent, winning_peer)) = result {
-                    inner.observations.sources.success(
+                    if let Some(origin_bucket) = inner.observations.sources.success(
                         req.info_hash, req.source_generation, req.node.is_none(), req.retries > 0,
                         [
                             inner.counters.ignore_hashes_rotations.load(Ordering::Relaxed),
                             inner.counters.metadata_seen_rotations.load(Ordering::Relaxed),
                         ],
                         winning_peer,
-                    );
+                    ) {
+                        inner.bandit.record_verified_bonus(origin_bucket);
+                    }
                     inner.counters.metadata_success.fetch_add(1, Ordering::Relaxed);
                     if req.retries > 0 {
                         inner
@@ -3515,6 +3584,7 @@ mod tests {
             metadata_success_by_attempt: [0; 8],
             adaptive_sample_timeout_ms: (2000, 2000),
             kanban_sample_target: 200,
+            bandit_fresh_yield_per_sec: 6.0,
             paused: false,
             backpressure: true,
         };

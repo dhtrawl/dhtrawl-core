@@ -78,6 +78,10 @@ struct CrawlArgs {
     no_metadata_adaptive_race: bool,
     #[arg(long, help = "Disable post-metadata get_peers scrape RPC")]
     no_scrape: bool,
+    #[arg(long, help = "Disable 96-bucket contextual Knapsack-Bandit frontier scheduling")]
+    no_bandit: bool,
+    #[arg(long, help = "Disable revisit opportunity-cost admission gate")]
+    no_revisit_gate: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -641,6 +645,12 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     }
     if args.no_scrape {
         config.enable_scrape = false;
+    }
+    if args.no_bandit {
+        config.bandit_scheduling = false;
+    }
+    if args.no_revisit_gate {
+        config.revisit_opportunity_gate = false;
     }
     if let Some(cap) = args.frontier_queue_cap {
         config.frontier_queue_cap = cap.max(1);
