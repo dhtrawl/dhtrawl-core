@@ -4,7 +4,7 @@ pub mod middleware;
 pub mod services;
 
 pub use services::{
-    CrawlerController, CrawlerRuntime, PgTorrentRepository, RepoError, RuntimeCrawlerController,
+    CrawlerController, CrawlerRuntime, CrawlerStatsView, PgTorrentRepository, RepoError, RuntimeCrawlerController,
     TorrentListPage, TorrentListParams, TorrentRepository,
 };
 
@@ -239,8 +239,13 @@ mod tests {
     struct StubCrawlerController;
 
     impl CrawlerController for StubCrawlerController {
-        fn stats_snapshot(&self) -> (CrawlerStats, usize, usize) {
-            (CrawlerStats::default(), 12, 34)
+        fn stats_view(&self) -> CrawlerStatsView {
+            CrawlerStatsView {
+                counters: serde_json::to_value(CrawlerStats::default()).unwrap(),
+                ktable_nodes: 12,
+                ktable_hashes: 34,
+                observation: json!({ "paused": false }),
+            }
         }
 
         fn config_json(&self) -> Value {
@@ -401,6 +406,7 @@ mod tests {
         let json: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["ktableNodes"], 12);
         assert_eq!(json["ktableHashes"], 34);
+        assert_eq!(json["observation"]["paused"], false);
 
         let ok_metrics = app
             .clone()

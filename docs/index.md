@@ -17,6 +17,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 - [Database Contract (English)](./contracts/database.en.md) — raw tables, versioned read-only views, incremental consumption and read-only roles
 - [Core API 契约（简体中文）](./contracts/core-api.md) — REST `/api/v1`、认证（含静态 API Token）、搜索与爬虫运行控制接口
 - [Core API Contract (English)](./contracts/core-api.en.md) — REST `/api/v1`, auth (including static API token), search and crawler runtime control endpoints
+- [节点与请求可观测性数学定义（简体中文）](./observability-math.md) — 窗口指标、匿名节点样本、来源标签与 JSONL
+- [Node and request observability (English)](./observability-math.en.md) — window metrics, anonymous node samples, source labels and JSONL
 - [OpenAPI v1](./contracts/openapi.v1.yaml) — core REST API machine-readable specification
 
 ## 性能测试与优化 / Benchmarks & Optimization

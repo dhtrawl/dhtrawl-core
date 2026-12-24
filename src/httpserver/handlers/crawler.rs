@@ -6,18 +6,21 @@ use chrono::Utc;
 use serde_json::{json, Value};
 
 pub async fn crawler_stats(State(state): State<AppState>) -> Json<Value> {
-    let (counters, ktable_nodes, ktable_hashes) = if let Some(crawler) = &state.crawler {
-        let (stats, nodes, hashes) = crawler.stats_snapshot();
+    let (counters, ktable_nodes, ktable_hashes, observation) = if let Some(crawler) = &state.crawler
+    {
+        let view = crawler.stats_view();
         (
-            serde_json::to_value(stats).unwrap_or(Value::Null),
-            nodes,
-            hashes,
+            view.counters,
+            view.ktable_nodes,
+            view.ktable_hashes,
+            view.observation,
         )
     } else {
         (
             serde_json::to_value(CrawlerStats::default()).unwrap_or(Value::Null),
             0,
             0,
+            Value::Null,
         )
     };
     Json(json!({
@@ -25,6 +28,7 @@ pub async fn crawler_stats(State(state): State<AppState>) -> Json<Value> {
         "counters": counters,
         "ktableNodes": ktable_nodes,
         "ktableHashes": ktable_hashes,
+        "observation": observation,
     }))
 }
 

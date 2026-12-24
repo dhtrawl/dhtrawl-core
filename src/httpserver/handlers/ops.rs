@@ -56,8 +56,9 @@ pub async fn metrics(State(state): State<AppState>) -> String {
         "# HELP dhtrawl_torrents_total Total torrents indexed\n# TYPE dhtrawl_torrents_total gauge\ndhtrawl_torrents_total {torrents}\n# HELP dhtrawl_torrent_files_total Total torrent files indexed\n# TYPE dhtrawl_torrent_files_total gauge\ndhtrawl_torrent_files_total {files}\n"
     );
     if let Some(crawler) = &state.crawler {
-        let (stats, ktable_nodes, ktable_hashes) = crawler.stats_snapshot();
-        if let Ok(Value::Object(map)) = serde_json::to_value(stats) {
+        let view = crawler.stats_view();
+        let (ktable_nodes, ktable_hashes) = (view.ktable_nodes, view.ktable_hashes);
+        if let Value::Object(map) = view.counters {
             for (key, value) in map {
                 if let Some(number) = value.as_u64() {
                     out.push_str(&format!("dhtrawl_crawler_{key} {number}\n"));

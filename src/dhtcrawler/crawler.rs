@@ -1,11 +1,17 @@
 use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
-use crate::dhtcrawler::frontier::{FrontierNode, SampleFrontier, SpliderTargetGen};
+use crate::dhtcrawler::frontier::{FrontierNode, SampleFrontier, SpliderTargetGen, DEFAULT_FRONTIER_QUEUE_CAP};
 use crate::dhtcrawler::ignore_hashes::IgnoreHashes;
+use crate::dhtcrawler::observation::{
+    FamilyHistograms, HistogramSnapshot, LatencyHistogram, NodeBucketSnapshot, NodeObservations,
+    NodeSamples, NodeSampleSnapshot,
+    Outcome, SourceCounts, SourceObservations, Stage, StageSnapshot, NODE_BUCKETS, SOURCE_SLOTS,
+};
 use crate::protocol::dht::client::DhtClient;
 use crate::protocol::dht::ktable::{
-    HashPeer, KTable, NodeOption, NodeSnapshot, MAX_SAMPLE_INTERVAL_SECS, MIN_SAMPLE_INTERVAL_SECS,
+    HashPeer, KTable, NodeOption, NodeSnapshot, MAX_SAMPLE_INTERVAL_SECS,
+    MIN_SAMPLE_INTERVAL_SECS,
 };
 use crate::protocol::dht::responder::{AnnounceEvent, Responder};
 use crate::protocol::dht::server::{ClientError, DhtServer};
@@ -27,6 +33,10 @@ const METADATA_SEEN_CAPACITY: usize = 6_000_000;
 const METADATA_SEEN_FP_RATE: f64 = 0.001;
 const METADATA_SEEN_ROTATION: Duration = Duration::from_secs(24 * 60 * 60);
 const FRONTIER_KTABLE_TARGET: usize = 2_048;
+
+fn bounded_ratio(numerator: u64, denominator: u64) -> Option<f64> {
+    (denominator > 0 && numerator <= denominator).then(|| numerator as f64 / denominator as f64)
+}
 const FRONTIER_LOW_WATER: usize = 2_000;
 const HASH_QUEUE_PER_SCALE: usize = 400;
 const METADATA_QUEUE_PER_SCALE: usize = 200;
@@ -130,6 +140,7 @@ pub struct DiscoveredNode {
 #[derive(Clone, Debug)]
 struct HashRequest {
     info_hash: Id,
+    source_generation: Option<u64>,
     node: Option<SocketAddr>,
     direct_peer: Option<SocketAddr>,
     depth: u8,
@@ -139,6 +150,7 @@ struct HashRequest {
 #[derive(Clone, Debug)]
 struct MetadataRequest {
     info_hash: Id,
+    source_generation: Option<u64>,
     node: Option<SocketAddr>,
     peers: Vec<SocketAddr>,
     alt_nodes: Vec<SocketAddr>,
@@ -278,6 +290,10 @@ pub struct CrawlerCounters {
     frontier_enqueued: AtomicU64,
     frontier_deduped: AtomicU64,
     frontier_dropped_full: AtomicU64,
+    frontier_dropped_full_fresh: AtomicU64,
+    frontier_dropped_full_revisit: AtomicU64,
+    frontier_expired: AtomicU64,
+    frontier_queue_wait: AtomicU64,
     frontier_popped_fresh: AtomicU64,
     frontier_popped_revisit: AtomicU64,
     frontier_revisit_scheduled: AtomicU64,
@@ -285,6 +301,9 @@ pub struct CrawlerCounters {
     v6_sample_dispatched: AtomicU64,
     v6_sample_ok: AtomicU64,
     v6_sample_fail: AtomicU64,
+    v6_sample_empty: AtomicU64,
+    v6_sample_new: AtomicU64,
+    v6_sample_ignored: AtomicU64,
     v6_get_peers_ok: AtomicU64,
     v6_get_peers_values: AtomicU64,
     v6_metadata_success: AtomicU64,
@@ -368,6 +387,16 @@ pub struct CrawlerStats {
     pub frontier_enqueued: u64,
     pub frontier_deduped: u64,
     pub frontier_dropped_full: u64,
+    pub frontier_dropped_full_fresh: u64,
+    pub frontier_dropped_full_revisit: u64,
+    pub frontier_expired: u64,
+    pub frontier_queue_wait: u64,
+    pub frontier_admission_drop_rate: Option<f64>,
+    pub sample_timeout_rate: Option<f64>,
+    pub sample_new_ratio: Option<f64>,
+    pub sample_zero_new_rate: Option<f64>,
+    pub queue_utilization: Option<f64>,
+    pub queue_utilization_overflow: bool,
     pub frontier_popped_fresh: u64,
     pub frontier_popped_revisit: u64,
     pub frontier_revisit_scheduled: u64,
@@ -375,12 +404,116 @@ pub struct CrawlerStats {
     pub v6_sample_dispatched: u64,
     pub v6_sample_ok: u64,
     pub v6_sample_fail: u64,
+    pub v6_sample_empty: u64,
+    pub v6_sample_new: u64,
+    pub v6_sample_ignored: u64,
     pub v6_get_peers_ok: u64,
     pub v6_get_peers_values: u64,
     pub v6_metadata_success: u64,
     pub inbound_direct_peer_enqueued: u64,
     pub inbound_direct_peer_v6_enqueued: u64,
     pub inbound_direct_peer_success: u64,
+}
+
+/// A bounded, machine-readable discrete-time observation.  `cumulative` keeps
+/// the legacy counters intact while `delta` is always a non-negative window
+/// difference (or zero after a counter reset).
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ObservabilityWindow {
+    pub window_start: f64,
+    pub window_end: f64,
+    pub duration: f64,
+    pub duration_secs: f64,
+    pub counter_reset: bool,
+    pub cumulative: serde_json::Value,
+    pub delta: serde_json::Value,
+    pub state: serde_json::Value,
+    pub actions: serde_json::Value,
+    pub transitions: serde_json::Value,
+    pub reward: serde_json::Value,
+    pub constraints: serde_json::Value,
+    pub node_observation: serde_json::Value,
+}
+
+fn window_number_map(current: &CrawlerStats, previous: Option<&CrawlerStats>) -> (serde_json::Value, serde_json::Value, bool) {
+    let now = serde_json::to_value(current).unwrap_or(serde_json::Value::Null);
+    let old = previous.and_then(|p| serde_json::to_value(p).ok());
+    let mut delta = serde_json::Map::new();
+    let mut reset = false;
+    if let Some(serde_json::Value::Object(old)) = old {
+        if let serde_json::Value::Object(cur) = &now {
+            for (key, value) in cur {
+                if let Some(n) = value.as_u64() {
+                    let o = old.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+                    if n < o { reset = true; delta.insert(key.clone(), serde_json::json!(0)); }
+                    else { delta.insert(key.clone(), serde_json::json!(n - o)); }
+                }
+            }
+        }
+    } else if let serde_json::Value::Object(cur) = &now {
+        for (key, value) in cur { if value.is_u64() { delta.insert(key.clone(), serde_json::json!(0)); } }
+    }
+    (now, serde_json::Value::Object(delta), reset)
+}
+
+pub fn observability_window(
+    start: f64, end: f64, current: &CrawlerStats, previous: Option<&CrawlerStats>,
+    frontier_current: Option<usize>, hash_current: Option<usize>, metadata_current: Option<usize>,
+    frontier_cap: usize, hash_cap: usize, metadata_cap: usize,
+    ktable_nodes: usize, ktable_hashes: usize, paused: bool,
+) -> ObservabilityWindow {
+    let (cumulative, delta, counter_reset) = window_number_map(current, previous);
+    let d = |name: &str| delta.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+    // Preserve the legacy zero-on-reset delta map, but distinguish unknown
+    // window counts from observed zeros in the split queue accounting.
+    let observed_delta = |counter: fn(&CrawlerStats) -> u64| {
+        counter(current).checked_sub(counter(previous?))
+    };
+    let scheduled = observed_delta(|s| s.frontier_revisit_scheduled);
+    let schedule_failed = observed_delta(|s| s.frontier_dropped_full_revisit);
+    let ratio = |n: u64, q: u64| if q == 0 { serde_json::Value::Null } else { serde_json::json!(n as f64 / q as f64) };
+    let actions = serde_json::json!({
+        "sample_dispatched": d("sample_dispatched_total"), "get_peers_dispatched": null,
+        "find_node_dispatched": null, "metadata_dispatched": null,
+        "frontier_fresh_enqueued": d("frontier_enqueued"), "frontier_revisit_enqueued": d("frontier_revisit_scheduled"),
+        "admission_full_drops_fresh": d("frontier_dropped_full_fresh"), "admission_full_drops_revisit": d("frontier_dropped_full_revisit"),
+        "eviction": d("nodes_evicted"), "backpressure_pause": d("backpressure_pause"), "backpressure_resume": d("backpressure_resume")
+    });
+    let transitions = serde_json::json!({
+        "frontier": {
+            "enqueue": d("frontier_enqueued"),
+            "pop": d("frontier_popped_fresh") + d("frontier_popped_revisit"),
+            "drop": d("frontier_dropped_full"),
+            "dedupe": d("frontier_deduped")
+        },
+        "frontier_legacy_semantics": "enqueue, drop and dedupe are fresh discovery counts; pop includes fresh and revisit removals",
+        "fresh_frontier": {
+            "admitted": observed_delta(|s| s.frontier_enqueued),
+            "popped": observed_delta(|s| s.frontier_popped_fresh),
+            "dropped_full": observed_delta(|s| s.frontier_dropped_full_fresh),
+            "deduped": observed_delta(|s| s.frontier_deduped),
+            "admission_attempts": null,
+            "rejected_invalid_or_filtered": null
+        },
+        "revisit_heap": {
+            "scheduled": scheduled,
+            "admitted": scheduled,
+            "popped": observed_delta(|s| s.frontier_popped_revisit),
+            "dropped_full_or_disabled": schedule_failed,
+            "schedule_attempts": scheduled.zip(schedule_failed).and_then(|(ok, fail)| ok.checked_add(fail)),
+            "dropped_full": null,
+            "dropped_disabled": null
+        },
+        "hash": {"new": d("sample_hashes_new"), "ignored": d("sample_hashes_ignored")},
+        "sample": {"ok": d("sample_ok"), "timeout": d("sample_fail_timeout"), "empty": d("sample_empty_responses")},
+        "get_peers": {"ok": d("get_peers_ok"), "timeout": null, "values": d("get_peers_values")},
+        "metadata": {"success": d("metadata_success"), "fail": d("metadata_failed")},
+        "address_family": {"v4_sample_ok": null, "v6_sample_ok": null, "v4_metadata_success": null, "v6_metadata_success": null, "reason": "requires live stage observation"}
+    });
+    let reward = serde_json::json!({ "new_hashes_per_sample": ratio(d("sample_hashes_new"), d("sample_dispatched_total")), "new_hashes_per_request": ratio(d("sample_hashes_new"), d("sample_dispatched_total") + d("get_peers_ok")), "new_nodes_per_find_node": ratio(d("find_node_new_nodes"), d("find_node_ok") + d("find_node_fail")), "metadata_success_per_request": ratio(d("metadata_success"), d("metadata_processed")), "unique_per_cpu_second": serde_json::Value::Null, "unique_per_udp_byte": serde_json::Value::Null, "timeout_cost": d("sample_fail_timeout") + d("peer_timeout"), "ratio_semantics": "window event throughput ratios; starts and completions can belong to different cohorts" });
+    let util = |q: Option<usize>, cap: usize| match q { Some(q) if cap > 0 => serde_json::json!(q as f64 / cap as f64), _ => serde_json::Value::Null };
+    let constraints = serde_json::json!({ "frontier_admission_drop_rate": ratio(d("frontier_dropped_full"), d("frontier_enqueued") + d("frontier_dropped_full")), "sample_timeout_rate": ratio(d("sample_fail_timeout"), d("sample_dispatched_total")), "sample_timeout_rate_semantics": "legacy timeout events divided by starts; may span different cohorts", "peer_timeout_rate": null, "udp_rcvbuf_errors_delta": serde_json::Value::Null, "unavailable": ["udp_rcvbuf_errors_delta", "cpu_percent", "rss_mib", "network_bytes"], "queue_utilization_current": util(frontier_current, frontier_cap), "queue_utilization_peak": util(Some(current.frontier_queue_peak as usize), frontier_cap), "queue_utilization_overflow": frontier_current.map(|q| q > frontier_cap).unwrap_or(false) || current.frontier_queue_peak as usize > frontier_cap, "rss_mib": serde_json::Value::Null, "cpu_percent": serde_json::Value::Null });
+    ObservabilityWindow { window_start: start, window_end: end, duration: (end-start).max(0.0), duration_secs: (end-start).max(0.0), counter_reset, cumulative, delta, state: serde_json::json!({"frontier":{"current":frontier_current,"current_at_start":null,"peak":current.frontier_queue_peak,"cap":frontier_cap},"revisit_queue":{"current":null,"current_at_start":null,"cap":null,"peak":null,"ready_current":null},"hash_queue":{"current":hash_current,"peak":current.hash_queue_peak,"cap":hash_cap},"metadata_queue":{"current":metadata_current,"peak":current.metadata_queue_peak,"cap":metadata_cap},"inflight":null,"ktable":{"nodes":ktable_nodes,"hashes":ktable_hashes},"v4_v6_active":{"v4":null,"v6":null},"paused":paused,"backpressure":paused}), actions, transitions, reward, constraints, node_observation: serde_json::json!({"top_k":32,"entries":[],"anonymization":"live node observation unavailable","individual_nodes":null,"missing":["rtt","interval","individual_nodes"]}) }
 }
 
 impl CrawlerCounters {
@@ -460,6 +593,16 @@ impl CrawlerCounters {
             frontier_enqueued: get(&self.frontier_enqueued),
             frontier_deduped: get(&self.frontier_deduped),
             frontier_dropped_full: get(&self.frontier_dropped_full),
+            frontier_dropped_full_fresh: get(&self.frontier_dropped_full_fresh),
+            frontier_dropped_full_revisit: get(&self.frontier_dropped_full_revisit),
+            frontier_expired: get(&self.frontier_expired),
+            frontier_queue_wait: get(&self.frontier_queue_wait),
+            frontier_admission_drop_rate: bounded_ratio(get(&self.frontier_dropped_full), get(&self.frontier_enqueued).saturating_add(get(&self.frontier_dropped_full))),
+            sample_timeout_rate: bounded_ratio(get(&self.sample_fail_timeout), get(&self.sample_dispatched_total)),
+            sample_new_ratio: bounded_ratio(get(&self.sample_hashes_new), get(&self.sample_hashes_new).saturating_add(get(&self.sample_hashes_ignored))),
+            sample_zero_new_rate: bounded_ratio(get(&self.sample_zero_new), get(&self.sample_ok)),
+            queue_utilization: bounded_ratio(get(&self.frontier_queue_peak), DEFAULT_FRONTIER_QUEUE_CAP as u64),
+            queue_utilization_overflow: get(&self.frontier_queue_peak) > DEFAULT_FRONTIER_QUEUE_CAP as u64,
             frontier_popped_fresh: get(&self.frontier_popped_fresh),
             frontier_popped_revisit: get(&self.frontier_popped_revisit),
             frontier_revisit_scheduled: get(&self.frontier_revisit_scheduled),
@@ -467,6 +610,9 @@ impl CrawlerCounters {
             v6_sample_dispatched: get(&self.v6_sample_dispatched),
             v6_sample_ok: get(&self.v6_sample_ok),
             v6_sample_fail: get(&self.v6_sample_fail),
+            v6_sample_empty: get(&self.v6_sample_empty),
+            v6_sample_new: get(&self.v6_sample_new),
+            v6_sample_ignored: get(&self.v6_sample_ignored),
             v6_get_peers_ok: get(&self.v6_get_peers_ok),
             v6_get_peers_values: get(&self.v6_get_peers_values),
             v6_metadata_success: get(&self.v6_metadata_success),
@@ -474,6 +620,293 @@ impl CrawlerCounters {
             inbound_direct_peer_v6_enqueued: get(&self.inbound_direct_peer_v6_enqueued),
             inbound_direct_peer_success: get(&self.inbound_direct_peer_success),
         }
+    }
+}
+
+const STAGE_NAMES: [&str; 11] = [
+    "ping_rpc", "find_node_rpc", "sample_rpc", "get_peers_rpc", "scrape_rpc",
+    "metadata_peer_attempt", "sample_work", "get_peers_work", "metadata_work",
+    "announce_work", "metadata_resolution",
+];
+
+#[derive(Default)]
+struct LiveObservations {
+    stages: [Stage; STAGE_NAMES.len()],
+    claim_wait: LatencyHistogram,
+    sample_rtt: FamilyHistograms,
+    frontier_wait_by_class: FamilyHistograms,
+    sources: SourceObservations,
+    nodes: NodeObservations,
+    node_samples: NodeSamples,
+    sample_new_by_family: [AtomicU64; 2],
+    sample_ignored_by_family: [AtomicU64; 2],
+}
+
+const PING_RPC: usize = 0;
+const FIND_NODE_RPC: usize = 1;
+const SAMPLE_RPC: usize = 2;
+const GET_PEERS_RPC: usize = 3;
+const SCRAPE_RPC: usize = 4;
+const PEER_ATTEMPT: usize = 5;
+const SAMPLE_WORK: usize = 6;
+const GET_PEERS_WORK: usize = 7;
+const METADATA_WORK: usize = 8;
+const ANNOUNCE_WORK: usize = 9;
+const METADATA_RESOLUTION: usize = 10;
+
+async fn observed_rpc<T>(
+    stage: &Stage,
+    addr: SocketAddr,
+    request: impl std::future::Future<Output = Result<T, ClientError>>,
+) -> Result<T, ClientError> {
+    let guard = stage.begin(Some(addr));
+    let result = request.await;
+    guard.finish(match &result {
+        Ok(_) => Outcome::Success,
+        Err(ClientError::Timeout) => Outcome::Timeout,
+        Err(_) => Outcome::OtherFailure,
+    });
+    result
+}
+
+async fn rpc_with_outer_timeout<T>(
+    budget: Duration,
+    request: impl std::future::Future<Output = Result<T, ClientError>>,
+) -> Result<T, ClientError> {
+    tokio::time::timeout(budget, request).await.unwrap_or(Err(ClientError::Timeout))
+}
+
+fn channel_queue_json<T>(tx: &mpsc::Sender<T>) -> serde_json::Value {
+    serde_json::json!({
+        "current": tx.max_capacity().saturating_sub(tx.capacity()),
+        "cap": tx.max_capacity(),
+        "closed": tx.is_closed()
+    })
+}
+
+/// Independent snapshots for each reader; retaining one previous snapshot is sufficient.
+pub struct CrawlerObservation {
+    pub counters: CrawlerStats,
+    queues: serde_json::Value,
+    stages: [StageSnapshot; STAGE_NAMES.len()],
+    claim_wait: HistogramSnapshot,
+    sample_rtt: [HistogramSnapshot; 2],
+    frontier_wait_by_class: [HistogramSnapshot; 2],
+    sources: (SourceCounts, HistogramSnapshot, bool),
+    nodes: [NodeBucketSnapshot; NODE_BUCKETS],
+    node_samples: NodeSampleSnapshot,
+    sample_new_by_family: [u64; 2],
+    sample_ignored_by_family: [u64; 2],
+    paused: bool,
+    backpressure: bool,
+}
+
+impl CrawlerObservation {
+    fn inflight(&self) -> serde_json::Value {
+        STAGE_NAMES.iter().zip(self.stages.iter())
+            .map(|(name, stage)| ((*name).to_string(), serde_json::json!(stage.inflight())))
+            .collect::<serde_json::Map<_, _>>().into()
+    }
+
+    pub fn active_work(&self) -> u64 {
+        [PING_RPC, FIND_NODE_RPC, SAMPLE_WORK, GET_PEERS_WORK, METADATA_WORK, ANNOUNCE_WORK]
+            .iter().map(|&i| self.stages[i].inflight()).sum()
+    }
+
+    fn stage_json(&self, previous: Option<&Self>) -> serde_json::Value {
+        STAGE_NAMES.iter().enumerate().map(|(i, name)| {
+            let stage = self.stages[i];
+            let delta = previous.map(|p| stage.delta(p.stages[i]));
+            ((*name).to_string(), serde_json::json!({"cumulative": stage, "delta": delta, "counter_reset": previous.map(|p| stage.counter_reset(p.stages[i])).unwrap_or(false)}))
+        }).collect::<serde_json::Map<_, _>>().into()
+    }
+
+    fn latency(&self, previous: Option<&Self>) -> serde_json::Value {
+        let zero = HistogramSnapshot::default();
+        let sample_old = previous.map(|p| p.sample_rtt).unwrap_or_default();
+        let wait_old = previous.map(|p| p.frontier_wait_by_class).unwrap_or_default();
+        serde_json::json!({
+            "frontier_fresh_ready_to_sample_start": self.frontier_wait_by_class[0].summary(&wait_old[0]),
+            "frontier_revisit_ready_to_sample_start": self.frontier_wait_by_class[1].summary(&wait_old[1]),
+            "frontier_ready_to_sample_start": HistogramSnapshot::combined_summary(self.frontier_wait_by_class, wait_old),
+            "ktable_claim_to_sample_start": self.claim_wait.summary(previous.map(|p| &p.claim_wait).unwrap_or(&zero)),
+            "sample_success_rtt": HistogramSnapshot::combined_summary(self.sample_rtt, sample_old),
+            "sample_success_rtt_by_dht_family": {
+                "ipv4": self.sample_rtt[0].summary(&sample_old[0]),
+                "ipv6": self.sample_rtt[1].summary(&sample_old[1]),
+                "unknown": zero.summary(&zero)
+            },
+            "quantile_method": "nearest_rank_bucket_upper_bound_ms"
+        })
+    }
+
+    fn node_json(&self, previous: Option<&Self>) -> serde_json::Value {
+        let entries: Vec<_> = self.nodes.iter().enumerate().map(|(i, bucket)| {
+            serde_json::json!({
+                "bucket": i,
+                "cumulative": bucket,
+                "delta": previous.map(|p| bucket.delta(p.nodes[i])),
+                "counter_reset": previous.map(|p| bucket.counter_reset(p.nodes[i])).unwrap_or(false),
+                "success_rtt_cumulative": bucket.rtt.summary(&HistogramSnapshot::default()),
+                "success_rtt_delta": previous.map(|p| bucket.rtt.summary(&p.nodes[i].rtt))
+            })
+        }).collect();
+        serde_json::json!({
+            "top_k": NODE_BUCKETS,
+            "bucket_count": NODE_BUCKETS,
+            "aggregation": "fixed_hash_buckets",
+            "entries": entries,
+            "anonymization": "process-random hash of node ID and canonical endpoint; collisions aggregate",
+            "interval_bucket_upper_bounds_secs": [-1, 0, 60, 300, 900, 3600],
+            "individual_nodes": self.node_samples.json(previous.map(|p| &p.node_samples)),
+            "missing": ["full_network_node_inventory"]
+        })
+    }
+
+    fn sample_hash_family_json(&self, previous: Option<&Self>) -> serde_json::Value {
+        let new = |i: usize| self.sample_new_by_family[i].saturating_sub(previous.map(|p| p.sample_new_by_family[i]).unwrap_or(0));
+        let ignored = |i: usize| self.sample_ignored_by_family[i].saturating_sub(previous.map(|p| p.sample_ignored_by_family[i]).unwrap_or(0));
+        serde_json::json!({
+            "ipv4": {"new": new(0), "ignored": ignored(0)},
+            "ipv6": {"new": new(1), "ignored": ignored(1)},
+            "unknown": {"new": 0, "ignored": 0}
+        })
+    }
+
+    fn source_json(&self, previous: Option<&Self>) -> serde_json::Value {
+        let old = previous.map(|p| p.sources).unwrap_or_default();
+        let counts = self.sources.0.delta(old.0);
+        let mut counts_json = serde_json::json!(counts);
+        if !self.sources.2 {
+            counts_json["cross_window_successes"] = serde_json::Value::Null;
+        }
+        serde_json::json!({
+            "counts": counts_json,
+            "source_age_at_success": self.sources.1.summary(&old.1),
+            "capacity": SOURCE_SLOTS,
+            "total_classified_successes": counts.total_successes(),
+            "counter_reset": self.sources.0.counter_reset(old.0) || self.sources.1.counter_reset(&old.1),
+            "semantics": "first retained observed sample hash source, completion-window counts; mixed families ambiguous; not causal",
+            "cross_window": if self.sources.2 { "cross_window_successes counts retained sources observed before the current bench source snapshot boundary" } else { "unavailable: no bench reporting boundaries" },
+            "metadata_winning_peer_success": {
+                "ipv4": counts.winning_peer_success[0],
+                "ipv6": counts.winning_peer_success[1],
+                "unknown": 0
+            }
+        })
+    }
+
+    pub fn live_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "queues": self.queues,
+            "inflight": self.inflight(),
+            "stages": self.stage_json(None),
+            "latency_since_bind": self.latency(None),
+            "node_observation": self.node_json(None),
+            "sample_hashes_by_dht_family": self.sample_hash_family_json(None),
+            "metadata_source": self.source_json(None),
+            "paused": self.paused,
+            "backpressure": self.backpressure
+        })
+    }
+
+    pub fn window(&self, start: f64, end: f64, previous: &Self, nodes: usize, hashes: usize) -> ObservabilityWindow {
+        let queue = |name: &str, field: &str| self.queues[name][field].as_u64().unwrap_or(0) as usize;
+        let mut window = observability_window(
+            start, end, &self.counters, Some(&previous.counters),
+            Some(queue("frontier", "current")), Some(queue("hash_queue", "current")),
+            Some(queue("metadata_queue", "current")), queue("frontier", "cap"),
+            queue("hash_queue", "cap"), queue("metadata_queue", "cap"),
+            nodes, hashes, self.paused,
+        );
+        for (name, value) in self.queues.as_object().expect("queue object") {
+            if let Some(fields) = value.as_object() {
+                for (key, value) in fields {
+                    window.state[name.as_str()][key.as_str()] = value.clone();
+                }
+            }
+        }
+        // Queue lengths are read under the frontier lock; the corresponding
+        // counter increments are published after that lock is released.
+        for name in ["frontier", "revisit_queue"] {
+            window.state[name]["current_at_start"] = previous.queues[name]["current"].clone();
+        }
+        window.state["revisit_queue"]["peak"] = serde_json::Value::Null;
+        window.state["revisit_queue"]["ready_current"] = serde_json::Value::Null;
+        window.node_observation = self.node_json(Some(previous));
+        window.state["inflight"] = self.inflight();
+        window.state["backpressure"] = serde_json::json!(self.backpressure);
+        let dht = &self.stages[..=SCRAPE_RPC];
+        window.state["v4_v6_active"] = serde_json::json!({
+            "v4": dht.iter().map(|s| s.ipv4.inflight).sum::<u64>(),
+            "v6": dht.iter().map(|s| s.ipv6.inflight).sum::<u64>(),
+            "unknown": dht.iter().map(|s| s.unknown.inflight).sum::<u64>()
+        });
+        window.state["latency"] = self.latency(Some(previous));
+        window.counter_reset |= self.stages.iter().zip(previous.stages).any(|(now, old)| now.counter_reset(old))
+            || self.nodes.iter().zip(previous.nodes).any(|(now, old)| now.counter_reset(old))
+            || self.node_samples.counter_reset(&previous.node_samples)
+            || self.sample_rtt.iter().zip(previous.sample_rtt).any(|(now, old)| now.counter_reset(&old))
+            || self.frontier_wait_by_class.iter().zip(previous.frontier_wait_by_class).any(|(now, old)| now.counter_reset(&old))
+            || self.claim_wait.counter_reset(&previous.claim_wait)
+            || self.sources.0.counter_reset(previous.sources.0)
+            || self.sources.1.counter_reset(&previous.sources.1)
+            || self.sample_new_by_family.iter().zip(previous.sample_new_by_family).any(|(now, old)| *now < old)
+            || self.sample_ignored_by_family.iter().zip(previous.sample_ignored_by_family).any(|(now, old)| *now < old);
+        window.actions["revisit_admission_failure_reason"] = serde_json::json!("revisit heap full or disabled");
+        window.constraints["legacy_queue_utilization_capacity"] = serde_json::json!(DEFAULT_FRONTIER_QUEUE_CAP);
+        window.constraints["frontier_admission_drop_rate_scope"] = serde_json::json!("fresh discovery only");
+        window.constraints["revisit_admission_drop_rate"] = serde_json::json!(bounded_ratio(
+                window.delta["frontier_dropped_full_revisit"].as_u64().unwrap_or(0),
+                window.delta["frontier_dropped_full_revisit"].as_u64().unwrap_or(0)
+                    + window.delta["frontier_revisit_scheduled"].as_u64().unwrap_or(0)
+            ));
+        window.constraints["queue_utilization_semantics"] = serde_json::json!("fresh configured capacity; peak is sampled lifecycle high-water mark");
+        window.transitions["stages"] = self.stage_json(Some(previous));
+        let started = |i: usize| self.stages[i].delta(previous.stages[i]).started();
+        window.actions["sample_dispatched"] = serde_json::json!(started(SAMPLE_RPC));
+        window.actions["get_peers_dispatched"] = serde_json::json!(started(GET_PEERS_RPC));
+        window.actions["find_node_dispatched"] = serde_json::json!(started(FIND_NODE_RPC));
+        window.actions["metadata_dispatched"] = serde_json::json!(started(METADATA_WORK));
+        window.actions["ping_dispatched"] = serde_json::json!(started(PING_RPC));
+        window.actions["scrape_dispatched"] = serde_json::json!(started(SCRAPE_RPC));
+        window.actions["metadata_peer_attempts"] = serde_json::json!(started(PEER_ATTEMPT));
+        let sample = self.stages[SAMPLE_RPC].delta(previous.stages[SAMPLE_RPC]);
+        let peers = self.stages[GET_PEERS_RPC].delta(previous.stages[GET_PEERS_RPC]);
+        window.transitions["address_family"] = serde_json::json!({
+            "v4_sample_ok": sample.ipv4.success,
+            "v6_sample_ok": sample.ipv6.success,
+            "unknown_sample_ok": sample.unknown.success,
+            "v4_metadata_success": null,
+            "v6_metadata_success": null,
+            "unknown_metadata_success": window.delta["metadata_success"],
+            "metadata_dht_attribution_reason": "legacy unknown_metadata_success is the entire metadata_success delta; no causal attribution; see metadata_source for source labels",
+            "metadata_source": self.source_json(Some(previous)),
+            "sample_hashes_by_dht_family": self.sample_hash_family_json(Some(previous)),
+            "cost_cpu_seconds": null,
+            "cost_network_bytes": null,
+            "cost_unavailable_reason": "no per-family CPU or byte accounting",
+            "metadata_peer_attempts": self.stages[PEER_ATTEMPT].delta(previous.stages[PEER_ATTEMPT]),
+            "metadata_last_get_peers_target": self.stages[METADATA_RESOLUTION].delta(previous.stages[METADATA_RESOLUTION])
+        });
+        let peer_attempts = self.stages[PEER_ATTEMPT].delta(previous.stages[PEER_ATTEMPT]);
+        let timeouts = |stage: StageSnapshot| stage.ipv4.timeout + stage.ipv6.timeout + stage.unknown.timeout;
+        let completed = |stage: StageSnapshot| stage.ipv4.completed + stage.ipv6.completed + stage.unknown.completed;
+        let ratio = |n: u64, d: u64| (d > 0).then(|| n as f64 / d as f64);
+        let count = |name: &str| window.delta[name].as_u64().unwrap_or(0);
+        window.transitions["get_peers"]["timeout"] = serde_json::json!(timeouts(peers));
+        window.transitions["sample"]["timeout"] = serde_json::json!(timeouts(sample));
+        window.constraints["sample_timeout_rate"] = serde_json::json!(ratio(timeouts(sample), completed(sample)));
+        window.constraints["peer_timeout_rate"] = serde_json::json!(ratio(timeouts(peer_attempts), completed(peer_attempts)));
+        window.constraints["sample_timeout_rate_semantics"] = serde_json::json!("timeout completions divided by all sample RPC completions in this window; cancellations excluded");
+        window.reward["new_hashes_per_sample"] = serde_json::json!(ratio(count("sample_hashes_new"), started(SAMPLE_RPC)));
+        window.reward["new_hashes_per_request"] = serde_json::json!(ratio(count("sample_hashes_new"), started(SAMPLE_RPC) + started(GET_PEERS_RPC)));
+        window.reward["new_nodes_per_find_node"] = serde_json::json!(ratio(count("find_node_new_nodes"), started(FIND_NODE_RPC)));
+        window.reward["timeout_cost"] = serde_json::json!(timeouts(sample) + timeouts(peers) + timeouts(peer_attempts));
+        window.reward["timeout_cost_dht_rpc"] = serde_json::json!(
+            (PING_RPC..=SCRAPE_RPC).map(|i| timeouts(self.stages[i].delta(previous.stages[i]))).sum::<u64>()
+        );
+        window
     }
 }
 
@@ -496,6 +929,8 @@ struct Inner {
     get_peers_tx: mpsc::Sender<HashRequest>,
     metadata_tx: mpsc::Sender<MetadataRequest>,
     backpressure: WatermarkBackpressure,
+    observations: LiveObservations,
+    announce_tx: mpsc::Sender<AnnounceEvent>,
     node_sem: Arc<Semaphore>,
     sample_sem: Arc<Semaphore>,
     sought_node_id: RwLock<Id>,
@@ -528,9 +963,8 @@ impl Crawler {
         let ktable = Arc::new(KTable::new(node_id));
         let scaling = config.scaling_factor.max(1);
         let (announce_tx, announce_rx) = mpsc::channel(200 * scaling);
-        let responder = Arc::new(
-            Responder::new(node_id, Arc::clone(&ktable)).with_announce_sender(announce_tx),
-        );
+        let responder =
+            Arc::new(Responder::new(node_id, Arc::clone(&ktable)).with_announce_sender(announce_tx.clone()));
         let mut server_config = config.dht_server.clone();
         if config.allow_ipv6 {
             server_config.enable_ipv6 = true;
@@ -577,6 +1011,8 @@ impl Crawler {
             get_peers_tx,
             metadata_tx,
             backpressure,
+            observations: LiveObservations::default(),
+            announce_tx,
             node_sem: Arc::new(Semaphore::new((32 * scaling).clamp(64, 320))),
             sample_sem: Arc::new(Semaphore::new((20 * scaling).clamp(32, 200))),
             sought_node_id: RwLock::new(Id::random()),
@@ -595,6 +1031,49 @@ impl Crawler {
             },
             output_rx,
         ))
+    }
+
+    pub fn observation_snapshot(&self) -> CrawlerObservation {
+        self.observation_snapshot_inner(false)
+    }
+
+    /// Bench's sole reporting reader advances the source correlation boundary.
+    /// HTTP snapshots remain read-only and cannot alter these boundaries.
+    pub fn bench_observation_snapshot(&self) -> CrawlerObservation {
+        self.observation_snapshot_inner(true)
+    }
+
+    fn observation_snapshot_inner(&self, advance_source_window: bool) -> CrawlerObservation {
+        let inner = &self.inner;
+        let (fresh, fresh_cap, revisit, revisit_cap) = inner.frontier.occupancy();
+        CrawlerObservation {
+            counters: inner.counters.snapshot(),
+            queues: serde_json::json!({
+                "frontier": {
+                    "current": fresh, "cap": fresh_cap,
+                    "configured_utilization_current": bounded_ratio(fresh as u64, fresh_cap as u64),
+                    "configured_utilization_peak": bounded_ratio(inner.counters.frontier_queue_peak.load(Ordering::Relaxed), fresh_cap as u64),
+                    "legacy_utilization_capacity": DEFAULT_FRONTIER_QUEUE_CAP
+                },
+                "revisit_queue": {"current": revisit, "cap": revisit_cap},
+                "hash_queue": channel_queue_json(&inner.get_peers_tx),
+                "metadata_queue": channel_queue_json(&inner.metadata_tx),
+                "discovered_queue": channel_queue_json(&inner.discovered_tx),
+                "announce_queue": channel_queue_json(&inner.announce_tx),
+                "output_queue": channel_queue_json(&inner.output_tx)
+            }),
+            stages: std::array::from_fn(|i| inner.observations.stages[i].snapshot()),
+            claim_wait: inner.observations.claim_wait.snapshot(),
+            sample_rtt: inner.observations.sample_rtt.snapshot(),
+            frontier_wait_by_class: inner.observations.frontier_wait_by_class.snapshot(),
+            sources: inner.observations.sources.snapshot(advance_source_window),
+            nodes: inner.observations.nodes.snapshot(),
+            node_samples: inner.observations.node_samples.snapshot(advance_source_window),
+            sample_new_by_family: std::array::from_fn(|i| inner.observations.sample_new_by_family[i].load(Ordering::Relaxed)),
+            sample_ignored_by_family: std::array::from_fn(|i| inner.observations.sample_ignored_by_family[i].load(Ordering::Relaxed)),
+            paused: self.is_paused(),
+            backpressure: inner.backpressure.paused.load(Ordering::Relaxed),
+        }
     }
 
     pub fn node_id(&self) -> Id {
@@ -863,6 +1342,9 @@ impl Inner {
                 self.counters
                     .frontier_dropped_full
                     .fetch_add(out.dropped_full as u64, Ordering::Relaxed);
+                self.counters.frontier_dropped_full_fresh.fetch_add(out.dropped_full_fresh as u64, Ordering::Relaxed);
+                self.counters.frontier_dropped_full_revisit.fetch_add(out.dropped_full_revisit as u64, Ordering::Relaxed);
+                self.counters.frontier_expired.fetch_add(out.expired as u64, Ordering::Relaxed);
             }
             if out.ip_rotations > 0 {
                 self.counters
@@ -1075,7 +1557,7 @@ async fn bootstrap_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
 }
 
 async fn ping_node(inner: Arc<Inner>, id: Id, addr: SocketAddr) {
-    let res = inner.client.ping(addr).await;
+    let res = observed_rpc(&inner.observations.stages[PING_RPC], addr, inner.client.ping(addr)).await;
     let mut node_id = id;
     let result = match res {
         Ok(response) => {
@@ -1109,7 +1591,7 @@ async fn ping_node(inner: Arc<Inner>, id: Id, addr: SocketAddr) {
 
 async fn find_node(inner: Arc<Inner>, node: NodeSnapshot) {
     let target = inner.current_sought_id();
-    match inner.client.find_node(node.addr, target).await {
+    match observed_rpc(&inner.observations.stages[FIND_NODE_RPC], node.addr, inner.client.find_node(node.addr, target)).await {
         Ok(res) => {
             inner.counters.find_node_ok.fetch_add(1, Ordering::Relaxed);
             inner
@@ -1176,7 +1658,7 @@ async fn find_node_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     }
 }
 
-async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
+async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot, claimed_at: Instant) {
     if !node.is_sample_info_hashes_candidate(SystemTime::now()) {
         return;
     }
@@ -1188,7 +1670,24 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
             .fetch_add(1, Ordering::Relaxed);
     }
     let target = inner.current_sought_id();
-    match inner.client.sample_infohashes(node.addr, target).await {
+    let started = Instant::now();
+    inner.observations.claim_wait.record(started.saturating_duration_since(claimed_at));
+    let bucket = inner.observations.nodes.bucket(node.id, node.addr);
+    let family = if canonical_ip(node.addr.ip()).is_ipv6() { 1 } else { 0 };
+    bucket.dispatched();
+    let mut node_sample = inner.observations.node_samples.begin(node.id, Some(node.addr));
+    let request_started = Instant::now();
+    let result = observed_rpc(
+        &inner.observations.stages[SAMPLE_RPC], node.addr,
+        inner.client.sample_infohashes(node.addr, target),
+    ).await;
+    let request_elapsed = request_started.elapsed();
+    if result.is_ok() {
+        inner.observations.sample_rtt.record(family, request_elapsed);
+    }
+    bucket.response(&result, request_elapsed);
+    node_sample.response(&result, request_elapsed);
+    match result {
         Ok(res) => {
             inner.counters.sample_ok.fetch_add(1, Ordering::Relaxed);
             if is_v6 {
@@ -1206,6 +1705,7 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
                     .fetch_add(sample_len, Ordering::Relaxed);
             }
             if res.samples.is_empty() {
+                if is_v6 { inner.counters.v6_sample_empty.fetch_add(1, Ordering::Relaxed); }
                 inner
                     .counters
                     .sample_empty_responses
@@ -1220,12 +1720,22 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
                         .ignore_hashes_rotations
                         .fetch_add(1, Ordering::Relaxed);
                 }
+                let source_generation = Some(inner.observations.sources.sample(
+                    *sample, family, [
+                        inner.counters.ignore_hashes_rotations.load(Ordering::Relaxed),
+                        inner.counters.metadata_seen_rotations.load(Ordering::Relaxed),
+                    ],
+                ));
                 if !ignored {
                     discovered_count += 1;
+                    bucket.new_hash();
+                    node_sample.new_hash();
+                    inner.observations.sample_new_by_family[family].fetch_add(1, Ordering::Relaxed);
                     inner
                         .counters
                         .sample_hashes_new
                         .fetch_add(1, Ordering::Relaxed);
+                    if is_v6 { inner.counters.v6_sample_new.fetch_add(1, Ordering::Relaxed); }
                     if node.is_fallback {
                         inner
                             .counters
@@ -1235,6 +1745,7 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
                     inner
                         .send_new_hash(HashRequest {
                             info_hash: *sample,
+                            source_generation,
                             node: Some(node.addr),
                             direct_peer: None,
                             depth: 0,
@@ -1242,10 +1753,12 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
                         })
                         .await;
                 } else {
+                    inner.observations.sample_ignored_by_family[family].fetch_add(1, Ordering::Relaxed);
                     inner
                         .counters
                         .sample_hashes_ignored
                         .fetch_add(1, Ordering::Relaxed);
+                    if is_v6 { inner.counters.v6_sample_ignored.fetch_add(1, Ordering::Relaxed); }
                     if node.is_fallback {
                         inner
                             .counters
@@ -1254,6 +1767,7 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot) {
                     }
                 }
             }
+            node_sample.finish_processing();
             if discovered_count == 0 {
                 inner
                     .counters
@@ -1342,11 +1856,26 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
             .fetch_add(1, Ordering::Relaxed);
     }
     let target = inner.current_sought_id();
-    match inner
-        .client
-        .sample_infohashes_with_timeout(node.addr, target, inner.config.frontier_sample_timeout)
-        .await
-    {
+    let started = Instant::now();
+    let wait = started.saturating_duration_since(node.ready_at);
+    inner.observations.frontier_wait_by_class.record(node.is_revisit as usize, wait);
+    inner.counters.frontier_queue_wait.fetch_add(1, Ordering::Relaxed);
+    let bucket = inner.observations.nodes.bucket(node.id, node.addr);
+    let family = if canonical_ip(node.addr.ip()).is_ipv6() { 1 } else { 0 };
+    bucket.dispatched();
+    let mut node_sample = inner.observations.node_samples.begin(node.id, Some(node.addr));
+    let request_started = Instant::now();
+    let result = observed_rpc(
+        &inner.observations.stages[SAMPLE_RPC], node.addr,
+        inner.client.sample_infohashes_with_timeout(node.addr, target, inner.config.frontier_sample_timeout),
+    ).await;
+    let request_elapsed = request_started.elapsed();
+    if result.is_ok() {
+        inner.observations.sample_rtt.record(family, request_elapsed);
+    }
+    bucket.response(&result, request_elapsed);
+    node_sample.response(&result, request_elapsed);
+    match result {
         Ok(res) => {
             inner.counters.sample_ok.fetch_add(1, Ordering::Relaxed);
             if is_v6 {
@@ -1358,6 +1887,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 .sample_samples
                 .fetch_add(sample_len, Ordering::Relaxed);
             if res.samples.is_empty() {
+                if is_v6 { inner.counters.v6_sample_empty.fetch_add(1, Ordering::Relaxed); }
                 inner
                     .counters
                     .sample_empty_responses
@@ -1372,15 +1902,26 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                         .ignore_hashes_rotations
                         .fetch_add(1, Ordering::Relaxed);
                 }
+                let source_generation = Some(inner.observations.sources.sample(
+                    *sample, family, [
+                        inner.counters.ignore_hashes_rotations.load(Ordering::Relaxed),
+                        inner.counters.metadata_seen_rotations.load(Ordering::Relaxed),
+                    ],
+                ));
                 if !ignored {
                     discovered_count += 1;
+                    bucket.new_hash();
+                    node_sample.new_hash();
+                    inner.observations.sample_new_by_family[family].fetch_add(1, Ordering::Relaxed);
                     inner
                         .counters
                         .sample_hashes_new
                         .fetch_add(1, Ordering::Relaxed);
+                    if is_v6 { inner.counters.v6_sample_new.fetch_add(1, Ordering::Relaxed); }
                     inner
                         .send_new_hash(HashRequest {
                             info_hash: *sample,
+                            source_generation,
                             node: Some(node.addr),
                             direct_peer: None,
                             depth: 0,
@@ -1388,12 +1929,15 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                         })
                         .await;
                 } else {
+                    inner.observations.sample_ignored_by_family[family].fetch_add(1, Ordering::Relaxed);
                     inner
                         .counters
                         .sample_hashes_ignored
                         .fetch_add(1, Ordering::Relaxed);
+                    if is_v6 { inner.counters.v6_sample_ignored.fetch_add(1, Ordering::Relaxed); }
                 }
             }
+            node_sample.finish_processing();
             if discovered_count == 0 {
                 inner
                     .counters
@@ -1407,15 +1951,16 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 };
                 let interval =
                     raw_interval.clamp(MIN_SAMPLE_INTERVAL_SECS, MAX_SAMPLE_INTERVAL_SECS);
-                if inner.frontier.schedule_revisit(
-                    node.id,
-                    node.addr,
-                    Duration::from_secs(interval),
-                ) {
+                if inner
+                    .frontier
+                    .schedule_revisit(node.id, node.addr, Duration::from_secs(interval))
+                {
                     inner
                         .counters
                         .frontier_revisit_scheduled
                         .fetch_add(1, Ordering::Relaxed);
+                } else {
+                    inner.counters.frontier_dropped_full_revisit.fetch_add(1, Ordering::Relaxed);
                 }
             }
             if inner.ktable.node_count() < FRONTIER_KTABLE_TARGET {
@@ -1546,7 +2091,8 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                 let inner = Arc::clone(&inner);
                 tokio::spawn(async move {
                     let _permit = permit;
-                    sample_infohashes_frontier(inner, node).await;
+                    inner.observations.stages[SAMPLE_WORK]
+                        .work(sample_infohashes_frontier(Arc::clone(&inner), node)).await;
                 });
             }
         }
@@ -1593,6 +2139,7 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
         let soft_throttle = hash_len >= wm.hash_low || meta_len >= wm.metadata_low;
         let batch = if soft_throttle { 30 } else { 60 };
         let fallback_floor = if soft_throttle { 10 } else { 20 };
+        let claimed_at = Instant::now();
         let claim = inner
             .ktable
             .claim_nodes_for_sample_info_hashes(batch, fallback_floor);
@@ -1620,7 +2167,8 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
             let inner = Arc::clone(&inner);
             tokio::spawn(async move {
                 let _permit = permit;
-                sample_infohashes(inner, node).await;
+                inner.observations.stages[SAMPLE_WORK]
+                    .work(sample_infohashes(Arc::clone(&inner), node, claimed_at)).await;
             });
         }
     }
@@ -1762,6 +2310,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
             inner
                 .send_metadata_request(MetadataRequest {
                     info_hash: req.info_hash,
+                    source_generation: req.source_generation,
                     node: None,
                     peers: vec![peer],
                     alt_nodes: Vec::new(),
@@ -1771,11 +2320,10 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
         }
         return;
     };
-    match inner
-        .client
-        .get_peers_with_timeout(node_addr, req.info_hash, inner.config.get_peers_timeout)
-        .await
-    {
+    match observed_rpc(
+        &inner.observations.stages[GET_PEERS_RPC], node_addr,
+        inner.client.get_peers_with_timeout(node_addr, req.info_hash, inner.config.get_peers_timeout),
+    ).await {
         Ok(res) => {
             inner.counters.get_peers_ok.fetch_add(1, Ordering::Relaxed);
             if node_addr.is_ipv6() {
@@ -1823,6 +2371,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                         follow += 1;
                         inner.send_followup_hash(HashRequest {
                             info_hash: req.info_hash,
+                            source_generation: req.source_generation,
                             node: Some(addr),
                             direct_peer: None,
                             depth: req.depth + 1,
@@ -1890,6 +2439,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
             inner
                 .send_metadata_request(MetadataRequest {
                     info_hash: req.info_hash,
+                    source_generation: req.source_generation,
                     node: Some(node_addr),
                     peers: values,
                     alt_nodes,
@@ -1930,7 +2480,8 @@ fn spawn_get_peers_workers(
                     } => req,
                 };
                 let Some(req) = req else { return };
-                get_peers_request(Arc::clone(&inner), req).await;
+                inner.observations.stages[GET_PEERS_WORK]
+                    .work(get_peers_request(Arc::clone(&inner), req)).await;
             }
         }));
     }
@@ -1940,7 +2491,7 @@ fn spawn_get_peers_workers(
 async fn fetch_metadata_request(
     inner: Arc<Inner>,
     req: MetadataRequest,
-) -> Option<DiscoveredTorrent> {
+) -> Option<(DiscoveredTorrent, SocketAddr)> {
     let mut seen = HashSet::new();
     let mut peers = Vec::new();
     for raw in req.peers {
@@ -1978,9 +2529,15 @@ async fn fetch_metadata_request(
         let spawn_next = |set: &mut tokio::task::JoinSet<(SocketAddr, Result<_, _>)>,
                           iter: &mut std::vec::IntoIter<SocketAddr>| {
             if let Some(peer) = iter.next() {
-                let requester = inner.requester.clone();
+                let inner = Arc::clone(&inner);
                 set.spawn(async move {
-                    let result = requester.request(info_hash, peer).await;
+                    let guard = inner.observations.stages[PEER_ATTEMPT].begin(Some(peer));
+                    let result = inner.requester.request(info_hash, peer).await;
+                    guard.finish(match &result {
+                        Ok(_) => Outcome::Success,
+                        Err(RequesterError::Timeout) => Outcome::Timeout,
+                        Err(_) => Outcome::OtherFailure,
+                    });
                     (peer, result)
                 });
             }
@@ -2091,11 +2648,12 @@ async fn fetch_metadata_request(
         if let Some(node_addr) = req.node {
             if node_addr.port() > 0 {
                 let remaining = budget - elapsed;
-                if let Ok(Ok(scrape_res)) = tokio::time::timeout(
-                    remaining,
-                    inner.client.get_peers_scrape(node_addr, req.info_hash),
-                )
-                .await
+                if let Ok(scrape_res) = observed_rpc(
+                    &inner.observations.stages[SCRAPE_RPC], node_addr,
+                    rpc_with_outer_timeout(
+                        remaining, inner.client.get_peers_scrape(node_addr, req.info_hash),
+                    ),
+                ).await
                 {
                     scrape = Some(ScrapeStats {
                         seeders: scrape_res.bf_seeders.safe_approximated_size(),
@@ -2106,13 +2664,13 @@ async fn fetch_metadata_request(
         }
     }
 
-    Some(DiscoveredTorrent {
+    Some((DiscoveredTorrent {
         info_hash: req.info_hash,
         meta_info: resp.info,
         metadata_size: resp.metadata_size,
         node: req.node,
         scrape,
-    })
+    }, winning_peer))
 }
 
 fn spawn_metadata_workers(
@@ -2137,16 +2695,21 @@ fn spawn_metadata_workers(
                     } => req,
                 };
                 let Some(req) = req else { return };
+                let work = inner.observations.stages[METADATA_WORK].begin(None);
+                let resolution = inner.observations.stages[METADATA_RESOLUTION].begin(req.node);
                 let result = fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
-                inner
-                    .counters
-                    .metadata_processed
-                    .fetch_add(1, Ordering::Relaxed);
-                if let Some(torrent) = result {
-                    inner
-                        .counters
-                        .metadata_success
-                        .fetch_add(1, Ordering::Relaxed);
+                resolution.finish(if result.is_some() { Outcome::Success } else { Outcome::OtherFailure });
+                inner.counters.metadata_processed.fetch_add(1, Ordering::Relaxed);
+                if let Some((torrent, winning_peer)) = result {
+                    inner.observations.sources.success(
+                        req.info_hash, req.source_generation, req.node.is_none(), req.retries > 0,
+                        [
+                            inner.counters.ignore_hashes_rotations.load(Ordering::Relaxed),
+                            inner.counters.metadata_seen_rotations.load(Ordering::Relaxed),
+                        ],
+                        winning_peer,
+                    );
+                    inner.counters.metadata_success.fetch_add(1, Ordering::Relaxed);
                     if req.retries > 0 {
                         inner
                             .counters
@@ -2178,6 +2741,7 @@ fn spawn_metadata_workers(
                                 .fetch_add(1, Ordering::Relaxed);
                             inner.send_followup_hash(HashRequest {
                                 info_hash: req.info_hash,
+                                source_generation: req.source_generation,
                                 node: Some(alt),
                                 direct_peer: None,
                                 depth: 1,
@@ -2186,6 +2750,7 @@ fn spawn_metadata_workers(
                         }
                     }
                 }
+                work.finish(Outcome::Completed);
             }
         }));
     }
@@ -2229,11 +2794,13 @@ fn spawn_announce_loop(
                     }
                     let req = MetadataRequest {
                         info_hash: ev.info_hash,
+                        source_generation: None,
                         node: None,
                         peers: vec![ev.peer],
                         alt_nodes: Vec::new(),
                         retries: 0,
                     };
+                    let work = inner.observations.stages[ANNOUNCE_WORK].begin(None);
                     let enqueued = match inner.metadata_tx.try_send(req) {
                         Ok(()) => {
                             inner.record_metadata_queue_peak();
@@ -2255,6 +2822,7 @@ fn spawn_announce_loop(
                         }
                         Err(mpsc::error::TrySendError::Closed(_)) => false,
                     };
+                    work.finish(Outcome::Completed);
                     if enqueued {
                         inner
                             .counters
@@ -2438,10 +3006,11 @@ mod tests {
             }
         });
 
-        let res = fetch_metadata_request(
+        let (res, winning_peer) = fetch_metadata_request(
             Arc::clone(&crawler.inner),
             MetadataRequest {
                 info_hash,
+                source_generation: None,
                 node: None,
                 peers: vec![addr],
                 alt_nodes: Vec::new(),
@@ -2450,6 +3019,7 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(winning_peer, addr);
         assert_eq!(res.info_hash, info_hash);
         assert_eq!(res.meta_info.name, "test.bin");
         assert_eq!(res.meta_info.total_length(), 12345);
@@ -2653,22 +3223,239 @@ mod tests {
         // Below high watermark -> not paused
         assert_eq!(bp.evaluate(599, 349), (false, BackpressureTransition::None));
         // Hit hash high watermark -> pause
-        assert_eq!(
-            bp.evaluate(600, 100),
-            (true, BackpressureTransition::Paused)
-        );
+        assert_eq!(bp.evaluate(600, 100), (true, BackpressureTransition::Paused));
         // Still above low watermark -> stay paused
         assert_eq!(bp.evaluate(400, 100), (true, BackpressureTransition::None));
         // Hash drops to low, but metadata still above metadata low -> stay paused
         assert_eq!(bp.evaluate(350, 201), (true, BackpressureTransition::None));
         // Both at or below low watermark -> resume
-        assert_eq!(
-            bp.evaluate(350, 200),
-            (false, BackpressureTransition::Resumed)
-        );
+        assert_eq!(bp.evaluate(350, 200), (false, BackpressureTransition::Resumed));
         // Hit metadata high watermark -> pause
         assert_eq!(bp.evaluate(0, 350), (true, BackpressureTransition::Paused));
         // Drop both to 0 -> resume
         assert_eq!(bp.evaluate(0, 0), (false, BackpressureTransition::Resumed));
+    }
+
+    #[tokio::test]
+    async fn scrape_outer_deadline_is_timeout_but_dropped_rpc_is_cancelled() {
+        use std::future::{pending, Future};
+        use std::task::{Context, Poll, Waker};
+        let stage = Stage::default();
+        let addr = "192.0.2.1:1".parse().unwrap();
+        let result = observed_rpc(&stage, addr, rpc_with_outer_timeout(
+            Duration::ZERO, pending::<Result<(), ClientError>>(),
+        )).await;
+        assert!(matches!(result, Err(ClientError::Timeout)));
+        let mut future = Box::pin(observed_rpc(&stage, addr, rpc_with_outer_timeout(
+            Duration::from_secs(60), pending::<Result<(), ClientError>>(),
+        )));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(future.as_mut().poll(&mut context), Poll::Pending));
+        drop(future);
+        let counts = stage.snapshot().ipv4;
+        assert_eq!(counts.timeout, 1);
+        assert_eq!(counts.cancelled, 1);
+        assert_eq!(counts.inflight, 0);
+    }
+
+    #[test]
+    fn channel_occupancy_uses_actual_cap_and_includes_reservations() {
+        let (tx, mut rx) = mpsc::channel(7);
+        tx.try_send(1).unwrap();
+        let permit = tx.try_reserve().unwrap();
+        assert_eq!(channel_queue_json(&tx)["current"], 2);
+        assert_eq!(channel_queue_json(&tx)["cap"], 7);
+        drop(permit);
+        assert_eq!(channel_queue_json(&tx)["current"], 1);
+        assert_eq!(rx.try_recv().unwrap(), 1);
+        assert_eq!(channel_queue_json(&tx)["current"], 0);
+    }
+
+    #[test]
+    fn live_window_uses_stage_starts_and_real_queue_state() {
+        let observations = LiveObservations::default();
+        let snapshot = || CrawlerObservation {
+            counters: CrawlerStats::default(),
+            queues: serde_json::json!({
+                "frontier": {"current": 3, "cap": 9},
+                "revisit_queue": {"current": 2, "cap": 8},
+                "hash_queue": {"current": 1, "cap": 16},
+                "metadata_queue": {"current": 0, "cap": 12}
+            }),
+            stages: std::array::from_fn(|i| observations.stages[i].snapshot()),
+            claim_wait: observations.claim_wait.snapshot(),
+            sample_rtt: observations.sample_rtt.snapshot(),
+            frontier_wait_by_class: observations.frontier_wait_by_class.snapshot(),
+            sources: observations.sources.snapshot(false),
+            nodes: observations.nodes.snapshot(),
+            node_samples: observations.node_samples.snapshot(false),
+            sample_new_by_family: [0; 2],
+            sample_ignored_by_family: [0; 2],
+            paused: false,
+            backpressure: true,
+        };
+        let mut previous = snapshot();
+        previous.queues["frontier"]["current"] = serde_json::json!(2);
+        previous.queues["revisit_queue"]["current"] = serde_json::json!(4);
+        let active = observations.stages[GET_PEERS_RPC].begin(Some("192.0.2.1:1".parse().unwrap()));
+        observations.frontier_wait_by_class.record(0, Duration::from_millis(17));
+        let mut current = snapshot();
+        current.counters.frontier_enqueued = 1;
+        current.counters.frontier_popped_revisit = 2;
+        let window = current.window(0.0, 30.0, &previous, 0, 0);
+        assert_eq!(window.state["frontier"]["current"], 3);
+        assert_eq!(window.state["frontier"]["current_at_start"], 2);
+        assert_eq!(window.transitions["fresh_frontier"]["admitted"], 1);
+        assert_eq!(window.transitions["fresh_frontier"]["popped"], 0);
+        assert_eq!(window.constraints["queue_utilization_current"], serde_json::json!(3.0 / 9.0));
+        assert_eq!(window.constraints["legacy_queue_utilization_capacity"], DEFAULT_FRONTIER_QUEUE_CAP);
+        assert_eq!(window.state["latency"]["frontier_fresh_ready_to_sample_start"]["samples"], 1);
+        assert_eq!(window.state["latency"]["frontier_revisit_ready_to_sample_start"]["samples"], 0);
+        assert_eq!(window.state["revisit_queue"]["current"], 2);
+        assert_eq!(window.state["revisit_queue"]["current_at_start"], 4);
+        assert_eq!(window.transitions["revisit_heap"]["scheduled"], 0);
+        assert_eq!(window.transitions["revisit_heap"]["popped"], 2);
+        assert!(window.state["revisit_queue"]["peak"].is_null());
+        assert!(window.state["revisit_queue"]["ready_current"].is_null());
+        assert_eq!(window.state["inflight"]["get_peers_rpc"], 1);
+        assert_eq!(window.actions["get_peers_dispatched"], 1);
+        assert_eq!(window.state["latency"]["frontier_ready_to_sample_start"]["samples"], 1);
+        assert_eq!(window.state["latency"]["frontier_ready_to_sample_start"]["p95_ms"], 24);
+        assert!(window.transitions["address_family"]["v4_metadata_success"].is_null());
+        assert!(window.constraints["peer_timeout_rate"].is_null());
+        active.finish(Outcome::Timeout);
+        let later = snapshot().window(30.0, 60.0, &previous, 0, 0);
+        assert_eq!(later.state["inflight"]["get_peers_rpc"], 0);
+        assert_eq!(later.transitions["get_peers"]["timeout"], 1);
+    }
+
+    #[test]
+    fn frontier_window_keeps_legacy_counts_and_splits_queue_movements() {
+        let previous = CrawlerStats {
+            frontier_enqueued: 10,
+            frontier_popped_fresh: 7,
+            frontier_dropped_full: 2,
+            frontier_dropped_full_fresh: 2,
+            frontier_deduped: 3,
+            frontier_revisit_scheduled: 9,
+            frontier_popped_revisit: 5,
+            frontier_dropped_full_revisit: 1,
+            ..Default::default()
+        };
+        let current = CrawlerStats {
+            frontier_enqueued: 14,
+            frontier_popped_fresh: 9,
+            frontier_dropped_full: 5,
+            frontier_dropped_full_fresh: 5,
+            frontier_deduped: 4,
+            frontier_revisit_scheduled: 11,
+            frontier_popped_revisit: 8,
+            frontier_dropped_full_revisit: 6,
+            ..previous.clone()
+        };
+        let window = observability_window(
+            0.0, 30.0, &current, Some(&previous), Some(5), None, None,
+            10, 10, 10, 0, 0, false,
+        );
+        let transitions = &window.transitions;
+        assert_eq!(transitions["frontier"], serde_json::json!({
+            "enqueue": 4, "pop": 5, "drop": 3, "dedupe": 1
+        }));
+        assert_eq!(transitions["fresh_frontier"], serde_json::json!({
+            "admitted": 4, "popped": 2, "dropped_full": 3, "deduped": 1,
+            "admission_attempts": null, "rejected_invalid_or_filtered": null
+        }));
+        assert_eq!(transitions["revisit_heap"], serde_json::json!({
+            "scheduled": 2, "admitted": 2, "popped": 3,
+            "dropped_full_or_disabled": 5, "schedule_attempts": 7,
+            "dropped_full": null, "dropped_disabled": null
+        }));
+        assert_eq!(window.delta["frontier_dropped_full"], 3);
+        assert_eq!(window.actions["frontier_revisit_enqueued"], 2);
+        assert_eq!(window.state["frontier"]["current"], 5);
+        assert!(window.state["frontier"]["current_at_start"].is_null());
+        assert!(window.state["revisit_queue"]["current"].is_null());
+    }
+
+    #[test]
+    fn split_frontier_window_distinguishes_missing_reset_and_zero_counts() {
+        let previous = CrawlerStats {
+            frontier_enqueued: 7,
+            frontier_revisit_scheduled: 3,
+            ..Default::default()
+        };
+        let current = CrawlerStats {
+            frontier_enqueued: 1,
+            frontier_revisit_scheduled: 2,
+            ..previous.clone()
+        };
+        let window = |previous| observability_window(
+            0.0, 30.0, &current, previous, None, None, None,
+            10, 10, 10, 0, 0, false,
+        );
+        let missing = window(None);
+        assert!(missing.transitions["fresh_frontier"]["popped"].is_null());
+        assert!(missing.transitions["revisit_heap"]["schedule_attempts"].is_null());
+        let reset = window(Some(&previous));
+        assert!(reset.counter_reset);
+        assert_eq!(reset.transitions["frontier"]["enqueue"], 0);
+        assert_eq!(reset.delta["frontier_revisit_scheduled"], 0);
+        assert!(reset.transitions["fresh_frontier"]["admitted"].is_null());
+        assert!(reset.transitions["revisit_heap"]["scheduled"].is_null());
+        assert!(reset.transitions["revisit_heap"]["schedule_attempts"].is_null());
+        assert_eq!(reset.transitions["fresh_frontier"]["popped"], 0);
+        assert_eq!(reset.transitions["revisit_heap"]["dropped_full_or_disabled"], 0);
+    }
+
+    #[test]
+    fn observability_window_deltas_are_additive_and_reset_safe() {
+        let mut a = CrawlerStats::default();
+        a.sample_ok = 4;
+        a.sample_dispatched_total = 5;
+        let mut b = a.clone();
+        b.sample_ok = 7;
+        b.sample_dispatched_total = 8;
+        let w = observability_window(0.0, 60.0, &b, Some(&a), Some(2), Some(0), Some(0), 10, 10, 10, 1, 1, false);
+        assert_eq!(w.delta["sample_ok"], 3);
+        assert!(!w.counter_reset);
+        let mut reset = b.clone(); reset.sample_ok = 1;
+        let wr = observability_window(60.0, 120.0, &reset, Some(&b), Some(0), Some(0), Some(0), 10, 10, 10, 1, 1, false);
+        assert!(wr.counter_reset);
+        assert_eq!(wr.delta["sample_ok"], 0);
+    }
+
+    #[test]
+    fn observability_window_ratios_are_null_on_zero_denominator() {
+        let w = observability_window(0.0, 1.0, &CrawlerStats::default(), None, Some(0), Some(0), Some(0), 1, 1, 1, 0, 0, false);
+        assert!(w.reward["new_hashes_per_sample"].is_null());
+        assert!(w.constraints["sample_timeout_rate"].is_null());
+    }
+
+    #[test]
+    fn observability_ratios_are_zero_safe() {
+        assert_eq!(bounded_ratio(1, 0), None);
+        assert_eq!(bounded_ratio(2, 4), Some(0.5));
+        assert_eq!(bounded_ratio(0, 0), None);
+    }
+
+    #[test]
+    fn observability_ratio_definitions_match_counters() {
+        let full = 3;
+        let enqueued = 7;
+        assert_eq!(bounded_ratio(full, full + enqueued), Some(0.3));
+        let timeout = 2;
+        let dispatched = 10;
+        assert_eq!(bounded_ratio(timeout, dispatched), Some(0.2));
+        let new = 4;
+        let ignored = 6;
+        assert_eq!(bounded_ratio(new, new + ignored), Some(0.4));
+    }
+
+    #[test]
+    fn observability_ratios_have_bounds_and_reject_counter_inconsistency() {
+        assert_eq!(bounded_ratio(0, 10), Some(0.0));
+        assert_eq!(bounded_ratio(10, 10), Some(1.0));
+        assert_eq!(bounded_ratio(11, 10), None);
+        assert_eq!(bounded_ratio(1, 0), None);
     }
 }

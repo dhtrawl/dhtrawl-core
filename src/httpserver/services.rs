@@ -1,5 +1,5 @@
 use crate::dhtcrawler::config::CrawlerConfig;
-use crate::dhtcrawler::crawler::{Crawler, CrawlerCounters, CrawlerStats};
+use crate::dhtcrawler::crawler::{Crawler, CrawlerCounters};
 use crate::protocol::dht::ktable::KTable;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -41,9 +41,19 @@ pub enum RepoError {
     Database(String),
 }
 
+/// Serialized crawler statistics view consumed by the HTTP layer.
+#[derive(Debug, Clone)]
+pub struct CrawlerStatsView {
+    pub counters: Value,
+    pub ktable_nodes: usize,
+    pub ktable_hashes: usize,
+    /// Live observation payload (`null` when unavailable).
+    pub observation: Value,
+}
+
 /// Decoupled control & observation boundary between the HTTP layer and the DHT crawler engine.
 pub trait CrawlerController: Send + Sync {
-    fn stats_snapshot(&self) -> (CrawlerStats, usize, usize);
+    fn stats_view(&self) -> CrawlerStatsView;
     fn config_json(&self) -> Value;
     fn status_json(&self) -> Value;
     fn pause_json(&self) -> Value;
@@ -62,12 +72,14 @@ impl RuntimeCrawlerController {
 }
 
 impl CrawlerController for RuntimeCrawlerController {
-    fn stats_snapshot(&self) -> (CrawlerStats, usize, usize) {
-        (
-            self.runtime.counters.snapshot(),
-            self.runtime.ktable.node_count(),
-            self.runtime.ktable.hash_count(),
-        )
+    fn stats_view(&self) -> CrawlerStatsView {
+        let snapshot = self.runtime.crawler.observation_snapshot();
+        CrawlerStatsView {
+            counters: serde_json::to_value(&snapshot.counters).unwrap_or(Value::Null),
+            ktable_nodes: self.runtime.ktable.node_count(),
+            ktable_hashes: self.runtime.ktable.hash_count(),
+            observation: snapshot.live_json(),
+        }
     }
 
     fn config_json(&self) -> Value {
@@ -89,18 +101,20 @@ impl CrawlerController for RuntimeCrawlerController {
                 .map(|d| d.as_secs())
         };
         let (hash, metadata, discovered) = self.runtime.crawler.queue_status();
+        let observation = self.runtime.crawler.observation_snapshot();
         json!({
             "state": self.runtime.crawler.state().as_str(),
             "reason": Value::Null,
             "started_at": stamp(times.started_at),
             "paused_at": stamp(times.paused_at),
             "stopped_at": stamp(times.stopped_at),
-            "inflight": Value::Null,
+            "inflight": observation.active_work(),
             "queue": {
                 "get_peers_available": hash,
                 "metadata_available": metadata,
                 "discovered_available": discovered
-            }
+            },
+            "observation": observation.live_json()
         })
     }
 

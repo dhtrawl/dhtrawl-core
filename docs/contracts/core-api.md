@@ -153,6 +153,8 @@ paused   -> stopping -> stopped
 
 字段说明：`state` 为当前状态，`reason` 为最近一次状态原因，`started_at`、`paused_at`、`stopped_at` 为 RFC 3339 UTC 时间戳（尚未发生时为 `null`），`inflight` 为正在处理的工作数，`queue` 为等待处理的工作数。
 
+实时 `inflight` 为互不嵌套的活跃工作总数。兼容 `queue` 对象保留 `get_peers_available`、`metadata_available`、`discovered_available` 剩余槽位字段。新增 `observation` 对象同时出现在 status 和 stats API，包括实际队列占用、分阶段 in-flight、按地址族分类的累计阶段计数、分地址族 sample 应用层延迟直方图摘要、固定节点桶、有界匿名单节点样本及有界 metadata hash 来源标签（含 ambiguous/unknown）。来源标签只能表示留存期内 sample 请求目标族。字段及时间边界见 [可观测性数学定义](../observability-math.md)。
+
 ```bash
 curl -H 'Authorization: Bearer <token>' \
   https://example.invalid/api/v1/crawler/status

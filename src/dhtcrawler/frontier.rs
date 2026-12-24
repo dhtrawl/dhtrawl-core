@@ -19,6 +19,8 @@ pub struct FrontierNode {
     pub id: Id,
     pub addr: SocketAddr,
     pub is_revisit: bool,
+    /// Fresh admission time or scheduled revisit eligibility time.
+    pub ready_at: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +184,10 @@ pub struct PushOutcome {
     pub enqueued: usize,
     pub deduped: usize,
     pub dropped_full: usize,
+    /// Discovery only admits fresh nodes; revisit failures are counted at schedule_revisit.
+    pub dropped_full_fresh: usize,
+    pub dropped_full_revisit: usize,
+    pub expired: usize,
     pub ip_rotations: usize,
 }
 
@@ -193,7 +199,7 @@ pub struct PopBatch {
 }
 
 struct FrontierInner {
-    queue: VecDeque<(Id, SocketAddr)>,
+    queue: VecDeque<(Id, SocketAddr, Instant)>,
     max_queue: usize,
     lifo: bool,
     revisit: BinaryHeap<Reverse<RevisitEntry>>,
@@ -300,6 +306,7 @@ impl SampleFrontier {
             }
             if inner.queue.len() >= inner.max_queue {
                 out.dropped_full += 1;
+                out.dropped_full_fresh += 1;
                 continue;
             }
             let (seen, rotated) = inner.visited_ips.test_and_add(ip, now);
@@ -310,7 +317,7 @@ impl SampleFrontier {
                 out.deduped += 1;
                 continue;
             }
-            inner.queue.push_back((id, addr));
+            inner.queue.push_back((id, addr, now));
             out.enqueued += 1;
         }
         out
@@ -340,6 +347,7 @@ impl SampleFrontier {
                     id: entry.id,
                     addr: entry.addr,
                     is_revisit: true,
+                    ready_at: entry.next_sample_at,
                 });
                 revisit += 1;
             }
@@ -351,13 +359,14 @@ impl SampleFrontier {
             } else {
                 inner.queue.pop_front()
             };
-            let Some((id, addr)) = next else {
+            let Some((id, addr, ready_at)) = next else {
                 break;
             };
             nodes.push(FrontierNode {
                 id,
                 addr,
                 is_revisit: false,
+                ready_at,
             });
             fresh += 1;
         }
@@ -381,6 +390,12 @@ impl SampleFrontier {
             addr,
         }));
         true
+    }
+
+    /// Fresh and revisit occupancy sampled under the same lock.
+    pub fn occupancy(&self) -> (usize, usize, usize, usize) {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (inner.queue.len(), inner.max_queue, inner.revisit.len(), inner.max_revisit)
     }
 
     pub fn queue_len(&self) -> usize {
@@ -494,6 +509,14 @@ mod tests {
     }
 
     #[test]
+    fn revisit_full_is_distinct_from_fresh_queue_capacity() {
+        let frontier = SampleFrontier::new(3, 1, 100, 0.001, Duration::from_secs(3600), Box::new(Instant::now));
+        assert!(frontier.schedule_revisit(Id([1; 20]), addr(8, 8, 1, 1), Duration::from_secs(300)));
+        assert!(!frontier.schedule_revisit(Id([2; 20]), addr(8, 8, 1, 2), Duration::from_secs(300)));
+        assert_eq!(frontier.occupancy(), (0, 3, 1, 1));
+    }
+
+    #[test]
     fn frontier_pops_due_revisits_before_fresh_nodes() {
         let now = Arc::new(Mutex::new(Instant::now()));
         let now_clone = Arc::clone(&now);
@@ -506,7 +529,11 @@ mod tests {
             Box::new(move || *now_clone.lock().unwrap()),
         );
         frontier.push_discovered([(Id([1; 20]), addr(8, 8, 2, 1))], false, |_| true);
-        assert!(frontier.schedule_revisit(Id([9; 20]), addr(8, 8, 2, 9), Duration::from_secs(300)));
+        assert!(frontier.schedule_revisit(
+            Id([9; 20]),
+            addr(8, 8, 2, 9),
+            Duration::from_secs(300)
+        ));
 
         // Not due yet: only fresh node pops
         let b1 = frontier.pop_batch(1);
@@ -515,6 +542,7 @@ mod tests {
         assert_eq!(b1.nodes[0].id, Id([1; 20]));
 
         // Advance clock past revisit delay
+        let scheduled_from = *now.lock().unwrap();
         *now.lock().unwrap() += Duration::from_secs(301);
         frontier.push_discovered([(Id([2; 20]), addr(8, 8, 2, 2))], false, |_| true);
         let b2 = frontier.pop_batch(2);
@@ -522,6 +550,8 @@ mod tests {
         assert_eq!(b2.fresh, 1);
         assert_eq!(b2.nodes[0].id, Id([9; 20]));
         assert!(b2.nodes[0].is_revisit);
+        assert_eq!(b2.nodes[0].ready_at, scheduled_from + Duration::from_secs(300));
+        assert_eq!(b2.nodes[1].ready_at, *now.lock().unwrap());
         assert_eq!(b2.nodes[1].id, Id([2; 20]));
         assert!(!b2.nodes[1].is_revisit);
     }

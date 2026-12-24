@@ -153,6 +153,8 @@ Returns the current lifecycle status:
 
 Fields are `state` for the current state, `reason` for the latest state reason, `started_at`, `paused_at`, and `stopped_at` for RFC 3339 UTC timestamps (`null` when not yet applicable), `inflight` for active work, and `queue` for queued work.
 
+Live `inflight` totals non-nested active work. The legacy `queue` object retains the remaining-slot fields `get_peers_available`, `metadata_available` and `discovered_available`. Status and stats additionally expose `observation` with actual queue occupancy, stage in-flight counts, cumulative stage events by address family, cumulative sample application-latency histograms by family, fixed node buckets, bounded anonymous individual-node samples and bounded metadata hash-source labels (including ambiguous/unknown). Labels represent sample request target families in the retained episode. See [Observability math](../observability-math.en.md) for field semantics and time boundaries.
+
 ```bash
 curl -H 'Authorization: Bearer <token>' \
   https://example.invalid/api/v1/crawler/status
