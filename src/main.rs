@@ -74,6 +74,8 @@ struct CrawlArgs {
     save_pieces: bool,
     #[arg(long, default_value_t = 100)]
     save_files_threshold: usize,
+    #[arg(long, env = "DHTRAWL_START_PAUSED", default_value_t = false)]
+    start_paused: bool,
 }
 
 #[derive(Subcommand)]
@@ -112,6 +114,8 @@ struct WorkerRunArgs {
     save_pieces: bool,
     #[arg(long, default_value_t = 100)]
     save_files_threshold: usize,
+    #[arg(long, env = "DHTRAWL_START_PAUSED", default_value_t = false)]
+    start_paused: bool,
 }
 
 fn main() {
@@ -203,12 +207,14 @@ fn crawler_config(
     allow_ipv6: bool,
     save_pieces: bool,
     save_files_threshold: usize,
+    start_paused: bool,
 ) -> CrawlerConfig {
     let mut config = CrawlerConfig::default();
     config.scaling_factor = scaling_factor.max(1);
     config.allow_ipv6 = allow_ipv6;
     config.save_pieces = save_pieces;
     config.save_files_threshold = save_files_threshold;
+    config.start_paused = start_paused;
     config.dht_server = ServerConfig {
         addr: listen,
         ..Default::default()
@@ -235,6 +241,7 @@ async fn run_crawl(args: CrawlArgs) -> AppResult<()> {
         args.allow_ipv6,
         args.save_pieces,
         args.save_files_threshold,
+        false,
     );
     let (crawler, rx) = Crawler::bind(config.clone()).await?;
     let shutdown = CancellationToken::new();
@@ -281,6 +288,7 @@ async fn run_worker(args: WorkerRunArgs) -> AppResult<()> {
             args.allow_ipv6,
             args.save_pieces,
             args.save_files_threshold,
+            args.start_paused,
         );
         let (crawler, rx) = Crawler::bind(config.clone()).await?;
         runtime = Some(CrawlerRuntime {
@@ -292,7 +300,12 @@ async fn run_worker(args: WorkerRunArgs) -> AppResult<()> {
         let handles = crawler.start(shutdown.clone());
         let pool = db.pool().clone();
         let blocking = blocking.clone_for_task();
-        tracing::info!(node_id = %crawler.node_id(), "crawler started");
+        tracing::info!(
+            node_id = %crawler.node_id(),
+            start_paused = config.start_paused,
+            state = crawler.state().as_str(),
+            "crawler initialized"
+        );
         crawler_task = Some(tokio::spawn(async move {
             finish_crawler(&crawler, handles, &pool, blocking, rx, &config).await
         }));

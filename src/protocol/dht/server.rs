@@ -331,6 +331,7 @@ struct Inner {
     pending: DashMap<(SocketAddr, [u8; 2]), Option<oneshot::Sender<RecvMsg>>>,
     counter: AtomicU16,
     started: AtomicBool,
+    paused: AtomicBool,
     shutdown: CancellationToken,
 }
 
@@ -424,6 +425,7 @@ impl DhtServer {
                 pending: DashMap::new(),
                 counter: AtomicU16::new(1),
                 started: AtomicBool::new(false),
+                paused: AtomicBool::new(false),
                 shutdown: CancellationToken::new(),
             }),
         })
@@ -481,8 +483,21 @@ impl DhtServer {
     }
 
     pub fn stop(&self) {
+        self.inner.paused.store(true, Ordering::Release);
+        self.inner.pending.clear();
         self.inner.shutdown.cancel();
         *self.inner.sockets.write().unwrap() = Sockets::default();
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.inner.paused.store(paused, Ordering::Release);
+        if paused {
+            self.inner.pending.clear();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.inner.paused.load(Ordering::Acquire)
     }
 
     pub async fn run_until_signal(&self) -> std::io::Result<()> {
@@ -522,7 +537,10 @@ impl DhtServer {
         args: MsgArgs,
         timeout: Duration,
     ) -> Result<RecvMsg, ClientError> {
-        if self.inner.shutdown.is_cancelled() || !self.inner.started.load(Ordering::SeqCst) {
+        if self.inner.shutdown.is_cancelled()
+            || !self.inner.started.load(Ordering::SeqCst)
+            || self.inner.paused.load(Ordering::Acquire)
+        {
             return Err(ClientError::NotStarted);
         }
         let addr = canonical_socket_addr(addr);
@@ -600,7 +618,7 @@ impl Inner {
 }
 
 fn dispatch_udp_packet(inner: &Inner, tx: &mpsc::Sender<RecvMsg>, packet: &[u8], from: SocketAddr) {
-    if packet.is_empty() {
+    if packet.is_empty() || inner.paused.load(Ordering::Acquire) {
         return;
     }
     let msg = match Msg::decode(packet) {
@@ -672,6 +690,9 @@ async fn udp_reader_loop(
             match socket.try_recv_from(&mut buf) {
                 Ok((n, from)) => {
                     batch_count += 1;
+                    if inner.paused.load(Ordering::Acquire) {
+                        continue;
+                    }
                     inner
                         .udp_stats
                         .packets_received
@@ -777,6 +798,9 @@ async fn run_server(inner: Arc<Inner>) -> std::io::Result<()> {
 }
 
 async fn handle_query(inner: &Inner, recv: RecvMsg, encode_buf: &mut Vec<u8>) {
+    if inner.paused.load(Ordering::Acquire) {
+        return;
+    }
     let t = recv.msg.t.clone();
     let result = inner.responder.respond(&recv);
     let res = match result {
