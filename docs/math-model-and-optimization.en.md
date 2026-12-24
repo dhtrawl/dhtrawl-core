@@ -116,13 +116,13 @@ $$\nu(M_t) = \nu_\infty + (1 - \nu_\infty)\left(1 + \frac{M_t}{\kappa}\right)^{-
 - **Structural balance**: Align `requester.semaphore` to `160*scaling` (1,600) to serve 850 `metadata_workers` under staggered hedging without internal queuing, and scale `get_peers_workers` to `140*scaling` (1,400, sharing the single UDP socket with zero extra FDs) to absorb uncorked Stage S supply.
 - **Dynamic Kanban controller** (updates `sample` target $L_S \in [100, 600]$ every 5s):
 
-  $$
-  L_S \leftarrow \begin{cases}
-  \min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land \text{CPU} \le 78\% \land \Delta\text{udp\_drop}=0 \land I_S \ge 0.75\,L_S \\
-  \max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \Delta\text{udp\_drop} > 0 \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
-  L_S & \text{deadband hold}
-  \end{cases}
-  $$
+$$
+L_S \leftarrow \begin{cases}
+\min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land \text{CPU} \le 78\% \land \Delta\text{udp\_drop}=0 \land I_S \ge 0.75\,L_S \\
+\max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \Delta\text{udp\_drop} > 0 \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
+L_S & \text{deadband hold}
+\end{cases}
+$$
 
 ---
 

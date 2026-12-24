@@ -122,13 +122,13 @@ $$\nu(M_t) = \nu_\infty + (1 - \nu_\infty)\left(1 + \frac{M_t}{\kappa}\right)^{-
 - **结构配平**：当 Stage M 与 Stage S 解封后，需按各阶段槽位吞吐比对齐工作池规模——`requester.semaphore` 扩容至 `160*scaling`（1,600）以匹配 850 个 `metadata_workers` 的交错对冲并发，共享单 UDP socket 的 `get_peers_workers` 扩容至 `140*scaling`（1,400）以承接上游新 hash 供给。
 - **动态 Kanban 控制律**（每 5s 更新 `sample` 并发目标 $L_S \in [L_{\min}, L_{\max}]=[100, 600]$）：
 
-  $$
-  L_S \leftarrow \begin{cases}
-  \min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land \text{CPU} \le 78\% \land \Delta\text{udp\_drop}=0 \land I_S \ge 0.75\,L_S \\
-  \max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \Delta\text{udp\_drop} > 0 \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
-  L_S & \text{死区保持}
-  \end{cases}
-  $$
+$$
+L_S \leftarrow \begin{cases}
+\min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land \text{CPU} \le 78\% \land \Delta\text{udp\_drop}=0 \land I_S \ge 0.75\,L_S \\
+\max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \Delta\text{udp\_drop} > 0 \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
+L_S & \text{死区保持}
+\end{cases}
+$$
 
 ---
 
