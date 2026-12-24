@@ -9,6 +9,8 @@ use reqwest::Client;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::hint::black_box;
+use std::io::Write;
+use std::path::PathBuf;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -69,12 +71,17 @@ struct CrawlArgs {
     frontier_lifo: bool,
     #[arg(long, help = "Use FIFO pop order for Frontier fresh queue")]
     frontier_fifo: bool,
+    #[arg(long, help = "Use legacy KTable-only sampling mode instead of SampleFrontier")]
+    legacy_ktable_mode: bool,
     #[arg(
         long,
-        help = "Use legacy KTable-only sampling mode instead of SampleFrontier"
+        help = "Write and flush each observation window to a new JSONL file (recommended for long runs); with --json, samples and observability_windows are empty arrays and the final summary is retained"
     )]
-    legacy_ktable_mode: bool,
-    #[arg(long)]
+    windows_jsonl: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Output JSON; without --windows-jsonl, both samples and observability_windows retain per-node window data in memory, growing with the number of reports. Use --windows-jsonl for long runs"
+    )]
     json: bool,
 }
 
@@ -424,10 +431,8 @@ fn proc_cpu_ticks() -> Option<u64> {
     Some(utime + stime)
 }
 
-fn net_totals() -> (u64, u64) {
-    let Ok(text) = std::fs::read_to_string("/proc/net/dev") else {
-        return (0, 0);
-    };
+fn net_totals() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/net/dev").ok()?;
     let mut rx = 0u64;
     let mut tx = 0u64;
     for line in text.lines().skip(2) {
@@ -438,12 +443,17 @@ fn net_totals() -> (u64, u64) {
             continue;
         }
         let fields: Vec<&str> = rest.split_whitespace().collect();
-        if let (Some(r), Some(t)) = (fields.first(), fields.get(8)) {
-            rx += r.parse::<u64>().unwrap_or(0);
-            tx += t.parse::<u64>().unwrap_or(0);
-        }
+        rx += fields.first()?.parse::<u64>().ok()?;
+        tx += fields.get(8)?.parse::<u64>().ok()?;
     }
-    (rx, tx)
+    Some((rx, tx))
+}
+
+fn net_delta(now: Option<(u64, u64)>, old: Option<(u64, u64)>) -> (Option<u64>, Option<u64>) {
+    match now.zip(old) {
+        Some((now, old)) => (now.0.checked_sub(old.0), now.1.checked_sub(old.1)),
+        None => (None, None),
+    }
 }
 
 fn self_rss_mib() -> f64 {
@@ -549,6 +559,35 @@ fn raise_nofile(limit: u64) {
 #[cfg(not(target_os = "linux"))]
 fn raise_nofile(_limit: u64) {}
 
+// One complete, newline-terminated record per flush. A reader can recover all
+// complete lines even when the process exits before the final record.
+fn write_window_record(writer: &mut impl Write, value: &serde_json::Value) -> Result<(), String> {
+    let mut line = serde_json::to_vec(value).map_err(|e| format!("serialize JSONL: {e}"))?;
+    line.push(b'\n');
+    writer.write_all(&line).and_then(|_| writer.flush())
+        .map_err(|e| format!("write/flush windows JSONL: {e}"))
+}
+
+async fn window_interrupt() -> &'static str {
+    #[cfg(unix)]
+    {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut terminate) => tokio::select! {
+                result = tokio::signal::ctrl_c() => if result.is_ok() { "sigint" } else { "signal_error" },
+                _ = terminate.recv() => "sigterm",
+            },
+            Err(err) => {
+                eprintln!("windows JSONL: cannot register SIGTERM handler: {err}");
+                "signal_error"
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if tokio::signal::ctrl_c().await.is_ok() { "sigint" } else { "signal_error" }
+    }
+}
+
 async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     raise_nofile(8192);
     let duration_secs = args.duration_secs.max(1);
@@ -588,20 +627,69 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
         config.bootstrap_nodes = args.bootstrap.clone();
     }
     let get_peers_timeout_ms = config.get_peers_timeout.as_millis() as u64;
-    let (crawler, mut rx) = Crawler::bind(config)
-        .await
-        .map_err(|e| format!("failed to bind crawler: {e}"))?;
+    let mut windows_writer = if let Some(path) = &args.windows_jsonl {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+            .map_err(|e| format!("open windows JSONL {}: {e}", path.display()))?;
+        write_window_record(&mut file, &serde_json::json!({
+            "record_type": "header",
+            "schema": "dhtrawl.crawl.windows.v1",
+            "source": "live_dht_crawl",
+            "version": env!("CARGO_PKG_VERSION"),
+            "config": {
+                "duration_secs": duration_secs,
+                "report_interval_secs": report_interval,
+                "scaling_factor": config.scaling_factor,
+                "allow_ipv6": config.allow_ipv6,
+                "listen": config.dht_server.addr,
+                "frontier_mode": config.frontier_mode,
+                "frontier_lifo": config.frontier_lifo,
+                "frontier_queue_cap": config.frontier_queue_cap,
+                "frontier_sample_timeout_ms": config.frontier_sample_timeout.as_millis(),
+                "get_peers_timeout_ms": config.get_peers_timeout.as_millis(),
+                "dht_query_timeout_ms": config.dht_server.query_timeout.as_millis(),
+                "metadata_requester_timeout_ms": config.metadata_requester_timeout.as_millis(),
+                "meta_info_timeout_ms": config.meta_info_timeout.as_millis(),
+                "bootstrap_nodes": config.bootstrap_nodes,
+                "dht_query_workers": config.dht_server.query_workers,
+                "dht_query_queue_size": config.dht_server.query_queue_size
+            }
+        }))?;
+        Some(file)
+    } else {
+        None
+    };
+
+    let (crawler, mut rx) = match Crawler::bind(config).await {
+        Ok(bound) => bound,
+        Err(err) => {
+            if let Some(writer) = windows_writer.as_mut() {
+                write_window_record(writer, &serde_json::json!({
+                    "record_type": "final",
+                    "stop_reason": "bind_error",
+                    "error": err.to_string(),
+                    "elapsed_s": 0,
+                    "observability_window": null
+                }))?;
+            }
+            return Err(format!("failed to bind crawler: {err}"));
+        }
+    };
     let server = crawler.server();
-    let listen_v6 = server.local_addr_v6().map(|a| a.to_string());
+    let listen_v4 = server.local_addr().ok().map(|addr| addr.to_string());
+    let listen_v6 = server
+        .local_addr_v6()
+        .map(|a| a.to_string());
     let udp_buffer_diag = server.udp_buffer_diag();
     let shutdown = CancellationToken::new();
-    let counters = crawler.counters();
     let ktable = crawler.ktable();
     let responder = server.responder();
-    let handles = crawler.start(shutdown.clone());
     let started = Instant::now();
-    let cpu_start = proc_cpu_ticks().unwrap_or(0);
-    let (net_rx_start, net_tx_start) = net_totals();
+    let mut previous_observability = crawler.bench_observation_snapshot();
+    let handles = crawler.start(shutdown.clone());
+    let cpu_start_observed = proc_cpu_ticks();
+    let cpu_start = cpu_start_observed.unwrap_or(0);
+    let net_start_observed = net_totals();
+    let (net_rx_start, net_tx_start) = net_start_observed.unwrap_or_default();
     let socket_stats_start = socket_snapshot();
     let udp_rcvbuf_errors_start = socket_stats_start
         .get("udp_rcvbuf_errors")
@@ -618,15 +706,23 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     let mut last_report_meta = 0u128;
     let mut last_report_at = started;
     let mut samples: Vec<serde_json::Value> = Vec::new();
+    let mut observability_windows: Vec<serde_json::Value> = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(duration_secs);
     let mut report_tick = tokio::time::interval(Duration::from_secs(1));
+    let stream_enabled = windows_writer.is_some();
+    let interrupt = window_interrupt();
+    tokio::pin!(interrupt);
+    let mut stream_error = None;
+    let mut last_cpu_ticks = cpu_start_observed;
+    let mut last_net = net_start_observed;
     let deadline_sleep = tokio::time::sleep_until(deadline);
     tokio::pin!(deadline_sleep);
-    loop {
+    let stop_reason = loop {
         tokio::select! {
-            _ = &mut deadline_sleep => break,
+            _ = &mut deadline_sleep => break "duration_elapsed",
+            reason = &mut interrupt, if stream_enabled => break reason,
             item = rx.recv() => {
-                let Some(torrent) = item else { break };
+                let Some(torrent) = item else { break "output_closed" };
                 total_torrents += 1;
                 unique_hashes.insert(torrent.info_hash);
                 total_files += torrent.meta_info.files.len() as u64;
@@ -651,6 +747,11 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                     let d_t = total_torrents - last_report_torrents;
                     let d_f = total_files - last_report_files;
                     let d_m = total_meta_bytes - last_report_meta;
+                    let current_observability = crawler.bench_observation_snapshot();
+                    let observability = current_observability.window(
+                        last_report_at.duration_since(started).as_secs_f64(),
+                        now.duration_since(started).as_secs_f64(),
+                        &previous_observability, ktable.node_count(), ktable.hash_count());
                     let sample = serde_json::json!({
                         "elapsed_s": now.duration_since(started).as_secs_f64(),
                         "interval_torrents": d_t,
@@ -662,12 +763,39 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                         "rss_mib": self_rss_mib(),
                         "ktable_nodes": ktable.node_count(),
                         "ktable_hashes": ktable.hash_count(),
+                        "observability_window": observability,
                         "ktable_diag": ktable.diag_stats(),
                         "responder_stats": responder.stats(),
-                        "crawl_stats": counters.snapshot(),
+                        "crawl_stats": &current_observability.counters,
                         "udp_server_stats": server.udp_stats(),
                         "socket_stats": socket_snapshot(),
                     });
+                    if let Some(writer) = windows_writer.as_mut() {
+                        let cpu_now = proc_cpu_ticks();
+                        let net_now = net_totals();
+                        let mem = self_mem();
+                        let mut record = sample;
+                        record["record_type"] = serde_json::json!("window");
+                        record["listen_v4"] = serde_json::json!(listen_v4);
+                        record["listen_v6"] = serde_json::json!(listen_v6);
+                        record["unique_torrents"] = serde_json::json!(unique_hashes.len());
+                        record["peak_rss_mib"] = serde_json::json!(mem.peak_rss_mib);
+                        record["cpu_percent_approx"] = serde_json::json!(
+                            cpu_now.zip(last_cpu_ticks).and_then(|(new, old)| new.checked_sub(old)).map(|ticks| ticks as f64 / dt)
+                        );
+                        let (rx_bytes, tx_bytes) = net_delta(net_now, last_net);
+                        record["network_host_rx_bytes"] = serde_json::json!(rx_bytes);
+                        record["network_host_tx_bytes"] = serde_json::json!(tx_bytes);
+                        if let Err(err) = write_window_record(writer, &record) {
+                            stream_error = Some(err);
+                            break "jsonl_error";
+                        }
+                        last_cpu_ticks = cpu_now;
+                        last_net = net_now;
+                    } else if args.json {
+                        observability_windows.push(serde_json::to_value(&observability).unwrap_or(serde_json::Value::Null));
+                        samples.push(sample);
+                    }
                     if !args.json {
                         println!(
                             "t={:>6.1}s +torrents={:<6} rate={:>8.2}/s meta={:>10.1} KiB/s rss={:.1} MiB",
@@ -678,7 +806,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                             self_rss_mib()
                         );
                     }
-                    samples.push(sample);
+                    previous_observability = current_observability;
                     last_report_at = now;
                     last_report_torrents = total_torrents;
                     last_report_files = total_files;
@@ -686,19 +814,27 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                 }
             }
         }
-    }
+    };
     let elapsed = started.elapsed().as_secs_f64().max(1e-9);
-    let cpu_delta = proc_cpu_ticks()
+    let final_observation = crawler.bench_observation_snapshot();
+    let final_crawler_state = crawler.state().as_str();
+    let cpu_end_observed = proc_cpu_ticks();
+    let cpu_delta = cpu_end_observed
         .unwrap_or(cpu_start)
         .saturating_sub(cpu_start);
     let cpu_pct = cpu_delta as f64 / 100.0 / elapsed * 100.0;
-    let (net_rx_end, net_tx_end) = net_totals();
+    let net_end_observed = net_totals();
+    let (net_rx_end, net_tx_end) = net_end_observed.unwrap_or_default();
     let net_rx = net_rx_end.saturating_sub(net_rx_start);
     let net_tx = net_tx_end.saturating_sub(net_tx_start);
     let mem = self_mem();
-    let crawl_stats = counters.snapshot();
+    let crawl_stats = &final_observation.counters;
     let ktable_nodes = ktable.node_count();
     let ktable_hashes = ktable.hash_count();
+    let observability_final_window = final_observation.window(
+        last_report_at.duration_since(started).as_secs_f64(),
+        elapsed, &previous_observability, ktable_nodes, ktable_hashes,
+    );
     let ktable_diag = ktable.diag_stats();
     let responder_stats = responder.stats();
     let udp_server_stats = server.udp_stats();
@@ -716,8 +852,61 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
         handle.abort();
     }
 
+    if let Some(err) = stream_error {
+        return Err(err);
+    }
+    if let Some(writer) = windows_writer.as_mut() {
+        let tail_duration = (elapsed - last_report_at.duration_since(started).as_secs_f64()).max(0.0);
+        let (tail_rx, tail_tx) = net_delta(net_end_observed, last_net);
+        let (total_rx, total_tx) = net_delta(net_end_observed, net_start_observed);
+        write_window_record(writer, &serde_json::json!({
+            "record_type": "final",
+            "stop_reason": stop_reason,
+            "elapsed_s": elapsed,
+            "tail_duration_secs": tail_duration,
+            "snapshot_phase": "before_shutdown_cancel",
+            "crawler_state": final_crawler_state,
+            "listen_v4": listen_v4,
+            "listen_v6": listen_v6,
+            "interval_torrents": total_torrents - last_report_torrents,
+            "interval_torrents_per_sec": (tail_duration > 0.0).then(|| (total_torrents - last_report_torrents) as f64 / tail_duration),
+            "interval_files": total_files - last_report_files,
+            "interval_meta_bytes": total_meta_bytes - last_report_meta,
+            "total_torrents": total_torrents,
+            "unique_torrents": unique_hashes.len(),
+            "total_files": total_files,
+            "total_metadata_bytes": total_meta_bytes,
+            "total_content_bytes": total_content_bytes,
+            "torrents_per_sec": torrents_per_sec,
+            "crawl_stats": crawl_stats,
+            "observability_window": observability_final_window,
+            "ktable_nodes": ktable_nodes,
+            "ktable_hashes": ktable_hashes,
+            "ktable_diag": ktable_diag,
+            "responder_stats": responder_stats,
+            "udp_server_stats": udp_server_stats,
+            "udp_buffer_diag": udp_buffer_diag,
+            "socket_stats": socket_stats_end,
+            "udp_rcvbuf_errors_delta": udp_rcvbuf_errors_delta,
+            "network_host_rx_bytes_total": total_rx,
+            "network_host_tx_bytes_total": total_tx,
+            "network_host_rx_bytes": tail_rx,
+            "network_host_tx_bytes": tail_tx,
+            "cpu_percent_approx_total": cpu_end_observed.zip(cpu_start_observed)
+                .and_then(|(new, old)| new.checked_sub(old)).map(|ticks| ticks as f64 / elapsed),
+            "cpu_percent_approx": cpu_end_observed.zip(last_cpu_ticks)
+                .and_then(|(new, old)| new.checked_sub(old))
+                .filter(|_| tail_duration > 0.0).map(|ticks| ticks as f64 / tail_duration),
+            "rss_mib": mem.rss_mib,
+            "peak_rss_mib": mem.peak_rss_mib
+        }))?;
+        if stop_reason == "signal_error" {
+            return Err("windows JSONL signal handler failed".into());
+        }
+    }
+
     if args.json {
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "mode": "crawl",
             "version": env!("CARGO_PKG_VERSION"),
             "duration_secs": duration_secs,
@@ -757,7 +946,14 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             "rss_mib": mem.rss_mib,
             "peak_rss_mib": mem.peak_rss_mib,
             "samples": samples,
+            "observability_windows": observability_windows,
+            "observability_final_window": observability_final_window,
         });
+        if let Some(path) = &args.windows_jsonl {
+            value["windows_jsonl"] = serde_json::json!(path.display().to_string());
+            value["stop_reason"] = serde_json::json!(stop_reason);
+            value["window_storage"] = serde_json::json!("jsonl_only");
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
@@ -1063,4 +1259,77 @@ async fn run_api(args: ApiArgs) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod windows_jsonl_tests {
+    use super::*;
+    use std::io::{self, Cursor};
+
+    #[test]
+    fn complete_lines_survive_missing_final_and_partial_record() {
+        let mut writer = Cursor::new(Vec::new());
+        let header = serde_json::json!({"record_type": "header", "schema": "dhtrawl.crawl.windows.v1"});
+        let window = serde_json::json!({
+            "record_type": "window", "elapsed_s": 30,
+            "crawl_stats": {"sample_ok": 1},
+            "observability_window": {"window_start": 0, "window_end": 30}
+        });
+        let final_window = serde_json::json!({
+            "record_type": "final", "stop_reason": "sigint", "elapsed_s": 35,
+            "crawl_stats": {"sample_ok": 2},
+            "observability_window": {"window_start": 30, "window_end": 35}
+        });
+        write_window_record(&mut writer, &header).unwrap();
+        write_window_record(&mut writer, &window).unwrap();
+        let complete_prefix = writer.get_ref().clone();
+        writer.write_all(b"{\"record_type\":\"final\"").unwrap();
+        let complete = |bytes: &[u8]| {
+            bytes.split_inclusive(|&byte| byte == b'\n')
+                .filter(|line| line.ends_with(b"\n"))
+                .map(|line| serde_json::from_slice::<serde_json::Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(complete(writer.get_ref()), vec![header.clone(), window.clone()]);
+        let mut writer = Cursor::new(complete_prefix);
+        writer.set_position(writer.get_ref().len() as u64);
+        write_window_record(&mut writer, &final_window).unwrap();
+        assert_eq!(complete(writer.get_ref()), vec![header, window, final_window]);
+    }
+
+    #[test]
+    fn final_can_follow_header_without_periodic_windows() {
+        let mut writer = Cursor::new(Vec::new());
+        write_window_record(&mut writer, &serde_json::json!({"record_type": "header"})).unwrap();
+        write_window_record(&mut writer, &serde_json::json!({
+            "record_type": "final", "stop_reason": "duration_elapsed", "elapsed_s": 1,
+            "observability_window": {"window_start": 0, "window_end": 1}
+        })).unwrap();
+        let records: Vec<_> = writer.get_ref().split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice::<serde_json::Value>(line).unwrap()).collect();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1]["observability_window"]["window_start"], 0);
+    }
+
+    #[test]
+    fn flush_and_write_failures_are_returned() {
+        struct BrokenWriter { fail_write: bool }
+        impl Write for BrokenWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.fail_write {
+                    Err(io::Error::other("write failed"))
+                } else {
+                    Ok(bytes.len())
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush failed"))
+            }
+        }
+        for fail_write in [true, false] {
+            let error = write_window_record(&mut BrokenWriter { fail_write }, &serde_json::json!({})).unwrap_err();
+            assert!(error.contains(if fail_write { "write failed" } else { "flush failed" }));
+        }
+    }
 }

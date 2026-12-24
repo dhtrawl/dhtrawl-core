@@ -111,7 +111,12 @@ paths:
       tags: [crawler]
       summary: Read crawler lifecycle state
       responses:
-        "200": { description: Lifecycle status }
+        "200":
+          description: Lifecycle status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrawlerStatusResponse"
   /api/v1/crawler/pause:
     post:
       tags: [crawler]
@@ -467,6 +472,43 @@ components:
         torrentsUpdatedAt:
           type: [string, "null"]
           format: date-time
+    CrawlerObservation:
+      type: [object, "null"]
+      description: Live current and cumulative observations. Null when no crawler runtime is available.
+      properties:
+        queues: { type: object }
+        inflight: { type: object }
+        stages: { type: object }
+        latency_since_bind: { type: object }
+        node_observation: { type: object }
+        sample_hashes_by_dht_family: { type: object }
+        metadata_source:
+          type: object
+          description: Bounded sample hash source labels and independent winning peer family counts.
+        paused: { type: boolean }
+        backpressure: { type: boolean }
+    CrawlerStatusResponse:
+      type: object
+      required: [state, reason]
+      properties:
+        state:
+          type: string
+          enum: [running, pausing, paused, resuming, stopping, stopped, error]
+        reason:
+          type: [string, "null"]
+        inflight:
+          type: integer
+          minimum: 0
+          description: Total active non-nested work.
+        queue:
+          type: object
+          description: Legacy remaining channel slot counts.
+          properties:
+            get_peers_available: { type: integer, minimum: 0 }
+            metadata_available: { type: integer, minimum: 0 }
+            discovered_available: { type: integer, minimum: 0 }
+        observation:
+          $ref: "#/components/schemas/CrawlerObservation"
     CrawlerStatsResponse:
       type: object
       required: [timestamp, counters, ktableNodes, ktableHashes]
@@ -476,15 +518,21 @@ components:
           format: date-time
         counters:
           type: object
+          description: Lifecycle cumulative counters and derived ratios. Ratios are null when the denominator is zero or counters violate the numerator bound.
           additionalProperties:
-            type: integer
-            format: int64
+            anyOf:
+              - { type: integer, format: int64 }
+              - { type: number, minimum: 0, maximum: 1 }
+              - { type: boolean }
+              - { type: "null" }
         ktableNodes:
           type: integer
           format: int64
         ktableHashes:
           type: integer
           format: int64
+        observation:
+          $ref: "#/components/schemas/CrawlerObservation"
     CrawlerConfigResponse:
       type: object
       additionalProperties: true

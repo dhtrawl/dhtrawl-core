@@ -19,6 +19,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 - [Core API Contract (English)](./contracts/core-api.en.md) — REST `/api/v1`, auth, search, crawler runtime control and plugin discovery endpoints
 - [插件契约（简体中文）](./contracts/plugin.md) — 进程外插件、清单发现、路由、只读数据访问
 - [Plugin Contract (English)](./contracts/plugin.en.md) — out-of-process plugins, manifest discovery, routing, read-only data access
+- [节点与请求可观测性数学定义（简体中文）](./observability-math.md) — 窗口指标、匿名节点样本、来源标签与 JSONL
+- [Node and request observability (English)](./observability-math.en.md) — window metrics, anonymous node samples, source labels and JSONL
 - [OpenAPI v1](./contracts/openapi.v1.yaml) — core REST API machine-readable specification
 - [Plugin Manifest JSON Schema](./contracts/plugin-manifest.schema.json) — plugin manifest v1 schema
 

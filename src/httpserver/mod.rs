@@ -375,17 +375,20 @@ async fn metrics(State(state): State<AppState>) -> String {
 }
 
 async fn crawler_stats(State(state): State<AppState>) -> Json<Value> {
-    let (counters, ktable_nodes, ktable_hashes) = if let Some(runtime) = &state.runtime {
+    let (counters, ktable_nodes, ktable_hashes, observation) = if let Some(runtime) = &state.runtime {
+        let snapshot = runtime.crawler.observation_snapshot();
         (
-            serde_json::to_value(runtime.counters.snapshot()).unwrap_or(Value::Null),
+            serde_json::to_value(&snapshot.counters).unwrap_or(Value::Null),
             runtime.ktable.node_count(),
             runtime.ktable.hash_count(),
+            snapshot.live_json(),
         )
     } else {
         (
             serde_json::to_value(CrawlerStats::default()).unwrap_or(Value::Null),
             0,
             0,
+            Value::Null,
         )
     };
     Json(json!({
@@ -393,6 +396,7 @@ async fn crawler_stats(State(state): State<AppState>) -> Json<Value> {
         "counters": counters,
         "ktableNodes": ktable_nodes,
         "ktableHashes": ktable_hashes,
+        "observation": observation,
     }))
 }
 
@@ -421,9 +425,21 @@ async fn crawler_status(State(state): State<AppState>) -> Json<Value> {
             .map(|d| d.as_secs())
     };
     let (hash, metadata, discovered) = runtime.crawler.queue_status();
-    Json(
-        json!({"state": runtime.crawler.state().as_str(), "reason": Value::Null, "started_at": stamp(times.started_at), "paused_at": stamp(times.paused_at), "stopped_at": stamp(times.stopped_at), "inflight": Value::Null, "queue": {"get_peers_available": hash, "metadata_available": metadata, "discovered_available": discovered}}),
-    )
+    let observation = runtime.crawler.observation_snapshot();
+    Json(json!({
+        "state": runtime.crawler.state().as_str(),
+        "reason": Value::Null,
+        "started_at": stamp(times.started_at),
+        "paused_at": stamp(times.paused_at),
+        "stopped_at": stamp(times.stopped_at),
+        "inflight": observation.active_work(),
+        "queue": {
+            "get_peers_available": hash,
+            "metadata_available": metadata,
+            "discovered_available": discovered
+        },
+        "observation": observation.live_json()
+    }))
 }
 async fn crawler_pause(State(state): State<AppState>) -> Json<Value> {
     let Some(r) = &state.runtime else {
