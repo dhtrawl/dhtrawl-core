@@ -102,11 +102,12 @@ See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curv
     '50.91 Phase 2.5 4h',
     '55.31 Phase 3 Step 1 4h (IPv6+gp2s)',
     '117.95 Phase 4 30min (4-layer control+balance)',
-    '66.66 Phase 4 4h (959k unique)'
+    '66.66 Phase 4 4h (959k unique)',
+    '122.17 Phase 4.1 30min (200k revisit+Kanban)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -193,7 +194,19 @@ Implemented the four-layer control model from [roadmap.en.md](./roadmap.en.md) i
 - **Results (remote 1 vCPU / Debian 13, `--allow-ipv6 --get-peers-timeout-ms 2000`)**:
   - **120s ×2**: **102.46 / 100.38 torrents/s** (+56%–59% vs 64.26 same-day baseline);
   - **30-minute (1800s)**: **117.95 torrents/s** (212,319 unique, dup=0, 5.33× `b57dc31` 22.12 regression gate, 2.15× Phase 2.5's 54.92), flat across all six 5-minute buckets (`114.3→121.6→115.4→119.9→121.9→112.8`), avg CPU 63.18% (window peak 78.44%), peak RSS 273.0 MiB;
-  - **4-hour (14400s)**: **66.66 torrents/s (959,927 unique, dup=0, +20.5% vs Phase 3 Step 1's 55.31, 5.20× v0.2.12)**, hourly `102.76→59.12→54.70→50.77`, last 5m **51.84 torrents/s** (+18.7% vs Phase 3 Step 1's 43.68), avg CPU only **35.24%** (less than half of Phase 3 Step 1's 76.6%, 2.6× unique per CPU-second), peak RSS 312.3 MiB, `backpressure_pause=0`, `hash_queue_dropped=0`, `peer_busy=0`, zero Bloom rotations, Kanban auto-scaling from `100` to `210` in hours 2–4 (first 2 peer attempts winning 79.4% of metadata; host `udp_rcvbuf_errors_delta=99,129`). Compact series: `docs/data/phase4-4h.json`; 24h long run pending validation.
+  - **4-hour (14400s)**: **66.66 torrents/s (959,927 unique, dup=0, +20.5% vs Phase 3 Step 1's 55.31, 5.20× v0.2.12)**, hourly `102.76→59.12→54.70→50.77`, last 5m **51.84 torrents/s** (+18.7% vs Phase 3 Step 1's 43.68), avg CPU only **35.24%** (less than half of Phase 3 Step 1's 76.6%, 2.6× unique per CPU-second), peak RSS 312.3 MiB, `backpressure_pause=0`, `hash_queue_dropped=0`, `peer_busy=0`, zero Bloom rotations, Kanban auto-scaling from `100` to `210` in hours 2–4 (first 2 peer attempts winning 79.4% of metadata; host `udp_rcvbuf_errors_delta=99,129`). Compact series: `docs/data/phase4-4h.json`.
+
+### Phase 8 (Phase 4.1 Anti-Decay): Kanban Drop-Rate Guardrail + 200k Value-Aware Revisit Pool + Asymmetric IP Cooldown (`ff64fe2`)
+
+Forensic multiplicative decomposition of the Phase 4 4h run showed roughly half of the Hour 2–4 drop came from physical novelty depletion ($\nu: 82.7\%\to 42.7\%$) while the other half came from avoidable engineering bottlenecks: the `8,192`-slot revisit heap locked up by minute 20 while `visited_ips` banned confirmed-alive BEP-51 IPs for 6–12h (`v4_ok` fell `57.6% → 27.3%`), and Kanban over-braked on single host UDP drops, leaving 70% CPU idle in Hours 2–4. Three targeted fixes were implemented:
+
+- **Kanban drop-rate guardrail & responsiveness (`control.rs`, `crawler.rs`)**: Gate host kernel `udp_rcvbuf_errors` backoff on `>= 25 drops AND > 0.5% drop rate` (keeping immediate backoff on process-local `raw_udp_drops > 0`), relax pre-refill saturation to `50%`, raise `step_up` to `(3*scaling).clamp(12, 40)`, and raise per-tick `max_batch` to `(target/2).clamp(64, 320)`;
+- **200k value-aware dual-heap revisit pool + 60% share cap (`frontier.rs`)**: Expanded `DEFAULT_REVISIT_HEAP_CAP` from `8,192` to **`200,000`** using dual time/score min-heaps (evicting lowest `expected_yield` when full instead of Drop-New) with `revisit_ips` deduplication and a 60% revisit share cap when fresh nodes are queued;
+- **Asymmetric alive/dead IP cooldown (`frontier.rs`, `crawler.rs`)**: Shortened `visited_ips` pop-time cooldown to `45m / 2M` while adding a dedicated `dead_ips` (`6h / 4M`) filter populated on timeouts, KRPC errors, and empty-inventory responses;
+- **Results (remote 1 vCPU / Debian 13, `--allow-ipv6 --get-peers-timeout-ms 2000`, 123/123 unit tests passing)**:
+  - **120s ×2**: **116.17 / 108.74 torrents/s** (13,955 / 13,059 unique, dup=0, **+8.3%–+13.4%** vs Phase 4's `102.46 / 100.38`), CPU `74.98% / 73.21%`, `bp=0`, `raw_drop=0`, `rev_drop=0`;
+  - **30-minute (1800s)**: **122.17 torrents/s (219,920 unique, dup=0, new best 30min baseline, +3.6% vs Phase 4's 117.95, 5.52× `b57dc31` 22.12 regression gate)**, six 5-min buckets `118.8→124.7→122.1→129.0→116.2→121.8`, `v4_ok` steady at `58.3%–61.8%`, `rev_q` growing cleanly to **`117,814 / 200,000`** (`rev_drop=0`), avg CPU 70.52% / peak 87.50%, peak RSS 293.5 MiB, `bp=0`, `hdrop=0`, `peer_busy=0`;
+  - **4-hour (14400s) & 24-hour runs**: 4h head-to-head run is actively executing on `bench-host` (pending validation).
 
 ## Ineffective and rollback directions
 

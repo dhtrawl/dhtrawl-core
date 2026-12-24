@@ -102,11 +102,12 @@
     '50.91 Phase 2.5 4h',
     '55.31 Phase 3 Step 1 4h (IPv6+gp2s)',
     '117.95 Phase 4 30min (四层控制+流体配平)',
-    '66.66 Phase 4 4h (959k unique)'
+    '66.66 Phase 4 4h (959k unique)',
+    '122.17 Phase 4.1 30min (200k复采池+Kanban护栏)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -193,7 +194,19 @@
 - **实测（远端 1 vCPU / Debian 13，`--allow-ipv6 --get-peers-timeout-ms 2000`）**：
   - **120s ×2**：**102.46 / 100.38 条/s**（同期基线 64.26 → +56%–59%）；
   - **30 分钟（1800s）**：**117.95 条/s**（212,319 unique，dup=0，5.33× `b57dc31` 22.12 回归门槛，2.15× Phase 2.5 54.92），六个 5 分钟分桶全程无衰减（`114.3→121.6→115.4→119.9→121.9→112.8`），CPU 均值 63.18%（窗口峰值 78.44%），峰值 RSS 273.0 MiB；
-  - **4 小时（14400s）**：**66.66 条/s（959,927 unique，dup=0，+20.5% vs Phase 3 Step 1 55.31，5.20× v0.2.12）**，逐小时 `102.76→59.12→54.70→50.77`，末 5 分钟 **51.84 条/s**（+18.7% vs Phase 3 Step 1 43.68），CPU 均值仅 **35.24%**（不到 Phase 3 Step 1 76.6% 的一半，单位 CPU 产出 2.6×），峰值 RSS 312.3 MiB，`backpressure_pause=0`、`hash_queue_dropped=0`、`peer_busy=0`、三次 Bloom 轮换均为 0，Kanban 在 2–4h 自动从 `100` 扩至 `210`（前 2 个 peer 贡献 79.4% metadata 成功；主机 `udp_rcvbuf_errors_delta=99,129`）。紧凑数据：`docs/data/phase4-4h.json`；24h 超长跑待验证。
+  - **4 小时（14400s）**：**66.66 条/s（959,927 unique，dup=0，+20.5% vs Phase 3 Step 1 55.31，5.20× v0.2.12）**，逐小时 `102.76→59.12→54.70→50.77`，末 5 分钟 **51.84 条/s**（+18.7% vs Phase 3 Step 1 43.68），CPU 均值仅 **35.24%**（不到 Phase 3 Step 1 76.6% 的一半，单位 CPU 产出 2.6×），峰值 RSS 312.3 MiB，`backpressure_pause=0`、`hash_queue_dropped=0`、`peer_busy=0`、三次 Bloom 轮换均为 0，Kanban 在 2–4h 自动从 `100` 扩至 `210`（前 2 个 peer 贡献 79.4% metadata 成功；主机 `udp_rcvbuf_errors_delta=99,129`）。紧凑数据：`docs/data/phase4-4h.json`。
+
+### 阶段八（Phase 4.1 抗衰减优化）：Kanban 丢包率护栏 + 200k 价值感知 Revisit 池 + 非对称 IP 冷却（`ff64fe2`）
+
+基于 Phase 4 4h 数据的乘法归因分解（第 2–4 小时掉速中约一半来自物理新颖度耗尽 $\nu: 82.7\%\to 42.7\%$，另一半来自可避免的工程损耗：`8,192` Revisit 堆在 20 分钟锁死叠加 `visited_ips` 6–12h 封禁存活节点导致 `v4_ok` 从 `57.6%` 跌至 `27.3%`；以及 Kanban 因单包主机 `RcvbufErrors` 过早刹车使 CPU 闲置在 28–30%），落地三项定向修复：
+
+- **Kanban 丢包率护栏与响应度（`control.rs`、`crawler.rs`）**：将主机内核 `udp_rcvbuf_errors` 退避条件改为 `>= 25 且丢包率 > 0.5%`（保留进程内 `raw_udp_drops > 0` 立即退避），预填充饱和判据放宽至 `50%`，步长升至 `(3*scaling).clamp(12, 40)`，tick 批上限放宽至 `(target/2).clamp(64, 320)`；
+- **200k 价值感知双堆 Revisit 池 + 60% 份额上限（`frontier.rs`）**：`DEFAULT_REVISIT_HEAP_CAP` 从 `8,192` 扩至 **`200,000`**，采用时间最小堆 + 预期收益最小堆双索引（满时按 `expected_yield` 淘汰最低价值节点而非 Drop-New）与 `revisit_ips` 去重，并在新鲜队列非空时限制单批复采不超过 60% 以防新鲜探索饿死；
+- **非对称存活/死节点 IP 冷却（`frontier.rs`、`crawler.rs`）**：将 `visited_ips`（弹出冷却）设为 `45m / 2M`，同时新增 `dead_ips`（`6h / 4M`）专用于超时、KRPC 拒绝与空存量节点，避免误封确认存活的 BEP-51 节点；
+- **实测（远端 1 vCPU / Debian 13，`--allow-ipv6 --get-peers-timeout-ms 2000`，123/123 单测通过）**：
+  - **120s ×2**：**116.17 / 108.74 条/s**（13,955 / 13,059 unique，dup=0，超 Phase 4 `102.46 / 100.38` **+8.3%–+13.4%**），CPU `74.98% / 73.21%`，`bp=0`、`raw_drop=0`、`rev_drop=0`；
+  - **30 分钟（1800s）**：**122.17 条/s（219,920 unique，dup=0，新最佳 30min 基线，+3.6% vs Phase 4 117.95，5.52× `b57dc31` 22.12 回归门槛）**，六个 5 分钟分桶 `118.8→124.7→122.1→129.0→116.2→121.8`，`v4_ok` 稳在 `58.3%–61.8%`，`rev_q` 平滑累积至 **`117,814 / 200,000`**（`rev_drop=0`），CPU 均值 70.52% / 峰 87.50%，峰值 RSS 293.5 MiB，`bp=0`、`hdrop=0`、`peer_busy=0`；
+  - **4 小时（14400s）与 24 小时超长跑**：4h 头对头验证正在 `bench-host` 运行中，待验证（pending validation）。
 
 ## 无效与回退方向
 
