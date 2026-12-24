@@ -95,7 +95,7 @@ impl CrawlerController for RuntimeCrawlerController {
     }
 
     fn status_json(&self) -> Value {
-        let times = self.runtime.crawler.lifecycle_times();
+        let (state, times) = self.runtime.crawler.status();
         let stamp = |t: Option<std::time::SystemTime>| {
             t.and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
@@ -103,7 +103,7 @@ impl CrawlerController for RuntimeCrawlerController {
         let (hash, metadata, discovered) = self.runtime.crawler.queue_status();
         let observation = self.runtime.crawler.observation_snapshot();
         json!({
-            "state": self.runtime.crawler.state().as_str(),
+            "state": state.as_str(),
             "reason": Value::Null,
             "started_at": stamp(times.started_at),
             "paused_at": stamp(times.paused_at),

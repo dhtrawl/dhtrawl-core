@@ -11,7 +11,11 @@ use dhtrawl::protocol::id::Id;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+
+type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+const PROCESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Parser)]
 #[command(
@@ -110,8 +114,17 @@ struct WorkerRunArgs {
     save_files_threshold: usize,
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("create Tokio runtime");
+    runtime.block_on(run());
+    // A cancelled lookup_host can leave a blocking system DNS lookup behind.
+    runtime.shutdown_timeout(Duration::from_secs(2));
+}
+
+async fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -206,7 +219,7 @@ fn crawler_config(
     config
 }
 
-async fn run_crawl(args: CrawlArgs) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn run_crawl(args: CrawlArgs) -> AppResult<()> {
     let db = Database::connect(&DatabaseConfig {
         url: args.database_url,
         ..Default::default()
@@ -227,25 +240,20 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), Box<dyn std::error::Error + Se
     let shutdown = CancellationToken::new();
     let handles = crawler.start(shutdown.clone());
     tracing::info!(node_id = %crawler.node_id(), "crawler started");
-    let total = persist_loop(
-        db.pool().clone(),
-        blocking,
-        rx,
-        config.save_pieces,
-        config.save_files_threshold,
-        shutdown.clone(),
-    )
-    .await?;
-    shutdown.cancel();
-    for handle in handles {
-        let _ = handle.await;
+    let task = finish_crawler(&crawler, handles, db.pool(), blocking, rx, &config);
+    tokio::pin!(task);
+    tokio::select! {
+        result = &mut task => result,
+        signal = shutdown_signal() => {
+            shutdown.cancel();
+            tokio::time::timeout(PROCESS_SHUTDOWN_TIMEOUT, task).await??;
+            signal?;
+            Ok(())
+        }
     }
-    crawler.mark_stopped();
-    tracing::info!(total_persisted = total, "crawler stopped");
-    Ok(())
 }
 
-async fn run_worker(args: WorkerRunArgs) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn run_worker(args: WorkerRunArgs) -> AppResult<()> {
     let db = Database::connect(&DatabaseConfig {
         url: args.database_url,
         ..Default::default()
@@ -262,7 +270,6 @@ async fn run_worker(args: WorkerRunArgs) -> Result<(), Box<dyn std::error::Error
     };
     let enable_http = keys.iter().any(|k| k == "http_server");
     let enable_crawler = keys.iter().any(|k| k == "dht_crawler");
-    let mut handles = Vec::new();
     let mut crawler_task = None;
     let mut runtime: Option<CrawlerRuntime> = None;
 
@@ -282,55 +289,121 @@ async fn run_worker(args: WorkerRunArgs) -> Result<(), Box<dyn std::error::Error
             ktable: crawler.ktable(),
             config: config.clone(),
         });
-        let crawler_handles = crawler.start(shutdown.clone());
-        handles.extend(crawler_handles);
+        let handles = crawler.start(shutdown.clone());
         let pool = db.pool().clone();
-        let blocking_clone = blocking.clone_for_task();
-        let token = shutdown.clone();
-        crawler_task = Some(tokio::spawn(async move {
-            persist_loop(
-                pool,
-                blocking_clone,
-                rx,
-                config.save_pieces,
-                config.save_files_threshold,
-                token,
-            )
-            .await
-        }));
+        let blocking = blocking.clone_for_task();
         tracing::info!(node_id = %crawler.node_id(), "crawler started");
+        crawler_task = Some(tokio::spawn(async move {
+            finish_crawler(&crawler, handles, &pool, blocking, rx, &config).await
+        }));
     }
 
-    if enable_http {
-        let http_config = HttpConfig {
+    let http = async {
+        if !enable_http {
+            return std::future::pending().await;
+        }
+        let config = HttpConfig {
             local_address: args.http_listen,
             base_path: args.base_path,
             api_token: args.api_token,
             runtime: runtime.clone(),
         };
-        let pool = db.pool().clone();
-        let token = shutdown.clone();
-        handles.push(tokio::spawn(async move {
-            if let Err(err) = serve_http(http_config, pool, token).await {
-                tracing::error!(error = %err, "HTTP server stopped with error");
-            }
-        }));
-    }
+        serve_http(config, db.pool().clone(), shutdown.clone()).await
+    };
+    tokio::pin!(http);
 
-    tokio::signal::ctrl_c().await?;
-    tracing::info!("shutdown requested");
+    let (http_finished, exit_result): (bool, AppResult<()>) = tokio::select! {
+        signal = shutdown_signal() => {
+            tracing::info!("shutdown requested");
+            (false, signal.map_err(Into::into))
+        }
+        result = &mut http => (true, result.map_err(Into::into)),
+    };
     shutdown.cancel();
-    for handle in handles {
-        let _ = handle.await;
+    let cleanup = async {
+        let wait_for_http = async {
+            if !http_finished && enable_http {
+                (&mut http).await?;
+            }
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+        };
+        let wait_for_crawler = async {
+            if let Some(task) = crawler_task {
+                task.await??;
+            }
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+        };
+        let (http_result, crawler_result) = tokio::join!(wait_for_http, wait_for_crawler);
+        http_result?;
+        crawler_result?;
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    tokio::time::timeout(PROCESS_SHUTDOWN_TIMEOUT, cleanup).await??;
+    exit_result
+}
+
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
     }
-    if let Some(runtime) = &runtime {
-        runtime.crawler.mark_stopped();
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
+async fn finish_crawler(
+    crawler: &Crawler,
+    handles: Vec<JoinHandle<()>>,
+    pool: &sqlx::PgPool,
+    blocking: BlockingManager,
+    rx: tokio::sync::mpsc::Receiver<DiscoveredTorrent>,
+    config: &CrawlerConfig,
+) -> AppResult<()> {
+    let drain = CancellationToken::new();
+    let workers = async {
+        let mut result = Ok(());
+        for handle in handles {
+            if let Err(err) = handle.await {
+                result = Err(err);
+            }
+        }
+        drain.cancel();
+        result
+    };
+    let persist = async {
+        let result = persist_loop(
+            pool.clone(),
+            blocking.clone_for_task(),
+            rx,
+            config.save_pieces,
+            config.save_files_threshold,
+            drain.clone(),
+        )
+        .await;
+        crawler.stop();
+        let flushed = blocking.flush().await;
+        let total = result?;
+        flushed?;
+        Ok::<usize, Box<dyn std::error::Error + Send + Sync>>(total)
+    };
+    let (workers, persisted) = tokio::join!(workers, persist);
+    match workers.map_err(Into::into).and(persisted) {
+        Ok(total) => {
+            crawler.mark_stopped();
+            tracing::info!(total_persisted = total, "crawler stopped");
+            Ok(())
+        }
+        Err(err) => {
+            crawler.mark_failed();
+            tracing::error!(error = %err, "crawler shutdown failed");
+            Err(err)
+        }
     }
-    if let Some(task) = crawler_task {
-        let _ = task.await;
-    }
-    let _ = blocking.flush().await;
-    Ok(())
 }
 
 async fn persist_loop(
@@ -339,23 +412,28 @@ async fn persist_loop(
     mut rx: tokio::sync::mpsc::Receiver<DiscoveredTorrent>,
     save_pieces: bool,
     save_files_threshold: usize,
-    shutdown: CancellationToken,
-) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+    drain: CancellationToken,
+) -> AppResult<usize> {
     let mut batch = Vec::new();
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut total_persisted = 0usize;
+    let mut draining = false;
     loop {
         tokio::select! {
-            _ = shutdown.cancelled() => break,
+            biased;
+            _ = drain.cancelled(), if !draining => {
+                rx.close();
+                draining = true;
+            },
+            _ = ticker.tick() => {
+                if !batch.is_empty() {
+                    total_persisted += flush_batch(&pool, &blocking, &mut batch, save_pieces, save_files_threshold).await?;
+                }
+            }
             item = rx.recv() => {
                 let Some(torrent) = item else { break };
                 batch.push(torrent);
                 if batch.len() >= 100 {
-                    total_persisted += flush_batch(&pool, &blocking, &mut batch, save_pieces, save_files_threshold).await?;
-                }
-            }
-            _ = ticker.tick() => {
-                if !batch.is_empty() {
                     total_persisted += flush_batch(&pool, &blocking, &mut batch, save_pieces, save_files_threshold).await?;
                 }
             }
@@ -411,5 +489,126 @@ fn run_healthcheck(addr: SocketAddr) -> std::io::Result<()> {
             "unexpected status response: {}",
             response.lines().next().unwrap_or_default()
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn persistence_attempts_to_flush_output_queued_before_shutdown() -> AppResult<()> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new().socket("/nonexistent"));
+        let blocking = BlockingManager::new(pool.clone());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.send(DiscoveredTorrent {
+            info_hash: Id::random(),
+            meta_info: dhtrawl::protocol::metainfo::Info::default(),
+            metadata_size: 0,
+            node: None,
+            scrape: None,
+        })
+        .await
+        .map_err(|_| std::io::Error::other("output receiver dropped"))?;
+        let drain = CancellationToken::new();
+        drain.cancel();
+
+        // The unavailable database fails only if the queued result reaches persistence.
+        let result = persist_loop(pool, blocking, rx, false, 100, drain).await;
+        assert!(result.is_err());
+        assert!(tx.is_closed());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_stop_keeps_status_available_after_udp_is_released() -> AppResult<()> {
+        let config = CrawlerConfig {
+            bootstrap_nodes: Vec::new(),
+            scaling_factor: 1,
+            allow_ipv6: true,
+            dht_server: ServerConfig {
+                addr: "127.0.0.1:0".parse()?,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (crawler, rx) = Crawler::bind(config.clone()).await?;
+        let udp_addr = crawler.server().local_addr()?;
+        let udp_v6_addr = crawler.server().local_addr_v6();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(50))
+            .connect_lazy_with(sqlx::postgres::PgConnectOptions::new().socket("/nonexistent"));
+        let blocking = BlockingManager::new(pool.clone());
+        let shutdown = CancellationToken::new();
+        let handles = crawler.start(shutdown.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let http_addr = listener.local_addr()?;
+        drop(listener);
+        let http_config = HttpConfig {
+            local_address: http_addr.to_string(),
+            api_token: Some("crawler-stop-test".to_string()),
+            runtime: Some(CrawlerRuntime {
+                crawler: crawler.clone(),
+                counters: crawler.counters(),
+                ktable: crawler.ktable(),
+                config: config.clone(),
+            }),
+            ..Default::default()
+        };
+
+        let http = serve_http(http_config, pool.clone(), shutdown.clone());
+        let finish = finish_crawler(&crawler, handles, &pool, blocking, rx, &config);
+        let requests = async {
+            let _shutdown = shutdown.clone().drop_guard();
+            let client = reqwest::Client::builder().no_proxy().build()?;
+            let base = format!("http://{http_addr}/api/v1/crawler");
+            let status = || {
+                client.get(format!("{base}/status"))
+                    .bearer_auth("crawler-stop-test")
+                    .send()
+            };
+            loop {
+                if let Ok(response) = status().await {
+                    let body = response.error_for_status()?.json::<serde_json::Value>().await?;
+                    assert_eq!(body["state"], "running");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let stop = || async {
+                client.post(format!("{base}/stop"))
+                    .bearer_auth("crawler-stop-test")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<serde_json::Value>()
+                    .await
+            };
+            assert_eq!(stop().await?["state"], "stopping");
+            loop {
+                let body = status().await?.error_for_status()?.json::<serde_json::Value>().await?;
+                if body["state"] == "stopped" {
+                    assert!(body["stopped_at"].is_u64());
+                    break;
+                }
+                assert_eq!(body["state"], "stopping");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let _rebound = tokio::net::UdpSocket::bind(udp_addr).await?;
+            if let Some(addr) = udp_v6_addr {
+                let _rebound_v6 = tokio::net::UdpSocket::bind(addr).await?;
+            }
+            assert_eq!(stop().await?["state"], "stopped");
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+        };
+        let (http, finish, requests) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(http, finish, requests)
+        }).await?;
+        http?;
+        finish?;
+        requests
     }
 }

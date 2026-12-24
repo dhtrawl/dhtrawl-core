@@ -5,10 +5,11 @@ use super::{Y_ERROR, Y_QUERY, Y_RESPONSE};
 use dashmap::DashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -315,14 +316,19 @@ pub fn canonical_socket_addr(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, addr.port())
 }
 
+#[derive(Default)]
+struct Sockets {
+    v4: Option<Arc<UdpSocket>>,
+    v6: Option<Arc<UdpSocket>>,
+}
+
 struct Inner {
-    socket_v4: Option<Arc<UdpSocket>>,
-    socket_v6: Option<Arc<UdpSocket>>,
+    sockets: RwLock<Sockets>,
     udp_buffer_diag: UdpBufferDiag,
     udp_stats: UdpServerCounters,
     responder: Arc<Responder>,
     config: ServerConfig,
-    pending: DashMap<(SocketAddr, [u8; 2]), oneshot::Sender<RecvMsg>>,
+    pending: DashMap<(SocketAddr, [u8; 2]), Option<oneshot::Sender<RecvMsg>>>,
     counter: AtomicU16,
     started: AtomicBool,
     shutdown: CancellationToken,
@@ -402,8 +408,10 @@ impl DhtServer {
 
         Ok(Self {
             inner: Arc::new(Inner {
-                socket_v4,
-                socket_v6,
+                sockets: RwLock::new(Sockets {
+                    v4: socket_v4,
+                    v6: socket_v6,
+                }),
                 udp_buffer_diag,
                 udp_stats: UdpServerCounters::default(),
                 responder,
@@ -430,33 +438,32 @@ impl DhtServer {
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
-        if let Some(s4) = &self.inner.socket_v4 {
-            return s4.local_addr();
-        }
-        if let Some(s6) = &self.inner.socket_v6 {
-            return s6.local_addr();
-        }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::AddrNotAvailable,
-            "no bound DHT socket",
-        ))
+        let sockets = self.inner.sockets.read().unwrap();
+        sockets
+            .v4
+            .as_ref()
+            .or(sockets.v6.as_ref())
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no bound DHT socket")
+            })?
+            .local_addr()
     }
 
     pub fn local_addr_v6(&self) -> Option<SocketAddr> {
         self.inner
-            .socket_v6
+            .sockets
+            .read()
+            .unwrap()
+            .v6
             .as_ref()
             .and_then(|s| s.local_addr().ok())
     }
 
+    /// Obtain a socket while the server is bound. The caller owns this reference.
     pub fn socket(&self) -> Arc<UdpSocket> {
-        if let Some(s4) = &self.inner.socket_v4 {
-            return Arc::clone(s4);
-        }
+        let sockets = self.inner.sockets.read().unwrap();
         Arc::clone(
-            self.inner
-                .socket_v6
-                .as_ref()
+            sockets.v4.as_ref().or(sockets.v6.as_ref())
                 .expect("DhtServer has at least one bound socket"),
         )
     }
@@ -466,7 +473,7 @@ impl DhtServer {
     }
 
     pub fn start(&self) -> Option<tokio::task::JoinHandle<std::io::Result<()>>> {
-        if self.inner.started.swap(true, Ordering::SeqCst) {
+        if self.inner.shutdown.is_cancelled() || self.inner.started.swap(true, Ordering::SeqCst) {
             return None;
         }
         let inner = Arc::clone(&self.inner);
@@ -475,27 +482,27 @@ impl DhtServer {
 
     pub fn stop(&self) {
         self.inner.shutdown.cancel();
+        *self.inner.sockets.write().unwrap() = Sockets::default();
     }
 
     pub async fn run_until_signal(&self) -> std::io::Result<()> {
         let addr = self.local_addr()?;
         info!(%addr, "DHT server listening");
-        let handle = self.start();
-        tokio::select! {
-            res = async {
-                match handle {
-                    Some(h) => match h.await {
-                        Ok(r) => r,
-                        Err(e) => Err(std::io::Error::other(e.to_string())),
-                    },
-                    None => std::future::pending().await,
-                }
-            } => res,
-            _ = tokio::signal::ctrl_c() => {
+        let Some(mut handle) = self.start() else {
+            tokio::signal::ctrl_c().await?;
+            self.stop();
+            return Ok(());
+        };
+        let result = tokio::select! {
+            result = &mut handle => result,
+            signal = tokio::signal::ctrl_c() => {
                 info!("DHT server shutting down");
-                Ok(())
+                self.stop();
+                signal?;
+                handle.await
             }
-        }
+        };
+        result.map_err(std::io::Error::other)?
     }
 
     pub async fn query(
@@ -515,13 +522,11 @@ impl DhtServer {
         args: MsgArgs,
         timeout: Duration,
     ) -> Result<RecvMsg, ClientError> {
-        if !self.inner.started.load(Ordering::SeqCst) {
+        if self.inner.shutdown.is_cancelled() || !self.inner.started.load(Ordering::SeqCst) {
             return Err(ClientError::NotStarted);
         }
         let addr = canonical_socket_addr(addr);
         let key_t = self.inner.next_transaction_id(&addr).await?;
-        let (tx, rx) = oneshot::channel();
-        self.inner.pending.insert((addr, key_t), tx);
         let msg = Msg {
             q: Some(method.to_string()),
             a: Some(args),
@@ -532,33 +537,47 @@ impl DhtServer {
         let encoded = msg
             .encode()
             .map_err(|e| ClientError::Bencode(e.to_string()))?;
-        let socket = match self.inner.socket_for(addr) {
-            Ok(s) => s,
-            Err(err) => {
-                self.inner.remove_pending(&addr, key_t);
-                return Err(err);
-            }
+        let (tx, rx) = oneshot::channel();
+        self.inner.pending.insert((addr, key_t), Some(tx));
+        let _pending = PendingQuery {
+            inner: &self.inner,
+            key: (addr, key_t),
         };
-        if let Err(err) = socket.send_to(&encoded, addr).await {
-            self.inner.remove_pending(&addr, key_t);
-            return Err(ClientError::Io(err));
-        }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(res)) => Ok(res),
-            Ok(Err(_)) => Err(ClientError::NotStarted),
-            Err(_) => {
-                self.inner.remove_pending(&addr, key_t);
-                Err(ClientError::Timeout)
-            }
-        }
+        self.inner
+            .shutdown
+            .run_until_cancelled(async {
+                self.inner.socket_for(addr)?
+                    .send_to(&encoded, addr)
+                    .await
+                    .map_err(ClientError::Io)?;
+                match tokio::time::timeout(timeout, rx).await {
+                    Ok(Ok(res)) => Ok(res),
+                    Ok(Err(_)) => Err(ClientError::NotStarted),
+                    Err(_) => Err(ClientError::Timeout),
+                }
+            })
+            .await
+            .unwrap_or(Err(ClientError::NotStarted))
+    }
+}
+
+struct PendingQuery<'a> {
+    inner: &'a Inner,
+    key: (SocketAddr, [u8; 2]),
+}
+
+impl Drop for PendingQuery<'_> {
+    fn drop(&mut self) {
+        self.inner.pending.remove(&self.key);
     }
 }
 
 impl Inner {
-    fn socket_for(&self, addr: SocketAddr) -> Result<&Arc<UdpSocket>, ClientError> {
+    fn socket_for(&self, addr: SocketAddr) -> Result<Arc<UdpSocket>, ClientError> {
+        let sockets = self.sockets.read().unwrap();
         match addr {
-            SocketAddr::V4(_) => self.socket_v4.as_ref(),
-            SocketAddr::V6(_) => self.socket_v6.as_ref(),
+            SocketAddr::V4(_) => sockets.v4.clone(),
+            SocketAddr::V6(_) => sockets.v6.clone(),
         }
         .ok_or_else(|| {
             ClientError::Io(std::io::Error::new(
@@ -566,10 +585,6 @@ impl Inner {
                 format!("no UDP socket bound for address family of {addr}"),
             ))
         })
-    }
-
-    fn remove_pending(&self, addr: &SocketAddr, t: [u8; 2]) {
-        self.pending.remove(&(*addr, t));
     }
 
     async fn next_transaction_id(&self, addr: &SocketAddr) -> Result<[u8; 2], ClientError> {
@@ -617,7 +632,10 @@ fn dispatch_udp_packet(inner: &Inner, tx: &mpsc::Sender<RecvMsg>, packet: &[u8],
         Y_RESPONSE | Y_ERROR => {
             if msg.t.len() == 2 {
                 let t = [msg.t[0], msg.t[1]];
-                let tx = inner.pending.remove(&(from, t)).map(|(_, tx)| tx);
+                let tx = inner
+                    .pending
+                    .get_mut(&(from, t))
+                    .and_then(|mut entry| entry.take());
                 if let Some(tx) = tx {
                     let recv = RecvMsg {
                         msg,
@@ -639,7 +657,11 @@ async fn udp_reader_loop(
 ) {
     let mut buf = vec![0u8; 65507];
     loop {
-        let readable = tokio::select! { _ = inner.shutdown.cancelled() => return, result = socket.readable() => result };
+        let readable = tokio::select! {
+            biased;
+            _ = inner.shutdown.cancelled() => return,
+            result = socket.readable() => result,
+        };
         if let Err(err) = readable {
             debug!(socket = label, error = %err, "dht socket readable error");
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -700,10 +722,11 @@ async fn udp_reader_loop(
 async fn run_server(inner: Arc<Inner>) -> std::io::Result<()> {
     let (tx, rx) = mpsc::channel::<RecvMsg>(inner.config.query_queue_size);
     let rx = Arc::new(tokio::sync::Mutex::new(rx));
+    let mut workers = JoinSet::new();
     for _ in 0..inner.config.query_workers {
         let inner = Arc::clone(&inner);
         let rx = Arc::clone(&rx);
-        tokio::spawn(async move {
+        workers.spawn(async move {
             let mut encode_buf = Vec::with_capacity(512);
             loop {
                 let recv = {
@@ -720,7 +743,7 @@ async fn run_server(inner: Arc<Inner>) -> std::io::Result<()> {
     {
         let inner = Arc::clone(&inner);
         let tx = tx.clone();
-        tokio::spawn(async move {
+        workers.spawn(async move {
             let mut batch = Vec::with_capacity(UDP_DECODE_BATCH_LIMIT);
             loop {
                 batch.clear();
@@ -735,23 +758,22 @@ async fn run_server(inner: Arc<Inner>) -> std::io::Result<()> {
         });
     }
 
-    match (inner.socket_v4.clone(), inner.socket_v6.clone()) {
+    let (v4, v6) = {
+        let sockets = inner.sockets.read().unwrap();
+        (sockets.v4.clone(), sockets.v6.clone())
+    };
+    match (v4, v6) {
         (Some(s4), Some(s6)) => {
             let f4 = udp_reader_loop(s4, raw_tx.clone(), Arc::clone(&inner), "ipv4");
             let f6 = udp_reader_loop(s6, raw_tx, Arc::clone(&inner), "ipv6");
             tokio::join!(f4, f6);
-            Ok(())
         }
-        (Some(s), None) => {
-            udp_reader_loop(s, raw_tx, inner, "ipv4").await;
-            Ok(())
-        }
-        (None, Some(s)) => {
-            udp_reader_loop(s, raw_tx, inner, "ipv6").await;
-            Ok(())
-        }
-        (None, None) => Ok(()),
+        (Some(s), None) => udp_reader_loop(s, raw_tx, inner, "ipv4").await,
+        (None, Some(s)) => udp_reader_loop(s, raw_tx, inner, "ipv6").await,
+        (None, None) => {}
     }
+    workers.shutdown().await;
+    Ok(())
 }
 
 async fn handle_query(inner: &Inner, recv: RecvMsg, encode_buf: &mut Vec<u8>) {

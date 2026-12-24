@@ -847,6 +847,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     let torrents_per_sec = total_torrents as f64 / elapsed;
     let meta_bytes_per_sec = total_meta_bytes as f64 / elapsed;
     let content_bytes_per_sec = total_content_bytes as f64 / elapsed;
+    crawler.stop();
     shutdown.cancel();
     for handle in handles {
         handle.abort();

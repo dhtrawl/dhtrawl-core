@@ -142,8 +142,14 @@ paths:
     post:
       tags: [crawler]
       summary: Gracefully stop crawler
+      description: The HTTP API remains available for status polling during and after the stop.
       responses:
-        "200": { description: Lifecycle status }
+        "200":
+          description: Current lifecycle state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrawlerLifecycleCommandResponse"
   /api/v1/torrents:
     get:
       tags: [torrents]

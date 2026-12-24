@@ -935,7 +935,7 @@ struct Inner {
     sample_sem: Arc<Semaphore>,
     sought_node_id: RwLock<Id>,
     state: std::sync::atomic::AtomicU8,
-    shutdown: Mutex<Option<CancellationToken>>,
+    shutdown: CancellationToken,
     lifecycle: Mutex<LifecycleTimes>,
 }
 
@@ -1017,7 +1017,7 @@ impl Crawler {
             sample_sem: Arc::new(Semaphore::new((20 * scaling).clamp(32, 200))),
             sought_node_id: RwLock::new(Id::random()),
             state: std::sync::atomic::AtomicU8::new(0),
-            shutdown: Mutex::new(None),
+            shutdown: CancellationToken::new(),
             lifecycle: Mutex::new(LifecycleTimes::default()),
         });
 
@@ -1096,17 +1096,15 @@ impl Crawler {
         self.inner.client.clone()
     }
 
-    pub fn start(&self, shutdown: CancellationToken) -> Vec<JoinHandle<()>> {
-        self.inner
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .started_at = Some(SystemTime::now());
-        *self
-            .inner
-            .shutdown
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(shutdown.clone());
+    pub fn start(&self, parent_shutdown: CancellationToken) -> Vec<JoinHandle<()>> {
+        {
+            let mut lifecycle = self.inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+            if lifecycle.started_at.is_some() || self.inner.shutdown.is_cancelled() {
+                return Vec::new();
+            }
+            lifecycle.started_at = Some(SystemTime::now());
+        }
+        let shutdown = self.inner.shutdown.clone();
         let discovered_rx = self
             .discovered_rx
             .lock()
@@ -1135,10 +1133,12 @@ impl Crawler {
             handles.push(h);
         }
 
-        handles.extend(start_loops(Arc::clone(&inner), shutdown.clone()));
+        let node_capacity = inner.node_sem.available_permits() as u32;
+        let sample_capacity = inner.sample_sem.available_permits() as u32;
+        let mut node_handles = start_loops(Arc::clone(&inner), shutdown.clone());
 
         if let Some(rx) = discovered_rx {
-            handles.push(spawn_discovered_nodes_loop(
+            node_handles.push(spawn_discovered_nodes_loop(
                 Arc::clone(&inner),
                 rx,
                 shutdown.clone(),
@@ -1165,87 +1165,101 @@ impl Crawler {
                 shutdown.clone(),
             ));
         }
+        let crawler = self.clone();
+        handles.push(tokio::spawn(async move {
+            tokio::select! {
+                _ = parent_shutdown.cancelled() => { crawler.stop(); }
+                _ = shutdown.cancelled() => {}
+            }
+        }));
+        handles.push(tokio::spawn(async move {
+            for handle in node_handles {
+                if let Err(error) = handle.await {
+                    warn!(%error, "crawler node loop failed");
+                }
+            }
+            // Each spawned node or sample request holds a permit for its entire lifetime.
+            // After its producers exit, acquiring every permit waits for all requests.
+            let _nodes = inner.node_sem.acquire_many(node_capacity).await;
+            let _samples = inner.sample_sem.acquire_many(sample_capacity).await;
+        }));
         handles
     }
 
     pub fn state(&self) -> CrawlerState {
-        match self.inner.state.load(Ordering::Acquire) {
-            1 => CrawlerState::Pausing,
-            2 => CrawlerState::Paused,
-            3 => CrawlerState::Resuming,
-            4 => CrawlerState::Stopping,
-            5 => CrawlerState::Stopped,
-            6 => CrawlerState::Error,
-            _ => CrawlerState::Running,
-        }
+        self.inner.state()
     }
+
     pub fn pause(&self) -> CrawlerState {
-        let s = self.state();
-        if matches!(s, CrawlerState::Running | CrawlerState::Resuming) {
+        let _lifecycle = self.inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(self.state(), CrawlerState::Running | CrawlerState::Resuming) {
             self.inner.state.store(1, Ordering::Release);
             let inner = Arc::clone(&self.inner);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                if inner.state.load(Ordering::Acquire) == 1 {
+                let mut lifecycle = inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+                if inner.state() == CrawlerState::Pausing {
+                    lifecycle.paused_at = Some(SystemTime::now());
                     inner.state.store(2, Ordering::Release);
-                    inner
-                        .lifecycle
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .paused_at = Some(SystemTime::now());
                 }
             });
         }
         self.state()
     }
+
     pub fn resume(&self) -> CrawlerState {
-        let s = self.state();
-        if matches!(s, CrawlerState::Paused | CrawlerState::Pausing) {
+        let _lifecycle = self.inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(self.state(), CrawlerState::Paused | CrawlerState::Pausing) {
             self.inner.state.store(3, Ordering::Release);
             let inner = Arc::clone(&self.inner);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                if inner.state.load(Ordering::Acquire) == 3 {
+                let _lifecycle = inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+                if inner.state() == CrawlerState::Resuming {
                     inner.state.store(0, Ordering::Release);
                 }
             });
         }
         self.state()
     }
+
     pub fn stop(&self) -> CrawlerState {
-        let s = self.state();
-        if !matches!(s, CrawlerState::Stopped | CrawlerState::Stopping) {
-            self.inner.state.store(4, Ordering::Release);
-            self.inner.server.stop();
-            if let Some(t) = self
-                .inner
-                .shutdown
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-            {
-                t.cancel();
-            }
+        let _lifecycle = self.inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.state();
+        if matches!(
+            state,
+            CrawlerState::Stopped | CrawlerState::Stopping | CrawlerState::Error
+        ) {
+            return state;
         }
-        self.state()
+        self.inner.state.store(4, Ordering::Release);
+        self.inner.server.stop();
+        self.inner.shutdown.cancel();
+        CrawlerState::Stopping
     }
+
     pub fn mark_stopped(&self) {
+        let mut lifecycle = self.inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         if self.state() == CrawlerState::Stopping {
+            lifecycle.stopped_at = Some(SystemTime::now());
             self.inner.state.store(5, Ordering::Release);
-            self.inner
-                .lifecycle
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .stopped_at = Some(SystemTime::now());
         }
     }
-    pub fn lifecycle_times(&self) -> LifecycleTimes {
-        *self
-            .inner
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+
+    pub fn mark_failed(&self) {
+        let _lifecycle = self.inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.state.store(6, Ordering::Release);
     }
+
+    pub fn lifecycle_times(&self) -> LifecycleTimes {
+        self.status().1
+    }
+
+    pub fn status(&self) -> (CrawlerState, LifecycleTimes) {
+        let lifecycle = self.inner.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        (self.state(), *lifecycle)
+    }
+
     pub fn queue_status(&self) -> (usize, usize, usize) {
         (
             self.inner.get_peers_tx.capacity(),
@@ -1526,7 +1540,12 @@ async fn bootstrap_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
             return;
         }
         for raw in &inner.config.bootstrap_nodes {
-            let addrs = match inner.bootstrap_resolver.resolve(raw).await {
+            let result = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return,
+                result = inner.bootstrap_resolver.resolve(raw) => result,
+            };
+            let addrs = match result {
                 Ok(addrs) => addrs,
                 Err(err) => {
                     warn!(node = %raw, error = %err, "failed to resolve bootstrap node");
@@ -2473,6 +2492,7 @@ fn spawn_get_peers_workers(
         handles.push(tokio::spawn(async move {
             loop {
                 let req = tokio::select! {
+                    biased;
                     _ = shutdown.cancelled() => return,
                     req = async {
                         let mut guard = rx.lock().await;
@@ -2523,8 +2543,8 @@ async fn fetch_metadata_request(
     let started = tokio::time::Instant::now();
     let info_hash = req.info_hash;
 
+    let mut set = tokio::task::JoinSet::new();
     let race = async {
-        let mut set = tokio::task::JoinSet::new();
         let mut iter = peers.into_iter();
         let spawn_next = |set: &mut tokio::task::JoinSet<(SocketAddr, Result<_, _>)>,
                           iter: &mut std::vec::IntoIter<SocketAddr>| {
@@ -2554,7 +2574,6 @@ async fn fetch_metadata_request(
             };
             match result {
                 Ok(resp) => {
-                    set.abort_all();
                     return Some((peer, resp));
                 }
                 Err(err) => {
@@ -2608,7 +2627,13 @@ async fn fetch_metadata_request(
         }
     };
 
-    let (winning_peer, resp) = match tokio::time::timeout(budget, race).await {
+    let result = tokio::select! {
+        biased;
+        _ = inner.shutdown.cancelled() => None,
+        result = tokio::time::timeout(budget, race) => Some(result),
+    };
+    set.shutdown().await;
+    let (winning_peer, resp) = match result? {
         Ok(Some(pair)) => pair,
         Ok(None) => {
             inner
@@ -2688,6 +2713,7 @@ fn spawn_metadata_workers(
         handles.push(tokio::spawn(async move {
             loop {
                 let req = tokio::select! {
+                    biased;
                     _ = shutdown.cancelled() => return,
                     req = async {
                         let mut guard = rx.lock().await;
@@ -2698,6 +2724,9 @@ fn spawn_metadata_workers(
                 let work = inner.observations.stages[METADATA_WORK].begin(None);
                 let resolution = inner.observations.stages[METADATA_RESOLUTION].begin(req.node);
                 let result = fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
+                if result.is_none() && shutdown.is_cancelled() {
+                    return;
+                }
                 resolution.finish(if result.is_some() { Outcome::Success } else { Outcome::OtherFailure });
                 inner.counters.metadata_processed.fetch_add(1, Ordering::Relaxed);
                 if let Some((torrent, winning_peer)) = result {
@@ -2918,6 +2947,55 @@ mod tests {
         assert!(matches!(crawler.resume(), CrawlerState::Resuming));
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(matches!(crawler.state(), CrawlerState::Running));
+    }
+
+    #[tokio::test]
+    async fn parent_shutdown_joins_active_peer_and_releases_udp() {
+        let (crawler, _output) = test_crawler().await;
+        let udp_addr = crawler.server().local_addr().unwrap();
+        let shutdown = CancellationToken::new();
+        let handles = crawler.start(shutdown.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        crawler
+            .inner
+            .metadata_tx
+            .send(MetadataRequest {
+                info_hash: Id::random(),
+                source_generation: None,
+                node: None,
+                peers: vec![listener.local_addr().unwrap()],
+                alt_nodes: Vec::new(),
+                retries: 0,
+            })
+            .await
+            .unwrap();
+        let (mut peer, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut handshake = [0; 68];
+        tokio::time::timeout(Duration::from_secs(2), peer.read_exact(&mut handshake))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(crawler.pause(), CrawlerState::Pausing);
+        shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            for handle in handles {
+                handle.await.unwrap();
+            }
+            assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+        })
+        .await
+        .unwrap();
+
+        let _rebound = tokio::net::UdpSocket::bind(udp_addr).await.unwrap();
+        crawler.mark_stopped();
+        assert_eq!(crawler.resume(), CrawlerState::Stopped);
+        assert_eq!(crawler.stop(), CrawlerState::Stopped);
+        assert!(crawler.lifecycle_times().stopped_at.is_some());
     }
 
     #[tokio::test]

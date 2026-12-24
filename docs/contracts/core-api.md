@@ -180,7 +180,7 @@ curl -X POST -H 'Authorization: Bearer <token>' \
 
 ### 5.5 `POST /api/v1/crawler/stop`
 
-请求优雅停止。重复调用以及在 `stopping` 或 `stopped` 状态调用均幂等。请求接受后返回当前状态 `stopping`，不会把排空尚未完成误报为 `stopped`。只有 worker、DHT server 和输出持久化全部排空完成后，status 才返回 `stopped`。
+请求优雅停止。重复调用以及在 `stopping` 或 `stopped` 状态调用均幂等。请求接受后返回当前状态 `stopping`，不会把排空尚未完成误报为 `stopped`。只有 worker、DHT server 和输出持久化全部排空完成后，status 才返回 `stopped`。 停止过程中和停止后，HTTP 服务继续提供状态查询。确认 `stopped` 时，DHT 已释放 UDP 端口，爬虫已关闭对等端 TCP 连接，已产出的结果也已持久化。通过重启 worker 重新开始爬取。SIGINT 或 SIGTERM 会关闭整个 worker 进程，包括 HTTP 服务。
 
 ```bash
 curl -X POST -H 'Authorization: Bearer <token>' \

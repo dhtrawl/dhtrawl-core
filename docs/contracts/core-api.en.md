@@ -180,7 +180,7 @@ curl -X POST -H 'Authorization: Bearer <token>' \
 
 ### 5.5 `POST /api/v1/crawler/stop`
 
-Requests a graceful stop. Repeated calls and calls while `stopping` or `stopped` are idempotent. After acceptance, the current state returned is `stopping`; it must not be reported as `stopped` before draining completes. Status reaches `stopped` only after all workers, the DHT server, and output persistence have drained.
+Requests a graceful stop. The first request returns `stopping`, and subsequent requests return the current state. The HTTP API remains available for status polling during and after the stop. Status reaches `stopped` after crawler tasks exit, DHT UDP ports are released, peer TCP connections are closed, and queued results are persisted. Restart the worker process to crawl again. SIGINT and SIGTERM shut down the worker process, including its HTTP service.
 
 ```bash
 curl -X POST -H 'Authorization: Bearer <token>' \
