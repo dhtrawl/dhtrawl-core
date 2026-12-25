@@ -103,11 +103,12 @@ See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curv
     '55.31 Phase 3 Step 1 4h (IPv6+gp2s)',
     '117.95 Phase 4 30min (4-layer control+balance)',
     '66.66 Phase 4 4h (959k unique)',
-    '122.17 Phase 4.1 30min (200k revisit+Kanban)'
+    '122.17 Phase 4.1 30min (200k revisit+Kanban)',
+    '95.73 Phase 4.1 4h (1.38M unique)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17, 95.73],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -206,7 +207,7 @@ Forensic multiplicative decomposition of the Phase 4 4h run showed roughly half 
 - **Results (remote 1 vCPU / Debian 13, `--allow-ipv6 --get-peers-timeout-ms 2000`, 123/123 unit tests passing)**:
   - **120s ×2**: **116.17 / 108.74 torrents/s** (13,955 / 13,059 unique, dup=0, **+8.3%–+13.4%** vs Phase 4's `102.46 / 100.38`), CPU `74.98% / 73.21%`, `bp=0`, `raw_drop=0`, `rev_drop=0`;
   - **30-minute (1800s)**: **122.17 torrents/s (219,920 unique, dup=0, new best 30min baseline, +3.6% vs Phase 4's 117.95, 5.52× `b57dc31` 22.12 regression gate)**, six 5-min buckets `118.8→124.7→122.1→129.0→116.2→121.8`, `v4_ok` steady at `58.3%–61.8%`, `rev_q` growing cleanly to **`117,814 / 200,000`** (`rev_drop=0`), avg CPU 70.52% / peak 87.50%, peak RSS 293.5 MiB, `bp=0`, `hdrop=0`, `peer_busy=0`;
-  - **4-hour (14400s) & 24-hour runs**: 4h head-to-head run is actively executing on `bench-host` (pending validation).
+  - **4-hour (14400s)**: **95.73 torrents/s (1,378,592 unique, dup=0, new best 4h baseline, +43.6% vs Phase 4's 66.66, +73.1% vs Phase 3 Step 1's 55.31, 7.46× v0.2.12)**, hourly `112.09→97.30→96.41→77.11` (Hours 2–3 flattened near 100/s, gaining **+64.6% / +76.3% / +51.9%** over Phase 4), last 5m **64.68 torrents/s**; `rev_pop=918,791` (14.6% share, `rev_drop=46`), `v4_ok` held at `58%–66%` through Hours 1–2, Kanban smoothly climbed `103 → 578` (`λ_S: 178→758/s`), avg CPU only **53.04%** (window peak 83.17%), peak RSS 360.1 MiB, `raw_drop=0`, `hdrop=0`, `peer_busy=0`, `bp=1`. Compact series: `docs/data/phase41-4h.json`; 24h long run pending validation.
 
 ## Ineffective and rollback directions
 
