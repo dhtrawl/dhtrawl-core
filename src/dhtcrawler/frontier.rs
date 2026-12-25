@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_FRONTIER_QUEUE_CAP: usize = 4_096;
 pub const DEFAULT_FRONTIER_LIFO: bool = true;
 pub const DEFAULT_REVISIT_HEAP_CAP: usize = 200_000;
-pub const DEFAULT_VISITED_IP_CAP: usize = 2_000_000;
+pub const DEFAULT_VISITED_IP_CAP: usize = 1_000_000;
 pub const DEFAULT_VISITED_IP_FP_RATE: f64 = 0.001;
-/// Pop-time cooldown for fresh discovery (effective 45–90m via 2-generation rotation).
-/// Dead/non-BEP-51 IPs are banned much longer in `dead_ips` (6–12h).
-pub const DEFAULT_VISITED_IP_ROTATION: Duration = Duration::from_secs(45 * 60);
+/// Pop-time cooldown for fresh discovery (effective 15–30m via 2-generation rotation).
+/// Keeps confirmed-alive BEP-51 nodes recycling smoothly without 30m starvation valleys,
+/// while dead/non-BEP-51/empty IPs stay banned much longer in `dead_ips` (6–12h).
+pub const DEFAULT_VISITED_IP_ROTATION: Duration = Duration::from_secs(15 * 60);
 pub const DEFAULT_DEAD_IP_CAP: usize = 4_000_000;
 pub const DEFAULT_DEAD_IP_ROTATION: Duration = Duration::from_secs(6 * 60 * 60);
 /// Minimum age of the oldest queued fresh node before Ring-LIFO evicts it on overflow.
@@ -373,7 +374,11 @@ impl SampleFrontier {
         } else {
             Vec::new()
         };
-        let dead_ip_cap = visited_ip_cap.max(DEFAULT_DEAD_IP_CAP.min(visited_ip_cap.saturating_mul(2)));
+        let dead_ip_cap = if visited_ip_cap >= 100_000 {
+            DEFAULT_DEAD_IP_CAP.max(visited_ip_cap)
+        } else {
+            visited_ip_cap.max(DEFAULT_DEAD_IP_CAP.min(visited_ip_cap.saturating_mul(4)))
+        };
         let dead_ip_rotation = visited_ip_rotation.max(DEFAULT_DEAD_IP_ROTATION);
         Self {
             inner: Mutex::new(FrontierInner {

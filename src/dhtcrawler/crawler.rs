@@ -2198,6 +2198,8 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
             let target_concurrency = inner.kanban.maybe_update(KanbanInput {
                 now,
                 active_samples,
+                frontier_len,
+                frontier_cap: inner.config.frontier_queue_cap,
                 hash_len,
                 hash_cap: inner.get_peers_tx.max_capacity(),
                 meta_len,
