@@ -33,15 +33,16 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-const METADATA_SEEN_CAPACITY: usize = 6_000_000;
-const METADATA_SEEN_FP_RATE: f64 = 0.001;
+const METADATA_SEEN_CAPACITY: usize = 16_000_000;
+const METADATA_SEEN_FP_RATE: f64 = 0.005;
 const METADATA_SEEN_ROTATION: Duration = Duration::from_secs(24 * 60 * 60);
 const FRONTIER_KTABLE_TARGET: usize = 2_048;
 
 fn bounded_ratio(numerator: u64, denominator: u64) -> Option<f64> {
     (denominator > 0 && numerator <= denominator).then(|| numerator as f64 / denominator as f64)
 }
-const FRONTIER_LOW_WATER: usize = 2_000;
+const FRONTIER_LOW_WATER: usize = 3_000;
+const FRONTIER_CRITICAL_WATER: usize = 1_500;
 const HASH_QUEUE_PER_SCALE: usize = 400;
 const METADATA_QUEUE_PER_SCALE: usize = 200;
 const HASH_HIGH_WATER_PCT: usize = 60;
@@ -1705,16 +1706,26 @@ async fn find_node_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
         if sleep_or_shutdown(Duration::from_secs(1), &shutdown).await {
             return;
         }
+        let frontier_len = inner.frontier.queue_len();
         if inner.config.frontier_mode
-            && inner.frontier.queue_len() >= FRONTIER_LOW_WATER
+            && frontier_len >= FRONTIER_LOW_WATER
             && inner.ktable.node_count() >= 512
         {
             continue;
         }
+        let batch = if !inner.config.frontier_mode {
+            20
+        } else if frontier_len < FRONTIER_CRITICAL_WATER {
+            96
+        } else if frontier_len < FRONTIER_LOW_WATER {
+            48
+        } else {
+            20
+        };
         let cutoff = SystemTime::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        let nodes = inner.ktable.get_oldest_nodes(cutoff, 20);
+        let nodes = inner.ktable.get_oldest_nodes(cutoff, batch);
         for node in nodes {
             let Ok(permit) = inner.node_sem.clone().try_acquire_owned() else {
                 inner
@@ -2147,7 +2158,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
 async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) {
     if inner.config.frontier_mode {
         loop {
-            if sleep_or_shutdown(Duration::from_millis(250), &shutdown).await {
+            if sleep_or_shutdown(Duration::from_millis(100), &shutdown).await {
                 return;
             }
             let hash_len = inner.hash_queue_len();
@@ -2203,9 +2214,9 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
             let wm = inner.backpressure.config();
             let soft_throttle = hash_len >= wm.hash_low || meta_len >= wm.metadata_low;
             let max_batch = if soft_throttle {
-                32
+                16
             } else {
-                (target_concurrency / 2).clamp(64, 320)
+                (target_concurrency / 3).clamp(32, 240)
             };
             let avail = target_concurrency
                 .saturating_sub(active_samples)

@@ -199,11 +199,11 @@ impl KanbanSampleController {
         let initial = (20 * scaling).clamp(32, 200);
         let min_target = (10 * scaling).clamp(32, initial);
         let max_target = if enabled {
-            (60 * scaling).clamp(initial, 600)
+            (100 * scaling).clamp(initial, 1_000)
         } else {
             initial
         };
-        let step_up = (3 * scaling).clamp(12, 40);
+        let step_up = (4 * scaling).clamp(16, 50);
         Self {
             enabled,
             min_target,
@@ -644,21 +644,26 @@ mod tests {
     fn kanban_scales_up_on_starvation_and_backs_off_on_pressure() {
         let ctrl = KanbanSampleController::new(true, 10);
         assert_eq!(ctrl.target(), 200);
-        assert_eq!(ctrl.max_permits(), 600);
+        assert_eq!(ctrl.max_permits(), 1_000);
 
-        // Starved downstream, green guardrails, >=50% pre-refill active samples -> scale up by 30.
+        // Starved downstream, green guardrails, >=50% pre-refill active samples -> scale up by 40.
         let up = ctrl.compute_next_target(200, 110, 100, 4000, 100, 2000, Some(40.0), 0, 0, 15_000);
-        assert_eq!(up, 230);
+        assert_eq!(up, 240);
 
         // Isolated host kernel UDP drop (<25 and <0.5%) must NOT suppress scale-up when CPU/queues are idle.
         let up_minor_udp =
-            ctrl.compute_next_target(230, 140, 100, 4000, 100, 2000, Some(30.0), 4, 0, 15_000);
-        assert_eq!(up_minor_udp, 260);
+            ctrl.compute_next_target(240, 140, 100, 4000, 100, 2000, Some(30.0), 4, 0, 15_000);
+        assert_eq!(up_minor_udp, 280);
+
+        // Scales smoothly above legacy 600 cap up to 1,000 when CPU/queues remain green.
+        let up_high =
+            ctrl.compute_next_target(980, 700, 0, 4000, 0, 2000, Some(45.0), 0, 0, 25_000);
+        assert_eq!(up_high, 1_000);
 
         // Under-utilized active samples (<50%) -> hold.
         let hold_idle =
-            ctrl.compute_next_target(230, 80, 100, 4000, 100, 2000, Some(30.0), 0, 0, 15_000);
-        assert_eq!(hold_idle, 230);
+            ctrl.compute_next_target(240, 80, 100, 4000, 100, 2000, Some(30.0), 0, 0, 15_000);
+        assert_eq!(hold_idle, 240);
 
         // Deadband -> hold.
         let hold =
