@@ -93,12 +93,30 @@ pub struct AdaptiveSampleTimeout {
 
 impl AdaptiveSampleTimeout {
     pub fn new(enabled: bool, initial_v4: Duration, initial_v6: Duration) -> Self {
+        Self::new_bounded(
+            enabled,
+            initial_v4,
+            initial_v6,
+            MIN_ADAPTIVE_TIMEOUT_MS,
+            MAX_ADAPTIVE_TIMEOUT_MS,
+        )
+    }
+
+    pub fn new_bounded(
+        enabled: bool,
+        initial_v4: Duration,
+        initial_v6: Duration,
+        min_ms: u64,
+        max_ms: u64,
+    ) -> Self {
         let v4_ms = (initial_v4.as_millis() as u64).max(100);
         let v6_ms = (initial_v6.as_millis() as u64).max(100);
+        let min_ms = min_ms.max(100);
+        let max_ms = max_ms.max(v4_ms.max(v6_ms)).max(min_ms);
         Self {
             enabled,
-            min_ms: MIN_ADAPTIVE_TIMEOUT_MS,
-            max_ms: MAX_ADAPTIVE_TIMEOUT_MS.max(v4_ms.max(v6_ms)),
+            min_ms,
+            max_ms,
             overhead_ms: DEFAULT_OVERHEAD_MS,
             timeout_ms: [AtomicU64::new(v4_ms), AtomicU64::new(v6_ms)],
             state: Mutex::new(AdaptiveState {
@@ -371,13 +389,13 @@ pub fn metadata_race_plan(meta_queue_util: f64, hash_queue_util: f64) -> Metadat
         }
     } else {
         // Starved downstream: low lambda_M -> dig deeper into candidate peers;
-        // only send low-yield (~3.4%) alt-node retries when get_peers is also idle.
+        // only send low-yield alt-node retries when both Stage G and Stage M are truly idle.
         MetadataRacePlan {
             initial_parallel: 2,
             max_parallel: 4,
             hedge_delay: Duration::from_millis(200),
             max_peer_attempts: 10,
-            allow_retry: meta_queue_util < 0.15 && hash_queue_util < 0.15,
+            allow_retry: meta_queue_util <= 0.10 && hash_queue_util <= 0.10,
         }
     }
 }
@@ -525,7 +543,8 @@ impl BanditScheduler {
 }
 
 /// Computes expected revisit yield (new hashes per slot-second) for a BEP-51 response.
-/// Returns `0.0` if the node has no remaining unexhausted inventory or returned zero new hashes.
+/// Returns `0.0` if the node has no remaining unexhausted inventory or returned zero new hashes
+/// without whale grace enabled.
 pub fn revisit_expected_yield(
     discovered_new: usize,
     samples_returned: usize,
@@ -534,13 +553,43 @@ pub fn revisit_expected_yield(
     observed_rtt_secs: f64,
     timeout_secs: f64,
 ) -> f64 {
-    if discovered_new == 0 || samples_returned == 0 || total_num <= samples_returned as i64 {
+    revisit_expected_yield_with_grace(
+        discovered_new,
+        samples_returned,
+        total_num,
+        interval_secs,
+        observed_rtt_secs,
+        timeout_secs,
+        false,
+    )
+}
+
+/// Computes expected revisit yield with optional 1-strike Bayesian grace for confirmed high-inventory
+/// BEP-51 whales (`total_num >= 200`) that draw 0 new hashes purely from low-novelty sampling noise.
+pub fn revisit_expected_yield_with_grace(
+    discovered_new: usize,
+    samples_returned: usize,
+    total_num: i64,
+    interval_secs: u64,
+    observed_rtt_secs: f64,
+    timeout_secs: f64,
+    allow_zero_grace: bool,
+) -> f64 {
+    if samples_returned == 0 || total_num <= samples_returned as i64 {
+        return 0.0;
+    }
+    if discovered_new == 0 && !(allow_zero_grace && total_num >= 200) {
         return 0.0;
     }
     let m = samples_returned as f64;
     let k = discovered_new as f64;
     let n = total_num as f64;
-    let novelty = (k + 1.0) / (m + 2.0);
+    let novelty = if discovered_new == 0 {
+        // Conservative Bayesian shrinkage on a 0-new grace draw: only fast, high-inventory whales survive.
+        0.5 / (m + 2.0)
+    } else {
+        (k + 1.0) / (m + 2.0)
+    };
     let remaining_cap = (n - m).min(m);
     let p_stay = (-(interval_secs as f64) / 3600.0).exp();
     let expected_new = remaining_cap * novelty * p_stay;
@@ -756,5 +805,13 @@ mod tests {
         assert!(should_schedule_revisit(12, 16, 500, 300, 0.2, 0.8, 5.0));
         // Low-novelty, 1h interval node rejected
         assert!(!should_schedule_revisit(1, 16, 32, 3600, 0.4, 0.8, 5.0));
+        // Whale 1-strike grace: fast high-inventory whale (num=1000, rtt=0.15s) gets positive conservative yield
+        // while small node (num=50) still gets 0.0 on a 0-new draw.
+        let whale_grace = revisit_expected_yield_with_grace(0, 8, 1000, 300, 0.15, 0.8, true);
+        assert!(whale_grace > 1.0, "expected positive whale grace yield, got {whale_grace}");
+        assert_eq!(
+            revisit_expected_yield_with_grace(0, 8, 50, 300, 0.15, 0.8, true),
+            0.0
+        );
     }
 }

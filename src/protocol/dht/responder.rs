@@ -21,6 +21,12 @@ pub struct AnnounceEvent {
     pub peer: SocketAddr,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetPeersQueryEvent {
+    pub info_hash: Id,
+    pub from: SocketAddr,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RespondError {
     #[error("missing arguments")]
@@ -85,6 +91,7 @@ pub struct Responder {
     sample_info_hashes_interval: i64,
     counters: Arc<ResponderCounters>,
     announce_tx: Option<mpsc::Sender<AnnounceEvent>>,
+    get_peers_tx: Option<mpsc::Sender<GetPeersQueryEvent>>,
 }
 
 impl Responder {
@@ -96,11 +103,17 @@ impl Responder {
             sample_info_hashes_interval: 10,
             counters: Arc::new(ResponderCounters::default()),
             announce_tx: None,
+            get_peers_tx: None,
         }
     }
 
     pub fn with_announce_sender(mut self, tx: mpsc::Sender<AnnounceEvent>) -> Self {
         self.announce_tx = Some(tx);
+        self
+    }
+
+    pub fn with_get_peers_sender(mut self, tx: mpsc::Sender<GetPeersQueryEvent>) -> Self {
+        self.get_peers_tx = Some(tx);
         self
     }
 
@@ -159,6 +172,12 @@ impl Responder {
                     .info_hash
                     .filter(|h| !h.is_zero())
                     .ok_or(RespondError::MissingArguments)?;
+                if let Some(tx) = &self.get_peers_tx {
+                    let _ = tx.try_send(GetPeersQueryEvent {
+                        info_hash,
+                        from: SocketAddr::new(msg.from.ip, msg.from.port),
+                    });
+                }
                 let result = self.ktable.get_hash_or_closest_nodes(info_hash);
                 if result.found {
                     if let Some(hash) = result.hash {

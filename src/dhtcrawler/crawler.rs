@@ -2,8 +2,9 @@ use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
 use crate::dhtcrawler::control::{
-    metadata_race_plan, revisit_expected_yield, AdaptiveSampleTimeout, BanditScheduler,
-    KanbanInput, KanbanSampleController, MetadataRacePlan, NodeSource,
+    metadata_race_plan, revisit_expected_yield, revisit_expected_yield_with_grace,
+    AdaptiveSampleTimeout, BanditScheduler, KanbanInput, KanbanSampleController, MetadataRacePlan,
+    NodeSource,
 };
 use crate::dhtcrawler::frontier::{FrontierNode, SampleFrontier, SpliderTargetGen, DEFAULT_FRONTIER_QUEUE_CAP};
 use crate::dhtcrawler::ignore_hashes::IgnoreHashes;
@@ -17,7 +18,7 @@ use crate::protocol::dht::ktable::{
     HashPeer, KTable, NodeOption, NodeSnapshot, MAX_SAMPLE_INTERVAL_SECS,
     MIN_SAMPLE_INTERVAL_SECS,
 };
-use crate::protocol::dht::responder::{AnnounceEvent, Responder};
+use crate::protocol::dht::responder::{AnnounceEvent, GetPeersQueryEvent, Responder};
 use crate::protocol::dht::server::{ClientError, DhtServer};
 use crate::protocol::id::Id;
 use crate::protocol::metainfo::banning;
@@ -317,6 +318,10 @@ pub struct CrawlerCounters {
     inbound_direct_peer_enqueued: AtomicU64,
     inbound_direct_peer_v6_enqueued: AtomicU64,
     inbound_direct_peer_success: AtomicU64,
+    inbound_get_peers_new: AtomicU64,
+    inbound_get_peers_enqueued: AtomicU64,
+    whale_grace_scheduled: AtomicU64,
+    get_peers_dead_peers_filtered: AtomicU64,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -422,6 +427,10 @@ pub struct CrawlerStats {
     pub inbound_direct_peer_enqueued: u64,
     pub inbound_direct_peer_v6_enqueued: u64,
     pub inbound_direct_peer_success: u64,
+    pub inbound_get_peers_new: u64,
+    pub inbound_get_peers_enqueued: u64,
+    pub whale_grace_scheduled: u64,
+    pub get_peers_dead_peers_filtered: u64,
 }
 
 /// A bounded, machine-readable discrete-time observation.  `cumulative` keeps
@@ -630,6 +639,10 @@ impl CrawlerCounters {
             inbound_direct_peer_enqueued: get(&self.inbound_direct_peer_enqueued),
             inbound_direct_peer_v6_enqueued: get(&self.inbound_direct_peer_v6_enqueued),
             inbound_direct_peer_success: get(&self.inbound_direct_peer_success),
+            inbound_get_peers_new: get(&self.inbound_get_peers_new),
+            inbound_get_peers_enqueued: get(&self.inbound_get_peers_enqueued),
+            whale_grace_scheduled: get(&self.whale_grace_scheduled),
+            get_peers_dead_peers_filtered: get(&self.get_peers_dead_peers_filtered),
         }
     }
 }
@@ -645,6 +658,7 @@ struct LiveObservations {
     stages: [Stage; STAGE_NAMES.len()],
     claim_wait: LatencyHistogram,
     sample_rtt: FamilyHistograms,
+    get_peers_rtt: FamilyHistograms,
     frontier_wait_by_class: FamilyHistograms,
     sources: SourceObservations,
     nodes: NodeObservations,
@@ -711,6 +725,7 @@ pub struct CrawlerObservation {
     sample_ignored_by_family: [u64; 2],
     metadata_success_by_attempt: [u64; 8],
     adaptive_sample_timeout_ms: (u64, u64),
+    adaptive_get_peers_timeout_ms: (u64, u64),
     kanban_sample_target: usize,
     bandit_fresh_yield_per_sec: f64,
     paused: bool,
@@ -824,6 +839,8 @@ impl CrawlerObservation {
             "control": {
                 "adaptive_sample_timeout_v4_ms": self.adaptive_sample_timeout_ms.0,
                 "adaptive_sample_timeout_v6_ms": self.adaptive_sample_timeout_ms.1,
+                "adaptive_get_peers_timeout_v4_ms": self.adaptive_get_peers_timeout_ms.0,
+                "adaptive_get_peers_timeout_v6_ms": self.adaptive_get_peers_timeout_ms.1,
                 "kanban_sample_target": self.kanban_sample_target
             },
             "paused": self.paused,
@@ -859,6 +876,8 @@ impl CrawlerObservation {
         window.state["control"] = serde_json::json!({
             "adaptive_sample_timeout_v4_ms": self.adaptive_sample_timeout_ms.0,
             "adaptive_sample_timeout_v6_ms": self.adaptive_sample_timeout_ms.1,
+            "adaptive_get_peers_timeout_v4_ms": self.adaptive_get_peers_timeout_ms.0,
+            "adaptive_get_peers_timeout_v6_ms": self.adaptive_get_peers_timeout_ms.1,
             "kanban_sample_target": self.kanban_sample_target,
             "bandit_fresh_yield_per_sec": self.bandit_fresh_yield_per_sec,
             "metadata_success_by_attempt": self.metadata_success_by_attempt
@@ -963,6 +982,7 @@ struct Inner {
     sample_sem: Arc<Semaphore>,
     sample_sem_max: usize,
     adaptive_timeout: AdaptiveSampleTimeout,
+    adaptive_get_peers_timeout: AdaptiveSampleTimeout,
     kanban: KanbanSampleController,
     bandit: BanditScheduler,
     sought_node_id: RwLock<Id>,
@@ -985,6 +1005,7 @@ pub struct Crawler {
     get_peers_rx: Arc<Mutex<Option<mpsc::Receiver<HashRequest>>>>,
     metadata_rx: Arc<Mutex<Option<mpsc::Receiver<MetadataRequest>>>>,
     announce_rx: Arc<Mutex<Option<mpsc::Receiver<AnnounceEvent>>>>,
+    inbound_get_peers_rx: Arc<Mutex<Option<mpsc::Receiver<GetPeersQueryEvent>>>>,
 }
 
 impl Crawler {
@@ -995,8 +1016,12 @@ impl Crawler {
         let ktable = Arc::new(KTable::new(node_id));
         let scaling = config.scaling_factor.max(1);
         let (announce_tx, announce_rx) = mpsc::channel(200 * scaling);
-        let responder =
-            Arc::new(Responder::new(node_id, Arc::clone(&ktable)).with_announce_sender(announce_tx.clone()));
+        let (inbound_get_peers_tx, inbound_get_peers_rx) = mpsc::channel(200 * scaling);
+        let responder = Arc::new(
+            Responder::new(node_id, Arc::clone(&ktable))
+                .with_announce_sender(announce_tx.clone())
+                .with_get_peers_sender(inbound_get_peers_tx),
+        );
         let mut server_config = config.dht_server.clone();
         if config.allow_ipv6 {
             server_config.enable_ipv6 = true;
@@ -1025,6 +1050,14 @@ impl Crawler {
             config.adaptive_sample_timeout,
             config.frontier_sample_timeout,
             v6_timeout,
+        );
+        let gp_max_ms = (config.get_peers_timeout.as_millis() as u64).max(800);
+        let adaptive_get_peers_timeout = AdaptiveSampleTimeout::new_bounded(
+            config.adaptive_sample_timeout,
+            config.get_peers_timeout,
+            config.get_peers_timeout,
+            800,
+            gp_max_ms,
         );
 
         let inner = Arc::new(Inner {
@@ -1060,6 +1093,7 @@ impl Crawler {
             sample_sem: Arc::new(Semaphore::new(sample_sem_max)),
             sample_sem_max,
             adaptive_timeout,
+            adaptive_get_peers_timeout,
             kanban,
             bandit: BanditScheduler::new(config.bandit_scheduling),
             sought_node_id: RwLock::new(Id::random()),
@@ -1075,6 +1109,7 @@ impl Crawler {
                 get_peers_rx: Arc::new(Mutex::new(Some(get_peers_rx))),
                 metadata_rx: Arc::new(Mutex::new(Some(metadata_rx))),
                 announce_rx: Arc::new(Mutex::new(Some(announce_rx))),
+                inbound_get_peers_rx: Arc::new(Mutex::new(Some(inbound_get_peers_rx))),
             },
             output_rx,
         ))
@@ -1120,6 +1155,7 @@ impl Crawler {
             sample_ignored_by_family: std::array::from_fn(|i| inner.observations.sample_ignored_by_family[i].load(Ordering::Relaxed)),
             metadata_success_by_attempt: std::array::from_fn(|i| inner.observations.metadata_success_by_attempt[i].load(Ordering::Relaxed)),
             adaptive_sample_timeout_ms: inner.adaptive_timeout.current_ms(),
+            adaptive_get_peers_timeout_ms: inner.adaptive_get_peers_timeout.current_ms(),
             kanban_sample_target: inner.kanban.target(),
             bandit_fresh_yield_per_sec: inner.bandit.fresh_yield_per_sec(),
             paused: self.is_paused(),
@@ -1176,6 +1212,11 @@ impl Crawler {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        let inbound_get_peers_rx = self
+            .inbound_get_peers_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         let mut handles = Vec::new();
         let inner = Arc::clone(&self.inner);
 
@@ -1211,6 +1252,13 @@ impl Crawler {
         }
         if let Some(rx) = announce_rx {
             handles.push(spawn_announce_loop(
+                Arc::clone(&inner),
+                rx,
+                shutdown.clone(),
+            ));
+        }
+        if let Some(rx) = inbound_get_peers_rx {
+            handles.push(spawn_inbound_get_peers_loop(
                 Arc::clone(&inner),
                 rx,
                 shutdown.clone(),
@@ -2048,6 +2096,51 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                     .counters
                     .sample_zero_new
                     .fetch_add(1, Ordering::Relaxed);
+                // 1-strike Bayesian grace for confirmed high-inventory BEP-51 whales:
+                // in low-novelty regimes (nov ~8-15%), a single 0-new draw happens ~45% by chance.
+                if node.zero_streak == 0 && res.num >= 200 && !res.samples.is_empty() {
+                    let raw_interval = if res.interval <= 0 {
+                        300u64
+                    } else {
+                        res.interval as u64
+                    };
+                    let interval =
+                        raw_interval.clamp(MIN_SAMPLE_INTERVAL_SECS, MAX_SAMPLE_INTERVAL_SECS);
+                    let expected_yield = revisit_expected_yield_with_grace(
+                        0,
+                        res.samples.len(),
+                        res.num,
+                        interval,
+                        request_elapsed.as_secs_f64(),
+                        sample_timeout.as_secs_f64(),
+                        true,
+                    );
+                    let admit_grace = if inner.config.revisit_opportunity_gate {
+                        expected_yield > 0.0
+                            && expected_yield >= 0.85 * inner.bandit.fresh_yield_per_sec().max(1.0)
+                    } else {
+                        true
+                    };
+                    if admit_grace
+                        && inner.frontier.schedule_revisit_scored_with_streak(
+                            node.id,
+                            node.addr,
+                            Duration::from_secs(interval),
+                            node.context_bucket,
+                            expected_yield,
+                            1,
+                        )
+                    {
+                        inner
+                            .counters
+                            .frontier_revisit_scheduled
+                            .fetch_add(1, Ordering::Relaxed);
+                        inner
+                            .counters
+                            .whale_grace_scheduled
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
             } else if res.num > 0 {
                 let raw_interval = if res.interval <= 0 {
                     300u64
@@ -2075,12 +2168,13 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                         .counters
                         .frontier_revisit_rejected_low_yield
                         .fetch_add(1, Ordering::Relaxed);
-                } else if inner.frontier.schedule_revisit_scored(
+                } else if inner.frontier.schedule_revisit_scored_with_streak(
                     node.id,
                     node.addr,
                     Duration::from_secs(interval),
                     node.context_bucket,
                     expected_yield,
+                    0,
                 ) {
                     inner
                         .counters
@@ -2211,6 +2305,11 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                 now,
                 inner.observations.sample_rtt.snapshot(),
                 inner.observations.stages[SAMPLE_RPC].snapshot(),
+            );
+            inner.adaptive_get_peers_timeout.maybe_update(
+                now,
+                inner.observations.get_peers_rtt.snapshot(),
+                inner.observations.stages[GET_PEERS_RPC].snapshot(),
             );
 
             let wm = inner.backpressure.config();
@@ -2501,10 +2600,17 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
         }
         return;
     };
-    match observed_rpc(
+    let gp_family = if canonical_ip(node_addr.ip()).is_ipv6() { 1 } else { 0 };
+    let gp_timeout = inner.adaptive_get_peers_timeout.timeout_for_family(gp_family == 1);
+    let gp_started = Instant::now();
+    let gp_res = observed_rpc(
         &inner.observations.stages[GET_PEERS_RPC], node_addr,
-        inner.client.get_peers_with_timeout(node_addr, req.info_hash, inner.config.get_peers_timeout),
-    ).await {
+        inner.client.get_peers_with_timeout(node_addr, req.info_hash, gp_timeout),
+    ).await;
+    if gp_res.is_ok() {
+        inner.observations.get_peers_rtt.record(gp_family, gp_started.elapsed());
+    }
+    match gp_res {
         Ok(res) => {
             inner.counters.get_peers_ok.fetch_add(1, Ordering::Relaxed);
             if node_addr.is_ipv6() {
@@ -2526,16 +2632,36 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                 )
                 .await;
             let raw_values = res.values;
-            let values: Vec<SocketAddr> = raw_values
-                .iter()
-                .copied()
-                .filter(|p| valid_peer_addr(*p, inner.config.allow_ipv6))
-                .collect();
-            if values.len() < raw_values.len() {
+            let mut valid_count = 0usize;
+            let mut dead_filtered = 0usize;
+            let mut seen_peers = HashSet::with_capacity(raw_values.len());
+            let mut values: Vec<SocketAddr> = Vec::with_capacity(raw_values.len());
+            for raw_p in raw_values.iter().copied() {
+                if !valid_peer_addr(raw_p, inner.config.allow_ipv6) {
+                    continue;
+                }
+                valid_count += 1;
+                let peer = canonical_peer_addr(raw_p);
+                if !seen_peers.insert(peer) {
+                    continue;
+                }
+                if inner.failed_peers.contains(peer) {
+                    dead_filtered += 1;
+                    continue;
+                }
+                values.push(peer);
+            }
+            if valid_count < raw_values.len() {
                 inner
                     .counters
                     .values_filtered
-                    .fetch_add((raw_values.len() - values.len()) as u64, Ordering::Relaxed);
+                    .fetch_add((raw_values.len() - valid_count) as u64, Ordering::Relaxed);
+            }
+            if dead_filtered > 0 {
+                inner
+                    .counters
+                    .get_peers_dead_peers_filtered
+                    .fetch_add(dead_filtered as u64, Ordering::Relaxed);
             }
             if values.is_empty() {
                 inner
@@ -2676,7 +2802,7 @@ fn spawn_get_peers_workers(
 async fn fetch_metadata_request(
     inner: Arc<Inner>,
     req: MetadataRequest,
-) -> Option<(DiscoveredTorrent, SocketAddr)> {
+) -> (Option<(DiscoveredTorrent, SocketAddr)>, usize) {
     let mut seen = HashSet::new();
     let mut peers = Vec::new();
     for raw in req.peers {
@@ -2701,7 +2827,7 @@ async fn fetch_metadata_request(
             .counters
             .metadata_no_peers
             .fetch_add(1, Ordering::Relaxed);
-        return None;
+        return (None, 0);
     }
 
     let budget = inner.config.meta_info_timeout;
@@ -2726,6 +2852,7 @@ async fn fetch_metadata_request(
         }
     };
     let capped_early = total_candidates > plan.max_peer_attempts;
+    let planned_attempts = total_candidates.min(plan.max_peer_attempts);
 
     let mut set = tokio::task::JoinSet::new();
     let race = async {
@@ -2848,7 +2975,10 @@ async fn fetch_metadata_request(
         result = tokio::time::timeout(budget, race) => Some(result),
     };
     set.shutdown().await;
-    let (winning_peer, resp) = match result? {
+    let Some(result) = result else {
+        return (None, planned_attempts);
+    };
+    let (winning_peer, resp) = match result {
         Ok(Some(pair)) => pair,
         Ok(None) => {
             inner
@@ -2861,14 +2991,14 @@ async fn fetch_metadata_request(
                     .metadata_early_stopped
                     .fetch_add(1, Ordering::Relaxed);
             }
-            return None;
+            return (None, planned_attempts);
         }
         Err(_) => {
             inner
                 .counters
                 .metadata_budget_timeout
                 .fetch_add(1, Ordering::Relaxed);
-            return None;
+            return (None, planned_attempts);
         }
     };
 
@@ -2878,7 +3008,7 @@ async fn fetch_metadata_request(
             .metadata_banned
             .fetch_add(1, Ordering::Relaxed);
         debug!(info_hash = %req.info_hash, error = %err, "banned metadata");
-        return None;
+        return (None, planned_attempts);
     }
 
     if winning_peer.is_ipv6() {
@@ -2910,13 +3040,19 @@ async fn fetch_metadata_request(
         }
     }
 
-    Some((DiscoveredTorrent {
-        info_hash: req.info_hash,
-        meta_info: resp.info,
-        metadata_size: resp.metadata_size,
-        node: req.node,
-        scrape,
-    }, winning_peer))
+    (
+        Some((
+            DiscoveredTorrent {
+                info_hash: req.info_hash,
+                meta_info: resp.info,
+                metadata_size: resp.metadata_size,
+                node: req.node,
+                scrape,
+            },
+            winning_peer,
+        )),
+        planned_attempts,
+    )
 }
 
 fn spawn_metadata_workers(
@@ -2944,7 +3080,8 @@ fn spawn_metadata_workers(
                 let Some(req) = req else { return };
                 let work = inner.observations.stages[METADATA_WORK].begin(None);
                 let resolution = inner.observations.stages[METADATA_RESOLUTION].begin(req.node);
-                let result = fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
+                let (result, peers_attempted) =
+                    fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
                 if result.is_none() && shutdown.is_cancelled() {
                     return;
                 }
@@ -2980,7 +3117,9 @@ fn spawn_metadata_workers(
                         .counters
                         .metadata_failed
                         .fetch_add(1, Ordering::Relaxed);
-                    if req.retries < 1 {
+                    // Bayesian retry gate: once >=4 distinct peers already failed, posterior
+                    // availability is negligible (~1-2%), so only retry hashes with <=3 attempts.
+                    if req.retries < 1 && peers_attempted <= 3 {
                         let allow_retry = if inner.config.metadata_adaptive_race {
                             let meta_util = inner.metadata_queue_len() as f64
                                 / inner.metadata_tx.max_capacity().max(1) as f64;
@@ -3105,6 +3244,75 @@ fn spawn_announce_loop(
                         inner
                             .counters
                             .hash_queue_new_dropped
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn spawn_inbound_get_peers_loop(
+    inner: Arc<Inner>,
+    mut rx: mpsc::Receiver<GetPeersQueryEvent>,
+    shutdown: CancellationToken,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                recv = rx.recv() => {
+                    let Some(ev) = recv else { return };
+                    if inner.is_paused() {
+                        continue;
+                    }
+                    // Pure idle-capacity harvesting: only admit passive inbound get_peers
+                    // when both downstream queues are below half of their low-water mark.
+                    let wm = inner.backpressure.config();
+                    if inner.hash_queue_len() >= (wm.hash_low / 2).max(1)
+                        || inner.metadata_queue_len() >= (wm.metadata_low / 2).max(1)
+                    {
+                        continue;
+                    }
+                    let (ignored, ig_rot) = inner.ignore_hashes.test_and_add_with_rotation(ev.info_hash);
+                    if ig_rot {
+                        inner
+                            .counters
+                            .ignore_hashes_rotations
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    if ignored {
+                        continue;
+                    }
+                    inner
+                        .counters
+                        .inbound_get_peers_new
+                        .fetch_add(1, Ordering::Relaxed);
+                    let target_node = inner
+                        .ktable
+                        .get_closest_nodes(ev.info_hash)
+                        .into_iter()
+                        .find(|n| n.addr != ev.from && valid_peer_addr(n.addr, inner.config.allow_ipv6))
+                        .map(|n| n.addr);
+                    let Some(node_addr) = target_node else {
+                        continue;
+                    };
+                    if inner
+                        .get_peers_tx
+                        .try_send(HashRequest {
+                            info_hash: ev.info_hash,
+                            source_generation: None,
+                            node: Some(node_addr),
+                            direct_peer: None,
+                            depth: 0,
+                            retries: 0,
+                        })
+                        .is_ok()
+                    {
+                        inner.record_hash_queue_peak();
+                        inner
+                            .counters
+                            .inbound_get_peers_enqueued
                             .fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -3318,19 +3526,22 @@ mod tests {
             }
         });
 
-        let (res, winning_peer) = fetch_metadata_request(
-            Arc::clone(&crawler.inner),
-            MetadataRequest {
-                info_hash,
-                source_generation: None,
-                node: None,
-                peers: vec![addr],
-                alt_nodes: Vec::new(),
-                retries: 0,
-            },
-        )
-        .await
-        .unwrap();
+        let ((res, winning_peer), attempted) = {
+            let (out, attempted) = fetch_metadata_request(
+                Arc::clone(&crawler.inner),
+                MetadataRequest {
+                    info_hash,
+                    source_generation: None,
+                    node: None,
+                    peers: vec![addr],
+                    alt_nodes: Vec::new(),
+                    retries: 0,
+                },
+            )
+            .await;
+            (out.unwrap(), attempted)
+        };
+        assert_eq!(attempted, 1);
         assert_eq!(winning_peer, addr);
         assert_eq!(res.info_hash, info_hash);
         assert_eq!(res.meta_info.name, "test.bin");
@@ -3605,6 +3816,7 @@ mod tests {
             sample_ignored_by_family: [0; 2],
             metadata_success_by_attempt: [0; 8],
             adaptive_sample_timeout_ms: (2000, 2000),
+            adaptive_get_peers_timeout_ms: (2000, 2000),
             kanban_sample_target: 200,
             bandit_fresh_yield_per_sec: 6.0,
             paused: false,
