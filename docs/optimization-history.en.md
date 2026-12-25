@@ -105,11 +105,12 @@ See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curv
     '66.66 Phase 4 4h (959k unique)',
     '122.17 Phase 4.1 30min (200k revisit+Kanban)',
     '95.73 Phase 4.1 4h (1.38M unique)',
-    '124.82 Phase 4.2 30min (100ms pacing+Lmax1000)'
+    '124.82 Phase 4.2 30min (100ms pacing+Lmax1000)',
+    '98.36 Phase 4.2b 4h (1.42M unique)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17, 95.73, 124.82],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17, 95.73, 124.82, 98.36],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -219,7 +220,11 @@ Targeted the four remaining engineering bottlenecks surfaced by Hour 4 of Phase 
 - **Results (remote 1 vCPU / Debian 13, 123/123 unit tests passing)**:
   - **120s ×2**: **104.90 / 104.41 torrents/s** (12,605 / 12,537 unique, `infS/kb` lifted to 84%–96%, `bp=0`, `raw_drop=0`);
   - **30-minute (1800s)**: **124.82 torrents/s (224,693 unique, dup=0, new best 30min baseline, +2.2% vs Phase 4.1's 122.17, 5.64× `b57dc31` 22.12 gate)**, six 5m buckets `121.0→127.8→127.1→125.7→122.1→126.2`, `infS/kb` steady at `82.1%–87.4%`, kernel `udp_err` rate down `2.70% → 2.36%` despite +9.1% higher UDP packet volume, avg CPU 75.46% / peak 86.25%, peak RSS 315.2 MiB, `rev_q=132,467/200k` (`rev_drop=0`, `meta_rot=0`, `bp=0`, `hdrop=0`);
-  - **4-hour (14400s) & 24-hour runs**: 4h head-to-head run is actively executing on `bench-host` (pending validation).
+  - **4-hour (14400s, Phase 4.2 `e5774a1` intermediate)**: **90.69 torrents/s (1,305,901 unique, hourly `119.8→110.0→91.2→42.2`)** — led Phase 4.1 by +74k through H2, but `L_max=1000` over-drained alive IPs into 45m `visited_ips` sawtooth starvation (`fq→0`); superseded by Phase 4.2b;
+- **Phase 4.2b fix (`5af6fa3`)**: Shortened alive-IP cooldown `DEFAULT_VISITED_IP_ROTATION` from `45m/2M` to **`15m/1M`** (keeping `dead_ips` at `6h/4M`), capped Kanban at `L_max=800`, and added a `frontier_util >= 25%` scale-up gate;
+  - **120s ×2**: **100.04 / 107.57 torrents/s** (12,018 / 12,917 unique, `sample_ok` 56.8%/58.5%, peak RSS 242.8/248.0 MiB);
+  - **30-minute (1800s)**: **118.96 torrents/s (214,150 unique, 5.38× `22.12` gate, `sample_hashes_new=2,283,516` @ 81.3% novelty)**;
+  - **4-hour (14400s)**: **98.36 torrents/s (1,416,380 unique, dup=0, new best 4h baseline, +2.75% vs Phase 4.1's 95.73, +47.6% vs Phase 4's 66.66, 7.67× v0.2.12)**, hourly `118.23→110.56→92.46→72.51` (eliminated Hour-4 starvation, +71.7% H4 recovery over Phase 4.2), **12.30M** distinct hashes discovered, `rev_q` climbed cleanly to `151,267/200k` (`rev_drop=85`), `meta_rot=0`, `ig_rot=0`, `raw_drop=0`, `hdrop=0`, `peer_busy=0`, avg CPU 60.49% / peak 90.22%, peak RSS 387.1 MiB. Compact series: `docs/data/phase42b-4h.json`; 24h long run pending validation.
 
 ## Ineffective and rollback directions
 

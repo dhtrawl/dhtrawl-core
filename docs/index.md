@@ -47,12 +47,12 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   <div class="chart-card wide">
     <h3>优化里程碑 / Optimization milestones (torrents/s)</h3>
     <div class="chart-box"><canvas id="indexMilestoneChart"></canvas></div>
-    <p class="chart-note">2.16 → 124.82 torrents/s (Phase 4.2 30min, 224,693 unique) &amp; 95.73 torrents/s (Phase 4.1 4h, 1,378,592 unique, avg CPU 53.0%; Phase 4.2 4h running) on 1 vCPU; details in benchmark docs.</p>
+    <p class="chart-note">2.16 → 124.82 torrents/s (Phase 4.2 30min, 224,693 unique) &amp; 98.36 torrents/s (Phase 4.2b 4h, 1,416,380 unique, avg CPU 60.5%) on 1 vCPU; details in benchmark docs.</p>
   </div>
   <div class="chart-card wide">
     <h3>最新 4 小时长跑对比（15 分钟滑动平均） / Latest 4-hour long-run comparison (15-min MA, torrents/s)</h3>
     <div class="chart-box"><canvas id="indexLong4hChart"></canvas></div>
-    <p class="chart-note">Phase 2 (39.35/s, 566,650 unique) → Phase 2.5 (50.91/s, 733,125 unique) → Phase 3 Step 1 (55.31/s, 796,483 unique) → Phase 4 (66.66/s, 959,927 unique) → Phase 4.1 (95.73/s, 1,378,592 unique, last 5m 64.68/s); loaded live from docs/data/*.json.</p>
+    <p class="chart-note">Phase 2 (39.35/s) → Phase 2.5 (50.91/s) → Phase 3 Step 1 (55.31/s) → Phase 4 (66.66/s) → Phase 4.1 (95.73/s) → Phase 4.2b (98.36/s, 1,416,380 unique); loaded live from docs/data/*.json.</p>
   </div>
   <div class="chart-card wide">
     <h3>24 小时长跑对比：每小时平均吞吐 / 24-hour long-run comparison: hourly average (torrents/s)</h3>
@@ -72,8 +72,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   new Chart(document.getElementById('indexMilestoneChart'), {
     type: 'line',
     data: {
-      labels: ['2.16 original','5.74 send_hash/concurrency','6.18 sample sem/dedup','13.44 full concurrency','17.00 concurrency 850','17.45 peer filter','19.61 cache/NODES_K320','23.87 metadata retry','28.13 UDP rcvbuf 8MB','31.25 NODES_K640','32.95 120s run','43.14 Phase 2 120s','46.66 Phase 2 30m','54.92 Phase 2.5 30m','50.91 Phase 2.5 4h','55.31 Phase 3 Step 1 4h','117.95 Phase 4 30m','66.66 Phase 4 4h','122.17 Phase 4.1 30m','95.73 Phase 4.1 4h','124.82 Phase 4.2 30m'],
-      datasets: [{ label: 'torrents/s', data: [2.16,5.74,6.18,13.44,17.00,17.45,19.61,23.87,28.13,31.25,32.95,43.14,46.66,54.92,50.91,55.31,117.95,66.66,122.17,95.73,124.82], borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.18)', pointBackgroundColor: '#38bdf8', pointRadius: 4, tension: 0.25, fill: false }]
+      labels: ['2.16 original','5.74 send_hash/concurrency','6.18 sample sem/dedup','13.44 full concurrency','17.00 concurrency 850','17.45 peer filter','19.61 cache/NODES_K320','23.87 metadata retry','28.13 UDP rcvbuf 8MB','31.25 NODES_K640','32.95 120s run','43.14 Phase 2 120s','46.66 Phase 2 30m','54.92 Phase 2.5 30m','50.91 Phase 2.5 4h','55.31 Phase 3 Step 1 4h','117.95 Phase 4 30m','66.66 Phase 4 4h','122.17 Phase 4.1 30m','95.73 Phase 4.1 4h','124.82 Phase 4.2 30m','98.36 Phase 4.2b 4h'],
+      datasets: [{ label: 'torrents/s', data: [2.16,5.74,6.18,13.44,17.00,17.45,19.61,23.87,28.13,31.25,32.95,43.14,46.66,54.92,50.91,55.31,117.95,66.66,122.17,95.73,124.82,98.36], borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.18)', pointBackgroundColor: '#38bdf8', pointRadius: 4, tension: 0.25, fill: false }]
     },
     options: {
       responsive: true, maintainAspectRatio: false,
@@ -114,13 +114,15 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
   (async function () {
     try {
-      const [p2, p25, s1, p4, p41] = await Promise.all([
+      const [p2, p25, s1, p4, p41, p42b] = await Promise.all([
         fetchJson('./data/phase2-4h.json'),
         fetchJson('./data/phase25-4h.json'),
         fetchJson('./data/step1-v6-4h.json'),
         fetchJson('./data/phase4-4h.json'),
-        fetchJson('./data/phase41-4h.json')
+        fetchJson('./data/phase41-4h.json'),
+        fetchJson('./data/phase42b-4h.json')
       ]);
+      const p42bSamples = p42b.samples || [];
       const p41Samples = p41.samples || [];
       const p4Samples = p4.samples || [];
       const s1Samples = s1.samples || [];
@@ -131,22 +133,32 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
         data: {
           datasets: [
             {
-              label: 'Phase 4.1 anti-decay (avg 95.73/s, 15m MA)',
-              data: movingAverage(p41Samples, 900),
-              borderColor: '#a78bfa',
-              backgroundColor: 'rgba(167,139,250,0.16)',
+              label: 'Phase 4.2b 100ms+15m cooldown (avg 98.36/s, 15m MA)',
+              data: movingAverage(p42bSamples, 900),
+              borderColor: '#22d3ee',
+              backgroundColor: 'rgba(34,211,238,0.16)',
               borderWidth: 3,
               pointRadius: 0,
               tension: 0.2,
               fill: false
             },
             {
-              label: 'Phase 4.1 (1m raw)',
-              data: p41Samples.map(function (s) { return { x: +(s.elapsed_s / 3600).toFixed(4), y: s.interval_torrents_per_sec }; }),
-              borderColor: 'rgba(167,139,250,0.24)',
+              label: 'Phase 4.2b (1m raw)',
+              data: p42bSamples.map(function (s) { return { x: +(s.elapsed_s / 3600).toFixed(4), y: s.interval_torrents_per_sec }; }),
+              borderColor: 'rgba(34,211,238,0.22)',
               borderWidth: 1,
               pointRadius: 0,
               tension: 0,
+              fill: false
+            },
+            {
+              label: 'Phase 4.1 anti-decay (avg 95.73/s, 15m MA)',
+              data: movingAverage(p41Samples, 900),
+              borderColor: '#a78bfa',
+              backgroundColor: 'rgba(167,139,250,0.16)',
+              borderWidth: 2.2,
+              pointRadius: 0,
+              tension: 0.2,
               fill: false
             },
             {
