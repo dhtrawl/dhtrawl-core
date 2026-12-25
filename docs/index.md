@@ -47,7 +47,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   <div class="chart-card wide">
     <h3>优化里程碑 / Optimization milestones (torrents/s)</h3>
     <div class="chart-box"><canvas id="indexMilestoneChart"></canvas></div>
-    <p class="chart-note">2.16 → 122.17 torrents/s (Phase 4.1 30min, 219,920 unique) &amp; 95.73 torrents/s (Phase 4.1 4h, 1,378,592 unique, avg CPU 53.0%) on 1 vCPU; details in benchmark docs.</p>
+    <p class="chart-note">2.16 → 124.82 torrents/s (Phase 4.2 30min, 224,693 unique) &amp; 95.73 torrents/s (Phase 4.1 4h, 1,378,592 unique, avg CPU 53.0%; Phase 4.2 4h running) on 1 vCPU; details in benchmark docs.</p>
   </div>
   <div class="chart-card wide">
     <h3>最新 4 小时长跑对比（15 分钟滑动平均） / Latest 4-hour long-run comparison (15-min MA, torrents/s)</h3>
@@ -72,8 +72,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   new Chart(document.getElementById('indexMilestoneChart'), {
     type: 'line',
     data: {
-      labels: ['2.16 original','5.74 send_hash/concurrency','6.18 sample sem/dedup','13.44 full concurrency','17.00 concurrency 850','17.45 peer filter','19.61 cache/NODES_K320','23.87 metadata retry','28.13 UDP rcvbuf 8MB','31.25 NODES_K640','32.95 120s run','43.14 Phase 2 120s','46.66 Phase 2 30m','54.92 Phase 2.5 30m','50.91 Phase 2.5 4h','55.31 Phase 3 Step 1 4h','117.95 Phase 4 30m','66.66 Phase 4 4h','122.17 Phase 4.1 30m','95.73 Phase 4.1 4h'],
-      datasets: [{ label: 'torrents/s', data: [2.16,5.74,6.18,13.44,17.00,17.45,19.61,23.87,28.13,31.25,32.95,43.14,46.66,54.92,50.91,55.31,117.95,66.66,122.17,95.73], borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.18)', pointBackgroundColor: '#38bdf8', pointRadius: 4, tension: 0.25, fill: false }]
+      labels: ['2.16 original','5.74 send_hash/concurrency','6.18 sample sem/dedup','13.44 full concurrency','17.00 concurrency 850','17.45 peer filter','19.61 cache/NODES_K320','23.87 metadata retry','28.13 UDP rcvbuf 8MB','31.25 NODES_K640','32.95 120s run','43.14 Phase 2 120s','46.66 Phase 2 30m','54.92 Phase 2.5 30m','50.91 Phase 2.5 4h','55.31 Phase 3 Step 1 4h','117.95 Phase 4 30m','66.66 Phase 4 4h','122.17 Phase 4.1 30m','95.73 Phase 4.1 4h','124.82 Phase 4.2 30m'],
+      datasets: [{ label: 'torrents/s', data: [2.16,5.74,6.18,13.44,17.00,17.45,19.61,23.87,28.13,31.25,32.95,43.14,46.66,54.92,50.91,55.31,117.95,66.66,122.17,95.73,124.82], borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.18)', pointBackgroundColor: '#38bdf8', pointRadius: 4, tension: 0.25, fill: false }]
     },
     options: {
       responsive: true, maintainAspectRatio: false,

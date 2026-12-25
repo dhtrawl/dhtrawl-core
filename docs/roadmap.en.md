@@ -183,6 +183,8 @@ Branch `docs/dht-optimization-roadmap` now implements **P0, P1, P2, P3 (includin
 | Phase 4.1 #2 (`ff64fe2`) | Same binary (120s consecutive #2) | **108.74** | **13,059** | 73.2% (pk 83.6%) | 244.6 MiB | 57.7% | 153,030 | 0 | `/tmp/bench_rm6_p41_120_r2*.json*` |
 | **Phase 4.1 30min (`ff64fe2`)** | **1800s regression gate (59 windows; 5m buckets 118.8→124.7→122.1→129.0→116.2→121.8; `rev_q=117,814/200k`)** | **122.17** | **219,920** | 70.5% (pk 87.5%) | 293.5 MiB | 58.5% | 2,061,610 | 0 | `/var/tmp/bench-archive/bench_rm6_p41_1800*.json*` |
 | **Phase 4.1 4h (`ff64fe2`)** | **14400s long run (238 windows; hourly 112.1→97.3→96.4→77.1, last 5m 64.68; Kanban 103→578; `rev_pop=918k`)** | **95.73** | **1,378,592** | 53.0% (pk 83.2%) | 360.1 MiB | 44.0% | 11,452,924 | 1 | `/var/tmp/bench_rm6_p41_4h_r2*.json*`, `docs/data/phase41-4h.json` |
+| Phase 4.2 #1/#2 (`e5774a1`) | Kanban `L_max=1000` + `100ms` pacing + low-water `find_node` + 16M `metadata_seen` (120s ×2) | **104.90 / 104.41** | **12,605 / 12,537** | 75.0% / 74.3% | 263.9 / 247.9 MiB | 52.7% / 54.3% | 149k / 156k | 0 | `/var/tmp/bench_rm7_p42_120_r{1,2}*.json*` |
+| **Phase 4.2 30min (`e5774a1`)** | **1800s regression gate (59 windows; 5m buckets 121.0→127.8→127.1→125.7→122.1→126.2; `infS/kb` 82–87%; `rev_q=132k`)** | **124.82** | **224,693** | 75.5% (pk 86.3%) | 315.2 MiB | 54.1% | 2,250,437 | 0 | `/var/tmp/bench_rm7_p42_1800*.json*` |
 
 **Empirical Refinements & Phase 4.1 Validation**:
 - Unthrottled Ring-LIFO overwrite in P1 added +3.1% CPU and raised `udp_err` to 1,158 under 10k/s arrival churn; gating eviction on **5s oldest-entry age** restored CPU to 36.7% and `udp_err` to 461 while bounding `fresh_wait` to 24/128ms.

@@ -104,11 +104,12 @@ See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curv
     '117.95 Phase 4 30min (4-layer control+balance)',
     '66.66 Phase 4 4h (959k unique)',
     '122.17 Phase 4.1 30min (200k revisit+Kanban)',
-    '95.73 Phase 4.1 4h (1.38M unique)'
+    '95.73 Phase 4.1 4h (1.38M unique)',
+    '124.82 Phase 4.2 30min (100ms pacing+Lmax1000)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17, 95.73],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17, 95.73, 124.82],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -207,7 +208,18 @@ Forensic multiplicative decomposition of the Phase 4 4h run showed roughly half 
 - **Results (remote 1 vCPU / Debian 13, `--allow-ipv6 --get-peers-timeout-ms 2000`, 123/123 unit tests passing)**:
   - **120s ×2**: **116.17 / 108.74 torrents/s** (13,955 / 13,059 unique, dup=0, **+8.3%–+13.4%** vs Phase 4's `102.46 / 100.38`), CPU `74.98% / 73.21%`, `bp=0`, `raw_drop=0`, `rev_drop=0`;
   - **30-minute (1800s)**: **122.17 torrents/s (219,920 unique, dup=0, new best 30min baseline, +3.6% vs Phase 4's 117.95, 5.52× `b57dc31` 22.12 regression gate)**, six 5-min buckets `118.8→124.7→122.1→129.0→116.2→121.8`, `v4_ok` steady at `58.3%–61.8%`, `rev_q` growing cleanly to **`117,814 / 200,000`** (`rev_drop=0`), avg CPU 70.52% / peak 87.50%, peak RSS 293.5 MiB, `bp=0`, `hdrop=0`, `peer_busy=0`;
-  - **4-hour (14400s)**: **95.73 torrents/s (1,378,592 unique, dup=0, new best 4h baseline, +43.6% vs Phase 4's 66.66, +73.1% vs Phase 3 Step 1's 55.31, 7.46× v0.2.12)**, hourly `112.09→97.30→96.41→77.11` (Hours 2–3 flattened near 100/s, gaining **+64.6% / +76.3% / +51.9%** over Phase 4), last 5m **64.68 torrents/s**; `rev_pop=918,791` (14.6% share, `rev_drop=46`), `v4_ok` held at `58%–66%` through Hours 1–2, Kanban smoothly climbed `103 → 578` (`λ_S: 178→758/s`), avg CPU only **53.04%** (window peak 83.17%), peak RSS 360.1 MiB, `raw_drop=0`, `hdrop=0`, `peer_busy=0`, `bp=1`. Compact series: `docs/data/phase41-4h.json`; 24h long run pending validation.
+  - **4-hour (14400s)**: **95.73 torrents/s (1,378,592 unique, dup=0, new best 4h baseline, +43.6% vs Phase 4's 66.66, +73.1% vs Phase 3 Step 1's 55.31, 7.46× v0.2.12)**, hourly `112.09→97.30→96.41→77.11` (Hours 2–3 flattened near 100/s, gaining **+64.6% / +76.3% / +51.9%** over Phase 4), last 5m **64.68 torrents/s**; `rev_pop=918,791` (14.6% share, `rev_drop=46`), `v4_ok` held at `58%–66%` through Hours 1–2, Kanban smoothly climbed `103 → 578` (`λ_S: 178→758/s`), avg CPU only **53.04%** (window peak 83.17%), peak RSS 360.1 MiB, `raw_drop=0`, `hdrop=0`, `peer_busy=0`, `bp=1`. Compact series: `docs/data/phase41-4h.json`.
+
+### Phase 9 (Phase 4.2 Fine Pacing & Higher Ceiling): Kanban `L_max=1000` + `100ms` Pacing + Low-Water `find_node` Refill + 16M `metadata_seen` (`e5774a1`)
+
+Targeted the four remaining engineering bottlenecks surfaced by Hour 4 of Phase 4.1 (`210–240m`): Kanban pinning at `600` while CPU averaged `41.4%`, ~21% slot drain under `250ms` ticks, fresh queue thinning to `1,958` under 20/s `find_node`, and `metadata_seen` (6M) rotating at ~2.5h:
+
+- **Kanban ceiling & step (`control.rs`)**: Raised `max_target` to `(100*scaling).clamp(initial, 1000)` and `step_up` to `(4*scaling).clamp(16, 50)`, preserving all CPU/UDP/queue guardrails;
+- **100ms pacing + tiered `find_node` + 16M `metadata_seen` (`crawler.rs`)**: Shortened frontier sample ticks to `100ms` with smoother per-tick batch `(target/3).clamp(32, 240)`, raised `FRONTIER_LOW_WATER` to `3,000` with tiered `find_node` refill (`48/s <3000`, `96/s <1500`), and aligned `metadata_seen` to `16M / 0.5% FP / 24h`;
+- **Results (remote 1 vCPU / Debian 13, 123/123 unit tests passing)**:
+  - **120s ×2**: **104.90 / 104.41 torrents/s** (12,605 / 12,537 unique, `infS/kb` lifted to 84%–96%, `bp=0`, `raw_drop=0`);
+  - **30-minute (1800s)**: **124.82 torrents/s (224,693 unique, dup=0, new best 30min baseline, +2.2% vs Phase 4.1's 122.17, 5.64× `b57dc31` 22.12 gate)**, six 5m buckets `121.0→127.8→127.1→125.7→122.1→126.2`, `infS/kb` steady at `82.1%–87.4%`, kernel `udp_err` rate down `2.70% → 2.36%` despite +9.1% higher UDP packet volume, avg CPU 75.46% / peak 86.25%, peak RSS 315.2 MiB, `rev_q=132,467/200k` (`rev_drop=0`, `meta_rot=0`, `bp=0`, `hdrop=0`);
+  - **4-hour (14400s) & 24-hour runs**: 4h head-to-head run is actively executing on `bench-host` (pending validation).
 
 ## Ineffective and rollback directions
 
