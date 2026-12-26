@@ -2371,14 +2371,14 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                         !(cpu_pct.is_some_and(|c| c > 80.0)
                             || udp_overloaded
                             || q_drop_delta > 0
-                            || inbound_qps > 900.0
+                            || inbound_qps > 1200.0
                             || hash_util > 0.45
                             || meta_util > 0.50)
                     } else {
                         cpu_pct.map(|c| c <= 74.0).unwrap_or(true)
                             && !udp_overloaded
                             && q_drop_delta == 0
-                            && inbound_qps < 650.0
+                            && inbound_qps < 900.0
                             && hash_util < 0.20
                             && meta_util < 0.25
                     };
@@ -2743,11 +2743,9 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                     .get_peers_empty
                     .fetch_add(1, Ordering::Relaxed);
                 if req.depth < req.max_depth {
-                    let mut sorted_nodes = res_nodes;
-                    sorted_nodes.sort_unstable_by_key(|n| n.id.xor(&req.info_hash));
                     let max_follow = if req.depth == 0 { 2usize } else { 1usize };
                     let mut follow = 0usize;
-                    for n in &sorted_nodes {
+                    for n in &res_nodes {
                         if follow >= max_follow {
                             break;
                         }
@@ -2823,9 +2821,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                     .fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            let mut sorted_alt = res_nodes;
-            sorted_alt.sort_unstable_by_key(|n| n.id.xor(&req.info_hash));
-            let alt_nodes: Vec<(SocketAddr, Option<Id>)> = sorted_alt
+            let alt_nodes: Vec<(SocketAddr, Option<Id>)> = res_nodes
                 .into_iter()
                 .filter(|n| n.addr != node_addr && valid_peer_addr(n.addr, inner.config.allow_ipv6))
                 .take(4)
