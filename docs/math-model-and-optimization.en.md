@@ -287,3 +287,71 @@ $$\text{ROI}_{\text{virt}} = \frac{\Delta \Theta_{\text{passive}}}{\Delta \Theta
 
 - **Quantitative mechanism (Phase 5d 4h `86.01/s` vs. Phase 4.3 `99.51/s`)**: Just `7/238` thermostat pulses attracted **`+7.6M` extra inbound UDP packets** (`in_gp` `4.53M → 11.06M`, `valid_ann` `27.7k → 144.9k`). Under `rmem_max = 212 KiB`, this raised kernel `udp_rcvbuf_errors` by **`+41%`** (`568k → 802k`), repeatedly tripping Kanban's drop-rate guardrail and **halving active BEP-51 concurrency `Ls` in H2–H3** (`306→153`, `663→290`), forfeiting **`-1.70M` active new hashes (`-194,506` torrents)** while `144.9k` valid announces added only `+3,549` direct-peer torrents (`+0.25/s`).
 - **Architectural boundary**: On a single-socket `rmem_max`-constrained host, active BEP-51 crawling and virtual-ID passive amplification are strongly negatively coupled. Zone-partitioned virtual IDs should only run on a **dedicated multi-core / separate-socket passive listener**, never sharing a single `212 KiB` kernel receive buffer with an active crawler.
+
+---
+
+## 7. Physical System Boundaries & Asymptotic Optimality Bounds (v2.1)
+
+While Section 6 refined the 0–4h dynamics and adversarial DHT topology from controlled experiments, four physical boundary equations close the mathematical framework across **24h+ horizons, memory sizing, kernel UDP burst drops, and the single-vCPU throughput ceiling**.
+
+### 7.1 24h+ Dual-Regime Conservation Bound (Stock-Mining vs. Birth-Tracking)
+
+The depletion curve $\nu(M_t)$ models finite-stock species discovery, whereas over 24h+ horizons the public DHT simultaneously exhibits a **finite reachable torrent stock** $N_{\text{stock}}$ and an **exogenous torrent birth/re-seeding rate** $\lambda_{\text{birth}}$. Any policy's cumulative exact-unique yield over horizon $T$ obeys the dual-regime conservation bound:
+
+$$\int_0^T \Theta(t)\,dt \;\le\; N_{\text{stock}}\bigl(1 - e^{-\mathrm{cov}(T)}\bigr) + \lambda_{\text{birth}}\cdot T$$
+
+where $\mathrm{cov}(T) \ge 0$ denotes cumulative effective coverage of the reachable stock over $[0, T]$. Differentiating with respect to $T$ bounds instantaneous exact-unique throughput:
+
+$$\Theta(T) \;\le\; N_{\text{stock}}\,e^{-\mathrm{cov}(T)}\,\frac{d\,\mathrm{cov}(T)}{dT} + \lambda_{\text{birth}}$$
+
+This establishes a **two-regime phase transition**:
+
+1. **Stock-Mining Regime (e.g. Hours 0–4)**: $e^{-\mathrm{cov}(T)}$ remains substantial, so throughput is governed by active BEP-51 coverage speed $\frac{d\,\mathrm{cov}}{dT}$ and single-vCPU pipeline efficiency (Phase 4.3 4h measured `115.2 → 108.6 → 95.2 → 79.5 /s`, collecting `1,433,024 unique` in 4h);
+2. **Birth-Tracking Asymptote ($T \to \infty$)**: Once $\mathrm{cov}(T)$ saturates the stock, steady-state exact-unique throughput of any crawler is strictly bounded by the exogenous public-DHT birth rate:
+
+$$\lim_{T \to \infty} \Theta(T) \;\le\; \lambda_{\text{birth}}$$
+
+This explains the physical origin of the late-run novelty floor $\nu_\infty$: it is not crawler degradation, but the inevitable transition from mining existing stock to tracking real-time torrent births. The exact 24h trajectory of current `main` (Phase 4.3) and an empirical measurement of $\lambda_{\text{birth}}$ remain **pending validation**.
+
+### 7.2 Two-Generation Rotating Bloom Filter Memory–FP–Rotation Coupling Law
+
+`dhtrawl-core` uses **two-generation rotating Bloom filters** (`current` + `previous`) for both `IgnoreHashes` (`16M / 0.5% / 24h`) and `metadata_seen` (`16M / 0.5% / 24h`) to deduplicate tens of millions of hashes inside a `512 MiB` budget without cold-reset amnesia. Their memory footprint, effective false-positive (silent skip) rate, and zero-early-rotation capacity satisfy three coupled equations:
+
+$$M_{\text{bloom}} = 2 \cdot \frac{-C_B \ln p_{\text{fp}}}{8\,(\ln 2)^2}\text{ bytes}, \qquad p_{\text{fp,eff}} = 1 - (1 - p_{\text{fp}})^2 \approx 2\,p_{\text{fp}}$$
+
+$$C_B \;\ge\; \lambda_{\text{insert}} \cdot T_{\text{rot}} \qquad \text{(zero capacity-triggered early rotation)}$$
+
+- **Production calibration**: Plugging in $C_B = 16\times 10^6$, $p_{\text{fp}} = 0.005$, and $T_{\text{rot}} = 24\text{ h}$:
+  - Each element requires $-\ln(0.005)/(\ln 2)^2 \approx 11.03\text{ bits}$ (`21.03 MiB` per generation), so a full two-generation filter uses $M_{\text{bloom}} \approx \mathbf{42.1\text{ MiB}}$ (`~84.1 MiB` combined for `IgnoreHashes` + `metadata_seen`);
+  - Querying both generations caps the effective false-positive rate at $p_{\text{fp,eff}} \approx \mathbf{1.0\%}$ (exact `0.9975%`);
+  - **Empirical validation**: In Phase 4.1, an undersized `metadata_seen` (`4M`) violated $C_B \ge \lambda_{\text{insert}} T_{\text{rot}}$ and triggered mid-run rotations (`meta_rot > 0`); resizing to `16M / 0.5%` in Phase 4.2/4.3 achieved **`meta_rot = 0`, `ig_rot = 0`, `dup = 0`** over 4h while keeping peak RSS at `398.0 MiB`.
+
+### 7.3 Single-Core Kernel UDP Buffer Scheduling-Jitter Burst Inequality
+
+On a Linux single-UDP-socket host, effective receive-buffer capacity is bounded by `SO_RCVBUF` and `net.core.rmem_max` (the kernel doubles the requested size to account for `skb->truesize`; on `bench-host`, `rmem_max = 212,992 B` gives $B_{\text{rcvbuf}} \approx 416\text{ KiB}$). Let $\lambda_{\text{udp}}$ be aggregate inbound packet rate, $\bar{S}_{\text{skb}}$ average kernel `skb` accounting size (`~768–1024 B` including `sk_buff` metadata), $\Delta t_{\text{sched}}$ worst-case single-vCPU scheduling/event-loop preemption pause, and $\kappa_{\text{burst}} \ge 1$ a burstiness factor. Zero kernel `udp_rcvbuf_errors` requires:
+
+$$\lambda_{\text{udp}} \cdot \bar{S}_{\text{skb}} \cdot \Delta t_{\text{sched}} \cdot \kappa_{\text{burst}} \;\le\; B_{\text{rcvbuf}} = 2\,\text{rmem\_max}$$
+
+- **Super-linear drop amplification**: On 1 vCPU, increasing $\lambda_{\text{udp}}$ simultaneously raises CPU utilization and stretches the scheduling tail $\Delta t_{\text{sched}}$, making the left-hand side grow **super-linearly**. This quantitatively explains Phase 5d's 4h collapse: `+7.6M` extra inbound UDP packets (`~+17%` total rx) drove `udp_rcvbuf_errors` up **`+41%`** (`568k → 802k`), repeatedly tripping Kanban's drop-rate guardrail, halving active `Ls`, and costing `-13.50 /s` net;
+- **Separating algorithmic limits from OS limits**: Even with zero userspace drops (`query_queue_dropped = 0` in Phase 5d's lock-free batching Responder), a `212 KiB` `rmem_max` socket cannot absorb virtual-ID inbound bursts. Raising `rmem_max` to `8 MiB` expands $B_{\text{rcvbuf}}$ by **`~38×`**, cleanly separating an OS `sysctl` ceiling from algorithmic control limits.
+
+### 7.4 1-vCPU Per-Torrent CPU Energy Floor & Engineering Optimality Certificate
+
+Let $\bar{c}_{\text{unit}}$ denote end-to-end average single-core CPU time per exact-unique, SHA-1-verified torrent delivered (aggregating UDP I/O, bencode parsing, KTable/Bloom updates, `get_peers`, TCP + BEP-9/10 `ut_metadata` fetch, SHA-1 verification, and filtering). To avoid the scheduling-jitter UDP drop knee of Section 7.3, sustainable single-vCPU utilization is bounded by $U_{\text{safe}} \in [0.78,\, 0.80]$, establishing the **1-vCPU safe throughput ceiling**:
+
+$$\Theta_{\text{ceil,1vCPU}} = \frac{U_{\text{safe}}}{\bar{c}_{\text{unit}}}$$
+
+- **Calibrated directly from Phase 4.3 4h (`c00cfff`, `bench-host` 1 vCPU)**:
+  - Over `14,400 s` at `61.53%` avg CPU, total CPU consumed was $14{,}400 \times 0.6153 = \mathbf{8{,}860.3\text{ CPU-s}}$;
+  - Total exact-unique yield was $\mathbf{1{,}433{,}024\text{ unique}}$ (`dup = 0`);
+  - Empirical unit CPU cost:
+
+$$\bar{c}_{\text{unit,4h}} = \frac{8{,}860.3\text{ s}}{1{,}433{,}024} \approx \mathbf{6.18\text{ ms CPU / unique torrent}}$$
+
+  - Substituting $U_{\text{safe}} = 78\%\text{–}80\%$ yields the single-vCPU safe ceiling:
+
+$$\Theta_{\text{ceil,1vCPU}} = \frac{0.78\text{–}0.80}{0.00618\text{ s}} \approx \mathbf{126.2\text{–}129.4\text{ torrents/s}}$$
+
+- **Engineering optimality certificate**: Under the current 1 vCPU / `212 KiB rmem_max` / BEP-51 + BEP-9 stack, our measured 30-minute stock-rich peaks (Phase 4.3 `121.53 /s`, Phase 4.2 `124.82 /s`) already achieve **~95%–97%** of the single-vCPU safe throughput ceiling. Control-plane optimization (Layers 0–3) has therefore reached practical optimality on this hardware; further step-function gains must come from one of two orthogonal axes:
+  1. **Reducing $\bar{c}_{\text{unit}}$ itself** (zero-copy bencode, batched `recvmmsg`/`sendmmsg`, or cherry-picking Phase 5's lock-free batching Responder without single-socket virtual NodeIDs);
+  2. **Lifting host physical boundaries** (larger `rmem_max`, multi-vCPU parallelism, or splitting active BEP-51 crawling and passive zone-partitioned virtual-ID listening onto separate sockets/cores).

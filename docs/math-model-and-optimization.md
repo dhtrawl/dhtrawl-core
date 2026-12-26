@@ -301,3 +301,71 @@ $$\text{ROI}_{\text{virt}} = \frac{\Delta \Theta_{\text{passive}}}{\Delta \Theta
 
 - **机理量化（Phase 5d 4h `86.01/s` vs Phase 4.3 `99.51/s`）**：仅 `7/238` 窗口脉冲开启虚拟 ID，即招来 **`+760 万` 额外入站 UDP 包**（`in_gp` `4.53M → 11.06M`、`valid_ann` `27.7k → 144.9k`）；在主机 `rmem_max = 212 KiB` 的单 UDP socket 上，这把内核 `udp_rcvbuf_errors` 推高 **`+41%`**（`568k → 802k`），反复触发 Kanban 丢包率护栏将 H2–H3 主动 BEP-51 并发 `Ls` **腰斩**（`306→153`、`663→290`），净损失 **`-170 万` 主动新 hash（`-194,506` 条种子）**，而 `14.5 万` 条有效 `announce_peer` 仅多产出 `+3,549` 条直连种子（`+0.25/s`）。
 - **工程边界结论**：在 `rmem_max` 受限的单核单端口机器上，**主动 BEP-51 爬虫与虚拟 ID 被动监听存在强负耦合（UDP 缓冲零和）**；分区虚拟 ID 仅应部署在**独立 UDP 端口 / 独立多核被动监听节点**上，不可与主动采样共享同一内核接收队列。
+
+---
+
+## 7. 系统物理边界与渐近最优性证明（v2.1 补充）
+
+在 Section 6 完成 4 小时以内动力学与对抗拓扑的实证修订后，本节补全四个决定**24 小时超长跑极限、内存预算、内核丢包阈值与单核绝对上限**的物理边界模型，使整个理论框架闭合。
+
+### 7.1 24h+ 双态渐近守恒上界（存量挖掘 vs. 新种出生率）
+
+前文 $\nu(M_t)$ 刻画了有限存量下的物种发现耗尽过程，但在 24 小时及更长周期中，公网 DHT 同时存在**存量种子池**（规模 $N_{\text{stock}}$）与**外生新种发布流**（出生率 $\lambda_{\text{birth}}$，含新发布 torrent 与长期离线后重新做种的回流）。任意策略在时长 $T$ 内可获得的精确去重累计总量满足双态守恒上界：
+
+$$\int_0^T \Theta(t)\,dt \;\le\; N_{\text{stock}}\bigl(1 - e^{-\mathrm{cov}(T)}\bigr) + \lambda_{\text{birth}}\cdot T$$
+
+其中 $\mathrm{cov}(T) \ge 0$ 为爬虫在 $[0, T]$ 内对存量池的累计有效覆盖度。对 $T$ 求导可得瞬时去重吞吐率上界：
+
+$$\Theta(T) \;\le\; N_{\text{stock}}\,e^{-\mathrm{cov}(T)}\,\frac{d\,\mathrm{cov}(T)}{dT} + \lambda_{\text{birth}}$$
+
+由此推出**长周期双态切换定理**：
+
+1. **存量挖掘期（Stock-Mining Regime，如前 0–4h）**：$e^{-\mathrm{cov}(T)}$ 仍显著为正，吞吐由主动 BEP-51 覆盖速度 $\frac{d\,\mathrm{cov}}{dT}$ 主导，受单核 CPU 与 `SampleFrontier` / Stage G / Stage M 流水线效率约束（Phase 4.3 4h 实测 `115.2 → 108.6 → 95.2 → 79.5 条/s`，4 小时累计采集 `1,433,024 unique`）；
+2. **新种追踪渐近态（Birth-Tracking Asymptote，$T \to \infty$）**：当 $\mathrm{cov}(T)$ 足够大、存量边际趋近于零时，任何单机或集群的稳态精确去重速率必然收敛到外生出生率上界：
+
+$$\lim_{T \to \infty} \Theta(T) \;\le\; \lambda_{\text{birth}}$$
+
+这从数学上严格解释了长跑后期新颖度平台 $\nu_\infty$ 的物理起源：它并非爬虫退化，而是系统从“挖掘存量”过渡到“追踪全网实时新种出生”的必然相变。当前 `main`（Phase 4.3）在 24 小时尺度下的实际衰减曲线与公网 $\lambda_{\text{birth}}$ 实测值**待验证（pending validation）**。
+
+### 7.2 双代轮转布隆滤波器的内存–误判–轮转耦合律
+
+`dhtrawl-core` 在 `IgnoreHashes`（`16M / 0.5% / 24h`）与 `metadata_seen`（`16M / 0.5% / 24h`）上采用**双代轮转布隆过滤器（current + previous）**，以在 `512 MiB` 内存预算内实现千万级去重且避免单代清空造成的去重失忆。其内存、误判率与无早轮转容量满足三条耦合方程：
+
+$$M_{\text{bloom}} = 2 \cdot \frac{-C_B \ln p_{\text{fp}}}{8\,(\ln 2)^2}\text{ bytes}, \qquad p_{\text{fp,eff}} = 1 - (1 - p_{\text{fp}})^2 \approx 2\,p_{\text{fp}}$$
+
+$$C_B \;\ge\; \lambda_{\text{insert}} \cdot T_{\text{rot}} \qquad \text{（零容量触发早轮转条件）}$$
+
+- **工程参数精确标定**：代入当前生产配置 $C_B = 16\times 10^6$、$p_{\text{fp}} = 0.005$、$T_{\text{rot}} = 24\text{ h}$：
+  - 单代每元素约需 $-\ln(0.005)/(\ln 2)^2 \approx 11.03\text{ bits}$，单代容量约 `21.03 MiB`，双代满配内存 $M_{\text{bloom}} \approx \mathbf{42.1\text{ MiB}}$（`IgnoreHashes` + `metadata_seen` 合计约 `84.1 MiB`）；
+  - 双代查询的有效误判率（静默漏抓上界）为 $p_{\text{fp,eff}} \approx \mathbf{1.0\%}$（精确值 `0.9975%`）；
+  - **实证对照**：Phase 4.1 曾因 `metadata_seen` 容量偏小（`4M`）违反 $C_B \ge \lambda_{\text{insert}} T_{\text{rot}}$ 而触发中途早轮转（`meta_rot > 0`），放大重复抓取；Phase 4.2/4.3 将其对齐至 `16M / 0.5%` 后，4 小时实测实现 **`meta_rot = 0`、`ig_rot = 0`、`dup = 0`**，峰值 RSS 稳定在 `398.0 MiB` 以内。
+
+### 7.3 单核内核 UDP 缓冲区的调度抖动突发丢包不等式
+
+在 Linux 单 UDP socket 上，内核实际接收缓冲上限受 `SO_RCVBUF` 与 `net.core.rmem_max` 约束（内核按 `2 × rmem_max` 计入 `skb->truesize`；`bench-host` 默认 `rmem_max = 212,992 B`，即 $B_{\text{rcvbuf}} \approx 416\text{ KiB}$）。设总入站包率为 $\lambda_{\text{udp}}$、单包内核 `skb` 真实占位均值为 $\bar{S}_{\text{skb}}$（含 `sk_buff` 元数据通常约 `768–1024 B`）、单 vCPU 调度抢占或事件循环最长停顿为 $\Delta t_{\text{sched}}$、突发聚集因子为 $\kappa_{\text{burst}} \ge 1$，则内核零 `udp_rcvbuf_errors` 的必要条件为：
+
+$$\lambda_{\text{udp}} \cdot \bar{S}_{\text{skb}} \cdot \Delta t_{\text{sched}} \cdot \kappa_{\text{burst}} \;\le\; B_{\text{rcvbuf}} = 2\,\text{rmem\_max}$$
+
+- **非线性丢包放大机理**：在 1 vCPU 上，入站包率 $\lambda_{\text{udp}}$ 上升会同步推高 CPU 占用并拉长调度尾延迟 $\Delta t_{\text{sched}}$，导致不等式左侧呈**超线性（乘积）增长**。这精确解释了 Phase 5d 4h 的实测现象：总入站 UDP 包量仅增加 `+7.6M`（约 `+17%`），却将 `udp_rcvbuf_errors` 推高 **`+41%`**（`568k → 802k`），反复触发 Kanban 丢包率护栏将主动并发 `Ls` 腰斩，最终净损 `-13.50 条/s`；
+- **算法极限 vs. OS 参数边界分离**：即使应用层实现 `query_queue_dropped = 0`（如 Phase 5d 无锁批处理 Responder），只要 `rmem_max = 212 KiB` 未调大，单 socket 仍无法承受虚拟 ID 带来的突发入站流量。若在有权限的主机上将 `rmem_max` 提升至 `8 MiB`，$B_{\text{rcvbuf}}$ 将扩大 **`~38×`**，但该增益属于 OS 缓冲边界而非算法控制律本身。
+
+### 7.4 单核每种子 CPU 能量下界与工程最优性证明（1-vCPU Ceiling Certificate）
+
+记端到端产出一份**精确去重且通过 SHA-1 校验的种子**所消耗的平均单核 CPU 时间为 $\bar{c}_{\text{unit}}$（涵盖 UDP 收发、bencode 编解码、KTable/Bloom 维护、`get_peers`、TCP + BEP-9/10 `ut_metadata` 握手与分片拉取、SHA-1 校验及过滤）。在单 vCPU 上，为避免调度抖动触发 Section 7.3 的 UDP 缓冲丢包，安全持续 CPU 占用上限为 $U_{\text{safe}} \in [0.78,\, 0.80]$（对应 Kanban 控流红线），由此给出当前协议栈下的**单核安全吞吐理论上限**：
+
+$$\Theta_{\text{ceil,1vCPU}} = \frac{U_{\text{safe}}}{\bar{c}_{\text{unit}}}$$
+
+- **直接由 Phase 4.3 4h 实测标定（`c00cfff`，`bench-host` 1 vCPU）**：
+  - 4 小时（`14,400 s`）平均 CPU `61.53%`，总消耗 CPU 时间 $14{,}400 \times 0.6153 = \mathbf{8{,}860.3\text{ CPU-s}}$；
+  - 总精确去重产出 $\mathbf{1{,}433{,}024\text{ unique}}$（`dup = 0`）；
+  - 实测单位种子 CPU 成本：
+
+$$\bar{c}_{\text{unit,4h}} = \frac{8{,}860.3\text{ s}}{1{,}433{,}024} \approx \mathbf{6.18\text{ ms CPU / unique torrent}}$$
+
+  - 代入安全 CPU 区间 $U_{\text{safe}} = 78\%\text{–}80\%$，可得单核安全吞吐理论天花板：
+
+$$\Theta_{\text{ceil,1vCPU}} = \frac{0.78\text{–}0.80}{0.00618\text{ s}} \approx \mathbf{126.2\text{–}129.4\text{ 条/s}}$$
+
+- **工程近似最优性结论**：在当前 1 vCPU / `212 KiB rmem_max` / BEP-51 + BEP-9 协议栈下，我们实测的 30 分钟峰值吞吐（Phase 4.3 `121.53 条/s`、Phase 4.2 `124.82 条/s`）已经达到单核安全理论上限的 **~95%–97%**。这意味着**调度与控制层（Layers 0–3）已基本触及当前单核硬件的物理天花板**；后续若要进一步突破，唯一的两条正交路径为：
+  1. **降低 $\bar{c}_{\text{unit}}$ 本身**（执行面零拷贝 bencode、批量 `recvmmsg`/`sendmmsg`、合入 Phase 5 经实测验证的无锁批处理 Responder 等纯执行面减负，不开启单口虚拟 ID）；
+  2. **放宽物理宿主机边界**（增大内核 `rmem_max`、多 vCPU 并行，或将主动 BEP-51 爬虫与被动分区虚拟 ID 监听物理拆分至独立 socket / 独立核心）。
