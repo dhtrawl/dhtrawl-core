@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 pub const DEFAULT_QUERY_WORKERS: usize = 64;
-pub const DEFAULT_QUERY_QUEUE_SIZE: usize = 1024;
+pub const DEFAULT_QUERY_QUEUE_SIZE: usize = 4096;
 pub const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(4);
 pub const UDP_REQUESTED_BUF_BYTES: usize = 8 * 1024 * 1024;
 const UDP_RAW_QUEUE_CAP: usize = 4096;
@@ -720,21 +720,24 @@ async fn udp_reader_loop(
 }
 
 async fn run_server(inner: Arc<Inner>) -> std::io::Result<()> {
-    let (tx, rx) = mpsc::channel::<RecvMsg>(inner.config.query_queue_size);
-    let rx = Arc::new(tokio::sync::Mutex::new(rx));
+    let (tx, mut rx) = mpsc::channel::<RecvMsg>(inner.config.query_queue_size);
     let mut workers = JoinSet::new();
-    for _ in 0..inner.config.query_workers {
+    {
+        // Single lock-free batching responder loop eliminates 64-task Mutex contention
+        // and uses non-blocking try_send_to fast path on 1 vCPU.
         let inner = Arc::clone(&inner);
-        let rx = Arc::clone(&rx);
         workers.spawn(async move {
+            let mut batch = Vec::with_capacity(32);
             let mut encode_buf = Vec::with_capacity(512);
             loop {
-                let recv = {
-                    let mut guard = rx.lock().await;
-                    guard.recv().await
-                };
-                let Some(recv) = recv else { break };
-                handle_query(inner.as_ref(), recv, &mut encode_buf).await;
+                batch.clear();
+                let n = rx.recv_many(&mut batch, 32).await;
+                if n == 0 {
+                    break;
+                }
+                for recv in batch.drain(..) {
+                    handle_query(inner.as_ref(), recv, &mut encode_buf).await;
+                }
             }
         });
     }
@@ -802,8 +805,16 @@ async fn handle_query(inner: &Inner, recv: RecvMsg, encode_buf: &mut Vec<u8>) {
         debug!(%target, "no socket for dht response");
         return;
     };
-    if let Err(err) = socket.send_to(encode_buf, target).await {
-        debug!(error = %err, "could not send dht response");
+    match socket.try_send_to(encode_buf, target) {
+        Ok(_) => {}
+        Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+            if let Err(err) = socket.send_to(encode_buf, target).await {
+                debug!(error = %err, "could not send dht response");
+            }
+        }
+        Err(err) => {
+            debug!(error = %err, "could not send dht response");
+        }
     }
 }
 

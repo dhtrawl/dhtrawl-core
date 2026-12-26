@@ -5,6 +5,7 @@ use super::server::{ClientError, DhtServer};
 use super::{Q_FIND_NODE, Q_GET_PEERS, Q_PING, Q_SAMPLE_INFOHASHES, WANT_NODES, WANT_NODES6};
 use crate::protocol::id::Id;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,6 +57,8 @@ pub struct SampleInfoHashesResult {
 pub struct DhtClient {
     server: DhtServer,
     node_id: Id,
+    virtual_id_prefix_bits: u8,
+    passive_promote: Arc<AtomicBool>,
     want: Vec<String>,
 }
 
@@ -69,7 +72,32 @@ impl DhtClient {
         Self {
             server,
             node_id,
+            virtual_id_prefix_bits: 0,
+            passive_promote: Arc::new(AtomicBool::new(true)),
             want,
+        }
+    }
+
+    pub fn with_virtual_id_prefix_bits(mut self, prefix_bits: u8) -> Self {
+        self.virtual_id_prefix_bits = prefix_bits.min(160);
+        self
+    }
+
+    pub fn with_passive_promote(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.passive_promote = flag;
+        self
+    }
+
+    #[inline]
+    pub fn sender_id_for(&self, remote_id: Option<Id>) -> Id {
+        if self.virtual_id_prefix_bits == 0 || !self.passive_promote.load(Ordering::Relaxed) {
+            return self.node_id;
+        }
+        match remote_id {
+            Some(rid) if !rid.is_zero() => {
+                self.node_id.with_prefix_from(rid, self.virtual_id_prefix_bits)
+            }
+            _ => self.node_id,
         }
     }
 
@@ -122,12 +150,20 @@ impl DhtClient {
     }
 
     pub async fn ping(&self, addr: SocketAddr) -> Result<PingResult, ClientError> {
+        self.ping_for_node(addr, None).await
+    }
+
+    pub async fn ping_for_node(
+        &self,
+        addr: SocketAddr,
+        remote_id: Option<Id>,
+    ) -> Result<PingResult, ClientError> {
         let res = self
             .query(
                 addr,
                 Q_PING,
                 MsgArgs {
-                    id: self.node_id,
+                    id: self.sender_id_for(remote_id),
                     ..Default::default()
                 },
             )
@@ -142,12 +178,21 @@ impl DhtClient {
         addr: SocketAddr,
         target: Id,
     ) -> Result<FindNodeResult, ClientError> {
+        self.find_node_for_node(addr, target, None).await
+    }
+
+    pub async fn find_node_for_node(
+        &self,
+        addr: SocketAddr,
+        target: Id,
+        remote_id: Option<Id>,
+    ) -> Result<FindNodeResult, ClientError> {
         let res = self
             .query(
                 addr,
                 Q_FIND_NODE,
                 MsgArgs {
-                    id: self.node_id,
+                    id: self.sender_id_for(remote_id),
                     target: Some(target),
                     want: self.want.clone(),
                     ..Default::default()
@@ -190,12 +235,23 @@ impl DhtClient {
         info_hash: Id,
         timeout: Duration,
     ) -> Result<GetPeersResult, ClientError> {
+        self.get_peers_with_timeout_for_node(addr, info_hash, timeout, None)
+            .await
+    }
+
+    pub async fn get_peers_with_timeout_for_node(
+        &self,
+        addr: SocketAddr,
+        info_hash: Id,
+        timeout: Duration,
+        remote_id: Option<Id>,
+    ) -> Result<GetPeersResult, ClientError> {
         let res = self
             .query_with_timeout(
                 addr,
                 Q_GET_PEERS,
                 MsgArgs {
-                    id: self.node_id,
+                    id: self.sender_id_for(remote_id.or(Some(info_hash))),
                     info_hash: Some(info_hash),
                     want: self.want.clone(),
                     ..Default::default()
@@ -270,12 +326,23 @@ impl DhtClient {
         target: Id,
         timeout: Duration,
     ) -> Result<SampleInfoHashesResult, ClientError> {
+        self.sample_infohashes_with_timeout_for_node(addr, target, timeout, None)
+            .await
+    }
+
+    pub async fn sample_infohashes_with_timeout_for_node(
+        &self,
+        addr: SocketAddr,
+        target: Id,
+        timeout: Duration,
+        remote_id: Option<Id>,
+    ) -> Result<SampleInfoHashesResult, ClientError> {
         let res = self
             .query_with_timeout(
                 addr,
                 Q_SAMPLE_INFOHASHES,
                 MsgArgs {
-                    id: self.node_id,
+                    id: self.sender_id_for(remote_id),
                     target: Some(target),
                     want: self.want.clone(),
                     ..Default::default()

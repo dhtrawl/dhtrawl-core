@@ -187,6 +187,8 @@ struct KanbanState {
     prev_udp_rcvbuf_errors: Option<u64>,
     prev_raw_udp_drops: u64,
     prev_udp_packets: u64,
+    last_cpu_pct: Option<f64>,
+    last_udp_overloaded: bool,
 }
 
 /// Demand-pull Kanban concurrency controller for upstream `sample_infohashes`.
@@ -236,6 +238,8 @@ impl KanbanSampleController {
                 prev_udp_rcvbuf_errors: read_udp_rcvbuf_errors(),
                 prev_raw_udp_drops: 0,
                 prev_udp_packets: 0,
+                last_cpu_pct: None,
+                last_udp_overloaded: false,
             }),
         }
     }
@@ -248,6 +252,11 @@ impl KanbanSampleController {
     #[inline]
     pub fn target(&self) -> usize {
         self.target.load(Ordering::Relaxed)
+    }
+
+    pub fn last_telemetry(&self) -> (Option<f64>, bool) {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (st.last_cpu_pct, st.last_udp_overloaded)
     }
 
     pub fn maybe_update(&self, input: KanbanInput) -> usize {
@@ -282,6 +291,11 @@ impl KanbanSampleController {
             .saturating_sub(st.prev_udp_packets);
         st.prev_udp_packets = input.udp_packets_received;
         st.last_update = input.now;
+        st.last_cpu_pct = cpu_pct;
+        st.last_udp_overloaded = raw_drop_delta > 0
+            || (udp_rcvbuf_delta >= KANBAN_KERNEL_UDP_DROP_MIN
+                && (udp_rcvbuf_delta as f64 / udp_pkt_delta.max(1) as f64)
+                    > KANBAN_KERNEL_UDP_DROP_RATE);
 
         let next = self.compute_next_target(
             self.target.load(Ordering::Relaxed),

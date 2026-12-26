@@ -4,6 +4,7 @@ use std::time::Duration;
 
 pub const DEFAULT_FRONTIER_SAMPLE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_GET_PEERS_TIMEOUT: Duration = DEFAULT_QUERY_TIMEOUT;
+pub const DEFAULT_VIRTUAL_ID_PREFIX_BITS: u8 = 16;
 
 #[derive(Clone, Debug)]
 pub struct CrawlerConfig {
@@ -32,6 +33,7 @@ pub struct CrawlerConfig {
     pub get_peers_timeout: Duration,
     pub frontier_queue_cap: usize,
     pub frontier_lifo: bool,
+    pub virtual_id_prefix_bits: u8,
 }
 
 impl Default for CrawlerConfig {
@@ -62,6 +64,7 @@ impl Default for CrawlerConfig {
             get_peers_timeout: DEFAULT_GET_PEERS_TIMEOUT,
             frontier_queue_cap: DEFAULT_FRONTIER_QUEUE_CAP,
             frontier_lifo: DEFAULT_FRONTIER_LIFO,
+            virtual_id_prefix_bits: DEFAULT_VIRTUAL_ID_PREFIX_BITS,
         }
     }
 }

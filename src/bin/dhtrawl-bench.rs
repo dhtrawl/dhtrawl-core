@@ -92,6 +92,11 @@ struct CrawlArgs {
     legacy_ktable_mode: bool,
     #[arg(
         long,
+        help = "Prefix bits (0..=160) shared with remote node/target IDs for zone-partitioned virtual NodeIDs"
+    )]
+    virtual_id_prefix_bits: Option<u8>,
+    #[arg(
+        long,
         help = "Write and flush each observation window to a new JSONL file (recommended for long runs); with --json, samples and observability_windows are empty arrays and the final summary is retained"
     )]
     windows_jsonl: Option<PathBuf>,
@@ -661,6 +666,9 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     if args.frontier_fifo {
         config.frontier_lifo = false;
     }
+    if let Some(bits) = args.virtual_id_prefix_bits {
+        config.virtual_id_prefix_bits = bits.min(160);
+    }
     if !args.bootstrap.is_empty() {
         config.bootstrap_nodes = args.bootstrap.clone();
     }
@@ -682,6 +690,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                 "frontier_mode": config.frontier_mode,
                 "frontier_lifo": config.frontier_lifo,
                 "frontier_queue_cap": config.frontier_queue_cap,
+                "virtual_id_prefix_bits": config.virtual_id_prefix_bits,
                 "frontier_sample_timeout_ms": config.frontier_sample_timeout.as_millis(),
                 "get_peers_timeout_ms": config.get_peers_timeout.as_millis(),
                 "dht_query_timeout_ms": config.dht_server.query_timeout.as_millis(),

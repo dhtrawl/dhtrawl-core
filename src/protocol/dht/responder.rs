@@ -5,11 +5,10 @@ use super::{
     Q_ANNOUNCE_PEER, Q_FIND_NODE, Q_GET_PEERS, Q_PING, Q_SAMPLE_INFOHASHES, WANT_NODES, WANT_NODES6,
 };
 use crate::protocol::id::Id;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -86,6 +85,8 @@ pub struct ResponderStats {
 #[derive(Clone)]
 pub struct Responder {
     node_id: Id,
+    virtual_id_prefix_bits: u8,
+    passive_promote: Arc<AtomicBool>,
     ktable: Arc<KTable>,
     token_secret: Vec<u8>,
     sample_info_hashes_interval: i64,
@@ -98,12 +99,37 @@ impl Responder {
     pub fn new(node_id: Id, ktable: Arc<KTable>) -> Self {
         Self {
             node_id,
+            virtual_id_prefix_bits: 0,
+            passive_promote: Arc::new(AtomicBool::new(true)),
             ktable,
             token_secret: Id::random().0.to_vec(),
             sample_info_hashes_interval: 10,
             counters: Arc::new(ResponderCounters::default()),
             announce_tx: None,
             get_peers_tx: None,
+        }
+    }
+
+    pub fn with_virtual_id_prefix_bits(mut self, prefix_bits: u8) -> Self {
+        self.virtual_id_prefix_bits = prefix_bits.min(160);
+        self
+    }
+
+    pub fn with_passive_promote(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.passive_promote = flag;
+        self
+    }
+
+    #[inline]
+    fn zone_id_for(&self, target: Id) -> Id {
+        if self.virtual_id_prefix_bits == 0
+            || target.is_zero()
+            || !self.passive_promote.load(Ordering::Relaxed)
+        {
+            self.node_id
+        } else {
+            self.node_id
+                .with_prefix_from(target, self.virtual_id_prefix_bits)
         }
     }
 
@@ -150,6 +176,7 @@ impl Responder {
         match q.as_str() {
             Q_PING => {
                 self.counters.inbound_ping.fetch_add(1, Ordering::Relaxed);
+                ret.id = self.zone_id_for(args.id);
             }
             Q_FIND_NODE => {
                 self.counters
@@ -159,6 +186,7 @@ impl Responder {
                     .target
                     .filter(|t| !t.is_zero())
                     .ok_or(RespondError::MissingArguments)?;
+                ret.id = self.zone_id_for(target);
                 let closest = self.ktable.get_closest_nodes(target);
                 let (nodes, nodes6) = node_infos_from_nodes(&args.want, closest);
                 ret.nodes = nodes;
@@ -172,6 +200,7 @@ impl Responder {
                     .info_hash
                     .filter(|h| !h.is_zero())
                     .ok_or(RespondError::MissingArguments)?;
+                ret.id = self.zone_id_for(info_hash);
                 if let Some(tx) = &self.get_peers_tx {
                     let _ = tx.try_send(GetPeersQueryEvent {
                         info_hash,
@@ -203,6 +232,7 @@ impl Responder {
                     .info_hash
                     .filter(|h| !h.is_zero())
                     .ok_or(RespondError::MissingArguments)?;
+                ret.id = self.zone_id_for(info_hash);
                 let expected = self.announce_token(info_hash, args.id, msg.from.ip);
                 if args.token != expected.into_bytes() {
                     return Err(RespondError::InvalidToken);
@@ -228,6 +258,7 @@ impl Responder {
                 self.counters
                     .inbound_sample_infohashes
                     .fetch_add(1, Ordering::Relaxed);
+                ret.id = self.zone_id_for(args.id);
                 let result = self.ktable.sample_hashes_and_nodes();
                 ret.samples = Some(result.hashes.iter().map(|h| h.id).collect());
                 let (nodes, nodes6) = node_infos_from_nodes(&args.want, result.nodes);
@@ -245,14 +276,17 @@ impl Responder {
     }
 
     pub fn announce_token(&self, info_hash: Id, node_id: Id, node_addr: IpAddr) -> String {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.token_secret).expect("hmac accepts any key");
-        mac.update(&self.node_id.0);
-        mac.update(&info_hash.0);
-        mac.update(&node_id.0);
-        mac.update(node_addr.to_string().as_bytes());
-        let digest = mac.finalize().into_bytes();
-        hex::encode(&digest[..16])
+        let mut hasher = Sha256::new();
+        hasher.update(&self.token_secret);
+        hasher.update(&self.node_id.0);
+        hasher.update(&info_hash.0);
+        hasher.update(&node_id.0);
+        match node_addr {
+            IpAddr::V4(v4) => hasher.update(v4.octets()),
+            IpAddr::V6(v6) => hasher.update(v6.octets()),
+        }
+        let digest = hasher.finalize();
+        hex::encode(&digest[..8])
     }
 
     pub fn ktable(&self) -> &Arc<KTable> {
@@ -488,5 +522,52 @@ mod tests {
             ],
         );
         assert_eq!(kt.get_closest_nodes(id).len(), 1);
+    }
+
+    #[test]
+    fn virtual_id_prefix_matches_zone_and_preserves_announce_token() {
+        let kt = Arc::new(KTable::new(node_id()));
+        let r = Responder::new(node_id(), kt).with_virtual_id_prefix_bits(16);
+        let remote_id = Id([0xAB; 20]);
+        let ih = Id([0xCD; 20]);
+
+        let ping_ret = r
+            .respond(&recv(
+                Q_PING,
+                MsgArgs {
+                    id: remote_id,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        assert_eq!(ping_ret.id, node_id().with_prefix_from(remote_id, 16));
+
+        let gp_ret = r
+            .respond(&recv(
+                Q_GET_PEERS,
+                MsgArgs {
+                    id: remote_id,
+                    info_hash: Some(ih),
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        assert_eq!(gp_ret.id, node_id().with_prefix_from(ih, 16));
+        let token = gp_ret.token.expect("token present");
+
+        let ann_ret = r
+            .respond(&recv(
+                Q_ANNOUNCE_PEER,
+                MsgArgs {
+                    id: remote_id,
+                    info_hash: Some(ih),
+                    token,
+                    implied_port: true,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        assert_eq!(ann_ret.id, node_id().with_prefix_from(ih, 16));
+        assert_eq!(r.stats().inbound_announce_peer_valid, 1);
     }
 }

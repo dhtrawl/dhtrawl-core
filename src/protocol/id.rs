@@ -63,6 +63,24 @@ impl Id {
         Id(out)
     }
 
+    /// Returns a deterministic virtual ID sharing the top `prefix_bits` (0..=160)
+    /// from `target` and keeping the remaining lower bits from `self`.
+    pub fn with_prefix_from(&self, target: Id, prefix_bits: u8) -> Id {
+        let bits = (prefix_bits as usize).min(160);
+        if bits == 0 {
+            return *self;
+        }
+        let mut out = self.0;
+        let full_bytes = bits / 8;
+        let rem_bits = bits % 8;
+        out[..full_bytes].copy_from_slice(&target.0[..full_bytes]);
+        if rem_bits > 0 && full_bytes < 20 {
+            let mask = 0xffu8 << (8 - rem_bits);
+            out[full_bytes] = (target.0[full_bytes] & mask) | (out[full_bytes] & !mask);
+        }
+        Id(out)
+    }
+
     pub fn to_hex(&self) -> String {
         hex::encode(self.0)
     }
@@ -158,6 +176,24 @@ mod tests {
         let json = serde_json::to_string(&id).unwrap();
         let back: Id = serde_json::from_str(&json).unwrap();
         assert_eq!(id, back);
+    }
+
+    #[test]
+    fn with_prefix_from_copies_exact_bit_prefix() {
+        let base = Id([0xAA; 20]);
+        let target = Id([0x55; 20]);
+        assert_eq!(base.with_prefix_from(target, 0), base);
+        assert_eq!(base.with_prefix_from(target, 160), target);
+        let id4 = base.with_prefix_from(target, 4);
+        assert_eq!(id4.0[0], 0x5A);
+        assert_eq!(id4.0[1], 0xAA);
+        let id12 = base.with_prefix_from(target, 12);
+        assert_eq!(id12.0[0], 0x55);
+        assert_eq!(id12.0[1], 0x5A);
+        assert_eq!(id12.0[2], 0xAA);
+        let id16 = base.with_prefix_from(target, 16);
+        assert_eq!(&id16.0[..2], &[0x55, 0x55]);
+        assert_eq!(&id16.0[2..], &[0xAA; 18]);
     }
 
     #[test]
