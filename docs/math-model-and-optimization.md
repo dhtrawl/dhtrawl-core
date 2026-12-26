@@ -239,7 +239,7 @@ $$p(f) < \lambda_M(u_m)\cdot \bar{w}_{\text{peer}} \implies \text{停止尝试�
    - **Phase 4.1（`ff64fe2`，抗衰减修复）**：将主机内核 UDP 退避改为丢包率门限（`>= 25 & > 0.5%`，进程内 `raw_udp_drops > 0` 仍立即退避）、Revisit 池扩至 200k 价值感知双堆（60% 份额上限）并拆分非对称存活/死节点 IP 冷却（45m / 6h）；实测 120s ×2 升至 **`116.17 / 108.74 条/s`**，30 分钟创下 **`122.17 条/s`**（`219,920 unique`），**4 小时头对头实测跃升至 `95.73 条/s`（`1,378,592 unique`，`dup=0`，+43.6% vs Phase 4 `66.66/s`，逐小时 `112.1→97.3→96.4→77.1`，末 5 分钟 `64.68/s`，Kanban 平滑爬升 `103→578`，CPU 均值 `53.04%`，峰值 RSS `360.1 MiB`）**；
    - **Phase 4.2 → 4.2b（`e5774a1`、`5af6fa3`，细粒度补槽与存活冷却对齐）**：Frontier 补槽周期 `250ms → 100ms`、低水位 `find_node` 分级补给、`metadata_seen` 对齐 `16M / 0.5%`（`meta_rot=0`）；初版 `L_max=1000` 叠加 `45m` 冷却在 30m 创 **`124.82 条/s`**、前 2h 达 `119.8/110.0` 后，于第 4h 触发 `fq→0` 锯齿饥饿（`90.69 条/s`）。Phase 4.2b 将存活冷却改为 **`15m/1M`**（`dead_ips` 保持 `6h/4M`）并设 Kanban `L_max=800` + `fq>=25%` 护栏后，4 小时达到 **`98.36 条/s`（`1,416,380 unique`，`dup=0`）**；
    - **Phase 4.3（`c00cfff`，当前 `main` 4h 最佳纪录）**：引入低水位被动 `inbound_get_peers` 补给、Stage G `failed_peers` 前置过滤与自适应 $\tau_{\text{gp}}^*$（收敛至 `1025ms`）、Stage M 重试门槛收紧（$\le 10\%$ & `attempts<=3`）及大户 1-strike 宽限重访。30 分钟达 **`121.53 条/s`**（`218,779 unique`，`meta_ok/proc = 18.79%`）；**4 小时刷新全历史纪录至 `99.51 条/s`（`1,433,024 unique`，`dup=0`，7.76× v0.2.12，逐小时 `115.2→108.6→95.2→79.5`，末 30m `76.55/s`，末 5m `69.50/s` = Phase 4.2b `34.14/s` 的 2.04×）**，Stage G 前置过滤 **873 万**死 peer 使 `metadata_no_peers` 暴跌 **-99.44%**（`2.89M → 16.3k`）、`meta_ok/proc` 跃升 **+4.75 pp**（`13.18% → 17.93%`）、`gp_ok` 增长 **+18.3%**（`25.85M`），被动 `inbound_get_peers` 逆周期注入 **123 万**未见 hash（H4 单小时 +48.7 万），全程 `bp=0`、`hdrop=0`、`raw_drop=0`、`meta_rot=0`；**24h 超长跑待验证（pending validation）**。
-   - **Phase 5 实验分支（`feat/phase5-multi-id-passive-dht`，验证中 / pending validation）**：探索多分区虚拟 NodeID + 无锁批处理 Responder。5a（常开 16-bit）证实有效 `announce_peer` 可放大 **50×**（`1.9 → 97/s`）但 90s 即打满单核；5b/5c 引入闭环 `passive_promote` 温控与无锁批处理 Responder 后实现 **`q_drop=0`** 与更低 UDP 丢包（`1.30%` vs `1.45%`），但 5c 的 4h 实测（`95.24 条/s`）意外暴露出“对 `res_nodes` 按 XOR 距离重排会将 Sybil/失活节点排到前排导致 `gp_fail` 暴涨 +75.7%”的反直觉规律；Phase 5d 移除 XOR 重排后 30m `gp_fail` 立即回落（`24.3% → 17.2%`），4h 长测正在进行中（pending validation）。
+   - **Phase 5 实验分支（`feat/phase5-multi-id-passive-dht`，已归档证伪，未合入 `main`）**：探索多分区虚拟 NodeID + 无锁批处理 Responder。5a（常开 16-bit）证实有效 `announce_peer` 可放大 **50×**（`1.9 → 97/s`）但 90s 即打满单核；5b/5c 引入闭环 `passive_promote` 温控与无锁批处理 Responder 后实现 **`q_drop=0`** 与低内存（`363–391 MiB`），但 5c 的 4h 实测（`95.24 条/s`）暴露出 XOR 重排 `res_nodes` 导致 `gp_fail +75.7%` 的对抗性拓扑效应；5d 撤销 XOR 重排后 `gp_fail` 回落至 `15.0%`，但 4h 实测仅 **`86.01 条/s`（1,238,518 unique，-13.50/s vs Phase 4.3）**，严格证伪了“1 vCPU / `212 KiB rmem_max` 单 socket 与主动爬虫共用虚拟 NodeID”的正收益假设（净 ROI `-54:1`）。
 
 ---
 
@@ -290,21 +290,14 @@ $$n^* = \arg\max_{n \in \text{res\_nodes}} \; p_{\text{alive}}(n)\cdot \Delta d_
 
 - **严格对照证伪（Phase 5c vs Phase 4.3 & 5d）**：仅在 `get_peers_request` 中加入 `res_nodes.sort_unstable_by_key(|n| n.id.xor(&req.info_hash))`，即导致 4 小时 `get_peers_fail` 暴涨 **+75.7%**（`4.26M → 7.48M`，失败率从 `14.1%` 飙升至 `24.4%`），损失 `271 万` 次 `gp_ok`（同步切断了 `SampleFrontier` 的新节点补给），拖累 4h 均速从 `99.51` 跌至 `95.24 条/s`；Phase 5d 仅撤销该 XOR 重排后，120s/30m 的 `gp_fail` 失败率立即回落至 **`16.6%–17.2%`**。
 
-### 修订 6：分区虚拟 NodeID 的正反馈不稳定性与闭环温控律
+### 修订 6：单 Socket UDP 缓冲零和 ROI 定律（分区虚拟 NodeID 证伪与边界）
 
-在单 UDP 端口上使用 $k$-bit 分区虚拟 NodeID（`id = base_id.with_prefix_from(target, k)`，$k=16$ 即 65,536 个确定性分区）可打破单 ID 覆盖极限，但会引入**路由表自激正反馈**：外发查询与分区回包使本机被数十万远端节点写入深层 k-bucket，90 秒内即可将有效 `announce_peer` 放大 **50×**（`1.9 → 97/s`），但同时把入站总 QPS 推破 `1,000+/s`，导致 1 vCPU 饱和（`97.5%`）并引发 `query_queue_dropped` 溢出（`12.9k–33.9k`）。
+在单 UDP 端口上使用 $k$-bit 分区虚拟 NodeID（`id = base_id.with_prefix_from(target, k)`，$k=16$ 即 65,536 个确定性分区）可打破单 ID 覆盖极限，但会引入**路由表自激正反馈**与**单核内核 UDP 接收缓冲零和竞争**：
 
-稳定运行需同时满足**执行面去锁化**与**慢控制面滞回温控**：
+1. **执行面无锁批处理（独立正收益）**：单任务 `recv_many(32)` + `try_send_to` 快路径 Responder、原始 IP 字节单轮 SHA-256 token、以及 `KTable::put_hash` 满表 1/16 降频写入，实测在 `1,106 万` 入站 `get_peers`（2.44× Phase 4.3）下依然保持 **`query_queue_dropped = 0`** 且峰值 RSS 下降 `35 MiB`（`398.0 → 363.1 MiB`）；
+2. **闭环温控开关 $u_{\text{virt}}(t) \in \{0, 1\}$**（每 5s 更新）虽可将入站流量压回单核安全区，但 **Phase 5d 4h 实测严格证伪了其在单 socket 下的净收益**：
 
-1. **执行面无锁批处理**：单任务 `recv_many(32)` + `try_send_to` 快路径 Responder、原始 IP 字节单轮 SHA-256 token、以及 `KTable::put_hash` 满表 1/16 降频写入，实测在 `810 万` 入站 `get_peers`（1.79× Phase 4.3）下实现 **`query_queue_dropped = 0`** 且内核 UDP 丢包率反降（`1.30%` vs `1.45%`）；
-2. **闭环温控开关 $u_{\text{virt}}(t) \in \{0, 1\}$**（每 5s 更新）：利用远端路由表 15–30 分钟的自然记忆效应，以占空比脉冲将入站流量锚定在 1 vCPU 甜点区间内：
+$$\text{ROI}_{\text{virt}} = \frac{\Delta \Theta_{\text{passive}}}{\Delta \Theta_{\text{active\_lost}}} = \frac{+0.25\text{ /s}}{-13.50\text{ /s}} \approx \mathbf{-54 : 1}$$
 
-$$
-u_{\text{virt}} \leftarrow \begin{cases}
-1 & u_{\text{virt}}=0 \land \text{CPU} \le 74\% \land u_h < 0.20 \land u_m < 0.25 \land \lambda_{\text{in}} < \lambda_{\text{on}} \land \Delta q_{\text{drop}}=0 \land \neg\text{udp\_overloaded} \\
-0 & u_{\text{virt}}=1 \land \bigl(\text{CPU} > 80\% \lor u_h > 0.45 \lor u_m > 0.50 \lor \lambda_{\text{in}} > \lambda_{\text{off}} \lor \Delta q_{\text{drop}}>0 \lor \text{udp\_overloaded}\bigr) \\
-u_{\text{virt}} & \text{滞回保持}
-\end{cases}
-$$
-
-（Phase 5d 的完整 4h 闭环温控增益目前正在 `bench-host` 实测中，结论待验证 / pending validation。）
+- **机理量化（Phase 5d 4h `86.01/s` vs Phase 4.3 `99.51/s`）**：仅 `7/238` 窗口脉冲开启虚拟 ID，即招来 **`+760 万` 额外入站 UDP 包**（`in_gp` `4.53M → 11.06M`、`valid_ann` `27.7k → 144.9k`）；在主机 `rmem_max = 212 KiB` 的单 UDP socket 上，这把内核 `udp_rcvbuf_errors` 推高 **`+41%`**（`568k → 802k`），反复触发 Kanban 丢包率护栏将 H2–H3 主动 BEP-51 并发 `Ls` **腰斩**（`306→153`、`663→290`），净损失 **`-170 万` 主动新 hash（`-194,506` 条种子）**，而 `14.5 万` 条有效 `announce_peer` 仅多产出 `+3,549` 条直连种子（`+0.25/s`）。
+- **工程边界结论**：在 `rmem_max` 受限的单核单端口机器上，**主动 BEP-51 爬虫与虚拟 ID 被动监听存在强负耦合（UDP 缓冲零和）**；分区虚拟 ID 仅应部署在**独立 UDP 端口 / 独立多核被动监听节点**上，不可与主动采样共享同一内核接收队列。
