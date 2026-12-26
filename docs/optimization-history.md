@@ -224,7 +224,21 @@
 - **Phase 4.2b 根治修复（`5af6fa3`）**：将存活节点弹出冷却 `DEFAULT_VISITED_IP_ROTATION` 从 `45m/2M` 缩至 **`15m/1M`**（死节点 `dead_ips` 仍保持 `6h/4M` 封禁不变），并将 Kanban 收敛至 `L_max=800` 且增加 `frontier_util >= 25%` 扩容门控；
   - **120s ×2**：**100.04 / 107.57 条/s**（12,018 / 12,917 unique，`sample_ok` 56.8%/58.5%，峰值 RSS 242.8/248.0 MiB）；
   - **30 分钟（1800s）**：**118.96 条/s（214,150 unique，5.38× `22.12` 门槛，`sample_hashes_new=2,283,516` @ 81.3% 新颖度）**；
-  - **4 小时（14400s）**：**98.36 条/s（1,416,380 unique，dup=0，新最佳 4h 基线，+2.75% vs Phase 4.1 95.73，+47.6% vs Phase 4 66.66，7.67× v0.2.12）**，逐小时 `118.23→110.56→92.46→72.51`（彻底消除第 4h 断崖，较 Phase 4.2 第 4h 抬升 +71.7%），累计新 hash 达 **12.30M**，`rev_q` 平滑增长至 `151,267/200k`（`rev_drop=85`），`meta_rot=0`、`ig_rot=0`、`raw_drop=0`、`hdrop=0`、`peer_busy=0`，CPU 均值 60.49% / 窗峰 90.22%，峰值 RSS 387.1 MiB。紧凑数据：`docs/data/phase42b-4h.json`；24h 超长跑待验证（pending validation）。
+  - **4 小时（14400s）**：**98.36 条/s（1,416,380 unique，dup=0，+2.75% vs Phase 4.1 95.73，+47.6% vs Phase 4 66.66，7.67× v0.2.12）**，逐小时 `118.23→110.56→92.46→72.51`（彻底消除第 4h 断崖，较 Phase 4.2 第 4h 抬升 +71.7%），累计新 hash 达 **12.30M**，`rev_q` 平滑增长至 `151,267/200k`（`rev_drop=85`），`meta_rot=0`、`ig_rot=0`、`raw_drop=0`、`hdrop=0`、`peer_busy=0`，CPU 均值 60.49% / 窗峰 90.22%，峰值 RSS 387.1 MiB。紧凑数据：`docs/data/phase42b-4h.json`。
+
+### Phase 4.3（`c00cfff`）：被动 `get_peers` 旁听补给 + Stage G 净化与自适应超时 + 大户宽限重访
+
+针对 Phase 4.2b 4 小时法医日志暴露出的 4 项结构损耗（4.56M 入站 `get_peers` 被直接丢弃、2.89M `metadata_no_peers` 空转占坑、5.56M 低回报重试仅赢 2.16%、3.24M Stage G 跑满 2s 超时、以及第 3–4 小时 67.9% 的 `0-new` 抽样误杀高存量大户节点），实施 5 项协同优化：
+
+- **低水位被动 `inbound_get_peers` 补给（`responder.rs` + `crawler.rs`）**：非阻塞旁听入站 `Q_GET_PEERS` info_hash，仅在 `hash_queue < hash_low/2` 且 `metadata_queue < metadata_low/2` 时向最近 KTable 节点（排除请求来源 `ev.from`）发起 `get_peers`，实现零 Stage S 成本的逆周期补给；
+- **Stage G 死 peer 前置过滤 + 立即 depth-1 下探（`crawler.rs`）**：在 `get_peers_request` 阶段先用 `failed_peers` 过滤并去重，若 depth-0 返回的 peer 全部已死，不再写入 `metadata_seen` 或空占 `metadata_tx`，而是直接触发 depth-1 更近节点下探；
+- **Stage G 自适应 Renewal-Reward 超时（`control.rs` + `crawler.rs`）**：基于 `get_peers_rtt` 直方图实时求解最优超时 $\tau_{\text{gp}}^* \in [800\text{ms}, 2000\text{ms}]$；
+- **Stage M 重试门槛收紧（`control.rs` + `crawler.rs`）**：将 `alt_nodes` 兜底重试门槛收紧至 `meta_util <= 0.10 && hash_util <= 0.10 && peers_attempted <= 3`；
+- **大户 1-strike 宽限重访（`control.rs` + `frontier.rs` + `crawler.rs`）**：在 `FrontierNode` / `RevisitRecord` 追踪 `zero_streak`，对 `num >= 200` 且首次遇到 `0 new` 的确认大户按保守 Laplace 收缩 `0.5/(m+2)` 计算预期收益，仍须通过 `revisit_opportunity_gate` 方可重排；
+- **实测（远端 1 vCPU / Debian 13，123/123 单测通过）**：
+  - **120s ×2**：**101.36 / 107.51 条/s**（12,185 / 12,919 unique，`meta_ok/proc` 从 13.5% 跃升至 **18.00% / 18.02%**，`no_peers` 从 ~25k 降至 350 / 419，$\tau_{\text{gp}}^*$ 收敛至 1052ms）；
+  - **30 分钟（1800s）**：**121.53 条/s（218,779 unique，dup=0，+2.16% vs Phase 4.2b 118.96，5.49× `b57dc31` 22.12 门槛）**，5 分钟分桶 `110.5→124.2→121.2→125.0→124.6→122.8`，`meta_ok/proc` 升至 **18.79%**（+4.51pp），`no_peers` 暴跌 **-98.2%**（373k → 6,681），`retries` 降 **-65.4%**，`gp_ok` 增 **+6.7%**，$\tau_{\text{gp}}^* = 1025\text{ms}$；
+  - **4 小时（14400s）**：**99.51 条/s（1,433,024 unique，dup=0，新最佳 4h 基线，+1.17% vs Phase 4.2b 98.36，+3.95% vs Phase 4.1 95.73，+49.3% vs Phase 4 66.66，7.76× v0.2.12）**，逐小时 `115.20→108.56→95.17→79.45`（第 4 小时 **+9.6%**，末 30 分钟 **76.55 vs 66.13**，末 5 分钟 **69.50 vs 34.14 = 2.04×**，末段 `fq` 保持 `1,273/1,578` 无塌陷）；被动 `inbound_get_peers_enqueued` 累计 **1,231,354**（`H1 141k → H2 +215k → H3 +389k → H4 +487k` 逆周期放大），Stage G 前置过滤 **8.73M** 死 peer 使 `metadata_no_peers` 暴跌 **-99.44%**（2.89M → 16,257）、`meta_ok/proc` 升至 **17.93%**（+4.75pp）、`gp_ok` 增 **+18.3%**（25.85M），`whale_grace` 在低新颖度后期自动触发 **1,433** 次，全程 **`bp=0`、`hdrop=0`、`raw_drop=0`、`meta_rot=0`、`ig_rot=0`**，CPU 均值 61.53% / 窗峰 90.29%，峰值 RSS 398.0 MiB。紧凑数据：`docs/data/phase43-4h.json`；24h 超长跑待验证（pending validation）。
 
 ## 无效与回退方向
 

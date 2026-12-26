@@ -32,6 +32,8 @@ pub struct FrontierNode {
     pub ready_at: Instant,
     /// Low-dimensional context bucket `(source, family, 3-bit ID prefix)` for Bandit scheduling.
     pub context_bucket: u8,
+    /// Consecutive zero-new BEP-51 revisit draws (used for 1-strike whale grace).
+    pub zero_streak: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +43,7 @@ struct RevisitRecord {
     id: Id,
     addr: SocketAddr,
     context_bucket: u8,
+    zero_streak: u8,
 }
 
 struct IpBloom {
@@ -298,6 +301,7 @@ impl FrontierInner {
             is_revisit: true,
             ready_at: entry.next_sample_at,
             context_bucket: entry.context_bucket,
+            zero_streak: entry.zero_streak,
         })
     }
 }
@@ -654,6 +658,7 @@ impl SampleFrontier {
                     is_revisit: false,
                     ready_at,
                     context_bucket: b_idx as u8,
+                    zero_streak: 0,
                 });
                 fresh += 1;
             }
@@ -685,6 +690,7 @@ impl SampleFrontier {
                     is_revisit: false,
                     ready_at,
                     context_bucket: bucket,
+                    zero_streak: 0,
                 });
                 fresh += 1;
             }
@@ -733,6 +739,18 @@ impl SampleFrontier {
         context_bucket: u8,
         expected_yield: f64,
     ) -> bool {
+        self.schedule_revisit_scored_with_streak(id, addr, delay, context_bucket, expected_yield, 0)
+    }
+
+    pub fn schedule_revisit_scored_with_streak(
+        &self,
+        id: Id,
+        addr: SocketAddr,
+        delay: Duration,
+        context_bucket: u8,
+        expected_yield: f64,
+        zero_streak: u8,
+    ) -> bool {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.max_revisit == 0 {
             return false;
@@ -771,6 +789,7 @@ impl SampleFrontier {
                 id,
                 addr,
                 context_bucket,
+                zero_streak,
             },
         );
         inner.revisit_by_time.push(Reverse((next_sample_at, seq)));
