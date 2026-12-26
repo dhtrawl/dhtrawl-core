@@ -48,7 +48,10 @@
 | 2026-12-25 | `e5774a1` (Phase 4.2 细粒度补槽与高上限) | 4h | 同上（14400s，`--report-interval-secs 60 --windows-jsonl`，238 窗口；`cpu_avg=55.93%` / 峰 83.61%，`rss=356.1` / 峰 377.8 MiB，`ktable=2,048/1,249`，`sample_ok=2,901,785` / `fail=5,026,420`，`new=11,398,462` / `ign=37,401,810`，`gp_ok=20,241,811`，`meta_ok=1,305,901/9,926,287`，`meta_rot=0`，`bp=1`，原始 `/var/tmp/bench_rm7_p42_4h*.json*`） | **90.69**（1,305,901 unique，dup=0；逐小时 119.8→110.0→91.2→42.2，末 5m 18.64） | **superseded（前 2h 大幅领先，但 `L_max=1000` 过快抽干存活池并撞上 45m `visited_ips` 轮换锯齿饥饿，`fq→0`，由 Phase 4.2b 修复）** |
 | 2026-12-25 | `5af6fa3` (Phase 4.2b 15m 存活冷却 + `fq` 护栏) | 120s ×2 | 同上（`visited_ips` 15m/1M + `dead_ips` 6h/4M + Kanban `L_max=800` & `fq>=25%` 扩容门控；`cpu_avg=81.55% / 77.04%`，`cpu_peak=85.79% / 79.26%`，`rss_peak=242.8 / 248.0 MiB`，`ktable=2,048/1,068` & `2,048/796`，`sample_ok=11,698 / 12,298` (56.8%/58.5%)，`new=155,375 / 169,723`，`ign=11,468 / 11,185`，`gp_ok=236,509 / 251,649`，`bp=0`，`raw_drop=0`，`rev_drop=0`，原始 `/var/tmp/bench_rm8_p42b_120_r{1,2}*.json*`） | **100.04**（12,018） / **107.57**（12,917） | kept（连续两次达标，峰值 RSS 降 16 MiB） |
 | 2026-12-25 | `5af6fa3` (Phase 4.2b 15m 存活冷却 + `fq` 护栏) | 30min | 同上（1800s，`--report-interval-secs 30 --windows-jsonl`，59 窗口；`cpu_avg=76.73%` / 峰 86.93%，`rss=293.3` / 峰 295.2 MiB，`ktable=2,048/1,363`，`sample_ok=207,025` / `fail=158,188` (56.7%)，`new=2,283,516` / `ign=526,840` (81.3%)，`gp_ok=3,603,874`，`meta_ok=214,151/1,499,204`，`rev_q=130,723/200k`，`ip_rot=2`，`meta_rot=0`，`bp=0`，`hdrop=0`，`raw_drop=0`，原始 `/var/tmp/bench_rm8_p42b_1800*.json*`） | **118.96**（214,150 unique，dup=0；5 分钟分桶 109.0→122.4→122.4→123.3→119.5→119.0） | kept（5.38× `b57dc31` 22.12 门槛，`sample_hashes_new` 与新颖度均创 30m 新高） |
-| 2026-12-25 | `5af6fa3` (Phase 4.2b 15m 存活冷却 + `fq` 护栏) | 4h | 同上（14400s，`--report-interval-secs 60 --windows-jsonl`，238 窗口；`cpu_avg=60.49%` / 窗峰 90.22%，`rss=365.1` / 峰 387.1 MiB，`ktable=2,048/1,302`，`sample_ok=3,935,450` / `fail=4,809,604` (45.0%)，`new=12,299,723` / `ign=54,781,432`，`gp_ok=21,845,245`，`meta_ok=1,416,380/10,743,893`，`rev_sched=1,174,147`，`rev_pop=1,022,880`，`rev_drop=85`，`rev_q=151,267/200k`，`kanban` 106→652，`ip_rot=16`，`ig_rot=0`，`meta_rot=0`，`bp=2`，`hdrop=0`，`peer_busy=0`，`raw_drop=0`，`udp_err=393,971 / 35.43M pkts` (1.11%)，原始 `/var/tmp/bench_rm8_p42b_4h*.json*`，紧凑时序 `docs/data/phase42b-4h.json`） | **98.36**（1,416,380 unique，dup=0；逐小时 118.2→110.6→92.5→72.5，末 5m 35.65） | **kept（新最佳 4h 基线，+2.75% vs Phase 4.1 95.73，+47.6% vs Phase 4 66.66，7.67× v0.2.12；24h 待验证）** |
+| 2026-12-25 | `5af6fa3` (Phase 4.2b 15m 存活冷却 + `fq` 护栏) | 4h | 同上（14400s，`--report-interval-secs 60 --windows-jsonl`，238 窗口；`cpu_avg=60.49%` / 窗峰 90.22%，`rss=365.1` / 峰 387.1 MiB，`ktable=2,048/1,302`，`sample_ok=3,935,450` / `fail=4,809,604` (45.0%)，`new=12,299,723` / `ign=54,781,432`，`gp_ok=21,845,245`，`meta_ok=1,416,380/10,743,893`，`rev_sched=1,174,147`，`rev_pop=1,022,880`，`rev_drop=85`，`rev_q=151,267/200k`，`kanban` 106→652，`ip_rot=16`，`ig_rot=0`，`meta_rot=0`，`bp=2`，`hdrop=0`，`peer_busy=0`，`raw_drop=0`，`udp_err=393,971 / 35.43M pkts` (1.11%)，原始 `/var/tmp/bench_rm8_p42b_4h*.json*`，紧凑时序 `docs/data/phase42b-4h.json`） | **98.36**（1,416,380 unique，dup=0；逐小时 118.2→110.6→92.5→72.5，末 5m 34.14） | kept（+2.75% vs Phase 4.1 95.73，+47.6% vs Phase 4 66.66，7.67× v0.2.12） |
+| 2026-12-25 | `c00cfff` (Phase 4.3 被动 `get_peers` + Stage G 净化) | 120s ×2 | 同上（低水位被动 `inbound_get_peers` 补位 + Stage G `failed_peers` 前置过滤立即 depth-1 下探 + 自适应 $\tau_{\text{gp}}^*$ + Stage M 重试收紧 `<=10%` + 大户 1-strike 宽限重访；`cpu_avg=82.58% / 82.79%`，`cpu_peak=87.39% / 91.85%`，`rss_peak=259.0 / 248.1 MiB`，`meta_ok/proc=18.00% / 18.02%`，`no_peers=350 / 419`，`dead_pre_filt=115.5k / 116.7k`，`in_gp_enq=14,732 / 6,017`，`tau_gp=1052ms`，`hdrop=0`，`raw_drop=0`，原始 `/var/tmp/bench_rm9_p43_120_r{1,2}*.json*`） | **101.36**（12,185） / **107.51**（12,919） | kept（连续两次达标，`meta_ok/proc` 从 13.5% 跃升至 18.0%） |
+| 2026-12-25 | `c00cfff` (Phase 4.3 被动 `get_peers` + Stage G 净化) | 30min | 同上（1800s，`--report-interval-secs 30 --windows-jsonl`，59 窗口；`cpu_avg=78.17%` / 窗峰 93.5%，`rss=292.9` / 峰 301.4 MiB，`ktable=2,048/1,190`，`sample_ok=211,318` / `fail=154,344` (57.8%)，`new=2,285,398` / `ign=566,621` (80.1%)，`gp_ok=3,844,899` (+6.7%)，`meta_ok=218,779/1,164,151` (**18.79%**)，`no_peers=6,681` (-98.2%，前置过滤 1.64M 死 peer)，`retries=147,790` (-65.4%)，`in_gp_enq=54,863`，`whale_grace=0`，`tau_gp=1025ms`，`rev_q=131,876/200k`，`ip_rot=2`，`meta_rot=0`，`ig_rot=0`，`bp=1`，`hdrop=0`，`raw_drop=0`，`udp_err=219,146` (4.22%)，原始 `/var/tmp/bench_rm9_p43_1800*.json*`） | **121.53**（218,779 unique，dup=0；5 分钟分桶 110.5→124.2→121.2→125.0→124.6→122.8） | kept（+2.16% vs Phase 4.2b 118.96，5.49× `b57dc31` 22.12 门槛） |
+| 2026-12-26 | `c00cfff` (Phase 4.3 被动 `get_peers` + Stage G 净化) | 4h | 同上（14400s，`--report-interval-secs 60 --windows-jsonl`，238 窗口；`cpu_avg=61.53%` / 窗峰 90.29%，`rss=380.6` / 峰 398.0 MiB，`ktable=2,048/1,189`，`sample_ok=3,951,472` / `fail=4,481,243` (46.9%)，`new=12,481,516` / `ign=54,222,645` (18.7%)，`gp_ok=25,853,252` (+18.3%)，`meta_ok=1,433,024/7,991,932` (**17.93%**，+4.75pp)，`no_peers=16,257` (-99.44%，前置过滤 **8.73M** 死 peer)，`retries=3,805,331` (-31.6%)，`in_gp_enq=1,231,354`（H1 141k→H4 +487k），`whale_grace=1,433`，`tau_gp=1025ms`，`rev_q=167,610/200k`，末 30m `fq=1,273/1,578`，`kanban` 100→800，`ip_rot=16`，`ig_rot=0`，`meta_rot=0`，`bp=0`，`hdrop=0`，`raw_drop=0`，`udp_err=567,963` (1.45%)，原始 `/var/tmp/bench_rm9_p43_4h*.json*`，紧凑时序 `docs/data/phase43-4h.json`） | **99.51**（1,433,024 unique，dup=0；逐小时 115.2→108.6→95.2→79.5，末 30m **76.55**，末 5m **69.50**） | **kept（新最佳 4h 基线，+1.17% vs Phase 4.2b 98.36，H4 +9.6%，末 5m 2.04×，7.76× v0.2.12；24h 待验证）** |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 
@@ -411,11 +414,19 @@
     '46.66 Phase 2 Frontier 30min',
     '54.92 Phase 2.5 30min',
     '50.91 Phase 2.5 4h',
-    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)'
+    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)',
+    '117.95 Phase 4 30min',
+    '66.66 Phase 4 4h',
+    '122.17 Phase 4.1 30min',
+    '95.73 Phase 4.1 4h',
+    '124.82 Phase 4.2 30min',
+    '98.36 Phase 4.2b 4h',
+    '121.53 Phase 4.3 30min',
+    '99.51 Phase 4.3 4h'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17, 95.73, 124.82, 98.36, 121.53, 99.51],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
