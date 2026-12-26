@@ -114,12 +114,12 @@ $$\nu(M_t) = \nu_\infty + (1 - \nu_\infty)\left(1 + \frac{M_t}{\kappa}\right)^{-
 
 #### 2. Structural Fluid Balance & Kanban Law
 - **Structural balance**: Align `requester.semaphore` to `160*scaling` (1,600) to serve 850 `metadata_workers` under staggered hedging without internal queuing, and scale `get_peers_workers` to `140*scaling` (1,400, sharing the single UDP socket with zero extra FDs) to absorb uncorked Stage S supply.
-- **Dynamic Kanban controller** (updates `sample` target $L_S \in [100, 600]$ every 5s):
+- **Dynamic Kanban controller** (updates `sample` target $L_S \in [100, 800]$ every 5s; Phase 4.1 upgraded kernel UDP backoff to a drop-rate guardrail $\text{udp\_overloaded} \equiv (\Delta\text{raw\_drop} > 0) \lor (\Delta\text{rcvbuf} \ge 25 \land \frac{\Delta\text{rcvbuf}}{\Delta\text{pkts}} > 0.5\%)$, and Phase 4.2b added a fresh-frontier supply gate $u_F \ge 0.25$ to prevent boom-bust over-draining):
 
 $$
 L_S \leftarrow \begin{cases}
-\min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land \text{CPU} \le 78\% \land \Delta\text{udp\_drop}=0 \land I_S \ge 0.75\,L_S \\
-\max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \Delta\text{udp\_drop} > 0 \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
+\min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land u_F \ge 0.25 \land \text{CPU} \le 78\% \land \neg\text{udp\_overloaded} \land I_S \ge 0.50\,L_S \\
+\max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \text{udp\_overloaded} \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
 L_S & \text{deadband hold}
 \end{cases}
 $$
@@ -197,13 +197,13 @@ Replace simultaneous 4-way TCP launches at $t=0$ with initial width $K_0 \in \{1
 
 | Layer / Component | Core Formula / Parameters | Source Location | A/B CLI Flags |
 |---|---|---|---|
-| **Layer 0**: Kanban sample concurrency | $L_S \in [100, 600]$, 5s tick, CPU/UDP/queue guardrails | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`KanbanSampleController`), [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-kanban-sample` |
-| **Layer 0**: Three-stage fluid balance | `requester=1600`, `get_peers_workers=1400` | [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`Crawler::bind`, `spawn_get_peers_workers`) | `--scaling-factor` |
-| **Layer 1**: Renewal-Reward optimal timeout | $h_f(\tau_f^*)=\Phi_f(\tau_f^*)$, 15s histogram solve, $[768, 2500]\text{ ms}$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`AdaptiveSampleTimeout`, `solve_optimal_timeout_ms`), [observation.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/observation.rs) | `--no-adaptive-sample-timeout`, `--frontier-sample-timeout-v6-ms` |
-| **Layer 2**: 32-bucket age-gated Ring-LIFO | 5s eviction age + pop-time `visited_ips` | [frontier.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/frontier.rs) (`SampleFrontier`) | `--frontier-fifo`, `--frontier-queue-cap` |
+| **Layer 0**: Kanban sample concurrency | $L_S \in [100, 800]$, 5s tick, UDP drop-rate guardrail + $u_F \ge 0.25$ supply gate | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`KanbanSampleController`), [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-kanban-sample` |
+| **Layer 0**: Three-stage fluid balance + low-water `find_node` | `requester=1600`, `get_peers_workers=1400`, `100ms` pacing, tiered `48/96/s` refill | [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`Crawler::bind`, `find_node_loop`) | `--scaling-factor` |
+| **Layer 1**: Dual-stage Renewal-Reward timeout | Stage S $[768, 2500]\text{ ms}$ (converges `769ms`) + Stage G $[800, 2000]\text{ ms}$ (converges `1025ms`) | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`AdaptiveSampleTimeout`, `solve_optimal_timeout_ms`) | `--no-adaptive-sample-timeout`, `--get-peers-timeout-ms` |
+| **Layer 2**: 32-bucket Ring-LIFO + asymmetric IP cooldown + 200k dual-heap revisit | 5s eviction age, `visited_ips` `15m/1M` vs `dead_ips` `6h/4M`, 60% revisit share cap | [frontier.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/frontier.rs) (`SampleFrontier`) | `--frontier-fifo`, `--frontier-queue-cap` |
 | **Layer 2**: 32-bucket Knapsack-Bandit + P4 credit | $\gamma=0.995$, $\beta=1.0$, 5% floor, $B_{\text{verified}}=10.0$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`BanditScheduler`), [observation.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/observation.rs) (`SourceObservations::success`) | `--no-bandit` |
-| **Layer 2**: Revisit opportunity-cost gate | $\text{revisit\_yield} \ge 0.85\,\Phi_{\text{fresh}}$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`should_schedule_revisit`), [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-revisit-gate` |
-| **Layer 3**: Staggered hedging + optimal stopping + bounded scrape | $K_0=1\text{–}2 \to K_{\max}=2\text{–}4$, $\delta_h=200\text{ ms}$, $f_{\max}\in\{3,6,10\}$, 800ms scrape cap | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`metadata_race_plan`), [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`fetch_metadata_request`) | `--no-metadata-adaptive-race`, `--no-scrape` |
+| **Layer 2**: Revisit opportunity gate + 1-strike whale grace | $\text{revisit\_yield} \ge 0.85\,\Phi_{\text{fresh}}$; confirmed whales ($N\ge 200$) get $0.5/(m+2)$ 1-strike grace | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`revisit_expected_yield_with_grace`), [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-revisit-gate` |
+| **Layer 3**: Stage G dead-peer prefilter + passive `get_peers` + staggered hedging & stopping | Pre-filter `failed_peers` with immediate depth-1 fallthrough; low-water passive `get_peers`; $K_0=1\text{–}2 \to K_{\max}=2\text{–}4$, retry gate $\le 10\%$ & `attempts<=3` | [responder.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/protocol/dht/responder.rs), [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`metadata_race_plan`), [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-metadata-adaptive-race`, `--no-scrape` |
 
 ---
 
@@ -223,4 +223,74 @@ Validated on remote `bench-host` (`107.172.148.221`, 1 vCPU / Debian 13, `scalin
    - **30-minute (1800s)**: **`117.95 torrents/s`** (`212,319 unique`, `dup=0`, **5.33×** `b57dc31` 22.12 regression gate, **2.15×** Phase 2.5's 54.92), flat across all six 5-minute buckets (`114.3→121.6→115.4→119.9→121.9→112.8`), avg CPU 63.18% / peak 78.44%, peak RSS 273.0 MiB;
    - **4-hour (14400s)**: **`66.66 torrents/s`** (`959,927 unique`, `dup=0`, **+20.5%** vs Phase 3 Step 1's `55.31/s`, **5.20×** v0.2.12), hourly `102.8→59.1→54.7→50.8`, last 5m **`51.84 /s`** (+18.7% vs Phase 3 Step 1's `43.68/s`), avg CPU only **35.24%** (2.6× unique per CPU-second), peak RSS 312.3 MiB; as $\nu(M_t)$ declined, Kanban automatically scaled `sample` concurrency upward `100 → 130 → 170 → 210` as predicted by the fluid model;
    - **Phase 4.1 (`ff64fe2`, anti-decay fixes)**: Switched host kernel UDP backoff to a drop-rate guardrail (`>= 25 & > 0.5%`, retaining immediate backoff on process-local `raw_udp_drops > 0`), expanded the revisit pool to a 200k value-aware dual-heap (60% share cap), and split asymmetric alive/dead IP cooldowns (45m / 6h); live runs improved 120s ×2 to **`116.17 / 108.74 /s`**, set a new 30m record at **`122.17 /s`** (`219,920 unique`), and **surged 4h head-to-head throughput to `95.73 /s` (`1,378,592 unique`, `dup=0`, +43.6% vs Phase 4's `66.66/s`, hourly `112.1→97.3→96.4→77.1`, last 5m `64.68/s`, Kanban climbing `103→578`, avg CPU `53.04%`, peak RSS `360.1 MiB`)**;
-   - **Phase 4.2 → 4.2b (`e5774a1`, `5af6fa3`, fine pacing & alive-IP cooldown alignment)**: Shortened frontier refill ticks `250ms → 100ms`, added tiered low-water `find_node` refill, and aligned `metadata_seen` to `16M / 0.5%` (`meta_rot=0`); initial `L_max=1000` with `45m` cooldown hit a new 30m record (**`124.82 /s`**) and strong H1–H2 (`119.8/110.0`), but hit `fq→0` sawtooth starvation in H4 (`90.69 /s`). Phase 4.2b shortened alive-IP cooldown to **`15m/1M`** (retaining `dead_ips` at `6h/4M`) and gated Kanban (`L_max=800`, `fq>=25%`), setting a **new 4h record of `98.36 /s` (`1,416,380 unique`, `dup=0`, +2.75% vs Phase 4.1, +47.6% vs Phase 4, hourly `118.2→110.6→92.5→72.5`, `12.30M` distinct hashes)**; **24h long run remains pending validation**.
+   - **Phase 4.2 → 4.2b (`e5774a1`, `5af6fa3`, fine pacing & alive-IP cooldown alignment)**: Shortened frontier refill ticks `250ms → 100ms`, added tiered low-water `find_node` refill, and aligned `metadata_seen` to `16M / 0.5%` (`meta_rot=0`); initial `L_max=1000` with `45m` cooldown hit a new 30m record (**`124.82 /s`**) and strong H1–H2 (`119.8/110.0`), but hit `fq→0` sawtooth starvation in H4 (`90.69 /s`). Phase 4.2b shortened alive-IP cooldown to **`15m/1M`** (retaining `dead_ips` at `6h/4M`) and gated Kanban (`L_max=800`, `fq>=25%`), reaching **`98.36 /s` (`1,416,380 unique`, `dup=0`)** on 4h;
+   - **Phase 4.3 (`c00cfff`, current `main` all-time 4h record)**: Added low-water passive `inbound_get_peers` harvesting, Stage G `failed_peers` pre-filtering with adaptive $\tau_{\text{gp}}^*$ (converging to `1025ms`), tightened Stage M retries ($\le 10\%$ & `attempts<=3`), and 1-strike whale grace. Measured **`121.53 /s`** on 30m (`218,779 unique`, `meta_ok/proc = 18.79%`) and set a **new all-time 4h record of `99.51 /s` (`1,433,024 unique`, `dup=0`, 7.76× v0.2.12, hourly `115.2→108.6→95.2→79.5`, last 30m `76.55 /s`, last 5m `69.50 /s` = 2.04× Phase 4.2b's `34.14 /s`)**. Stage G pre-filtered **8.73M** dead peers, slashing `metadata_no_peers` **-99.44%** (`2.89M → 16.3k`), lifting `meta_ok/proc` **+4.75 pp** (`13.18% → 17.93%`), and boosting `gp_ok` **+18.3%** (`25.85M`), while counter-cyclical passive `inbound_get_peers` injected **1.23M** unseen hashes (`+487k` in H4 alone) with `bp=0`, `hdrop=0`, `raw_drop=0`, `meta_rot=0`; **24h long run remains pending validation**.
+   - **Phase 5 experimental branch (`feat/phase5-multi-id-passive-dht`, pending validation)**: Explores zone-partitioned virtual NodeIDs + lock-free batching Responder. Always-on 16-bit virtual IDs (5a) proved **50×** `announce_peer` amplification (`1.9 → 97/s`) but saturated 1 vCPU in 90s; 5b/5c added a closed-loop `passive_promote` thermostat and lock-free batching Responder, achieving **`q_drop=0`** and lower kernel UDP drop (`1.30%` vs `1.45%`), while 5c's 4h run (`95.24 /s`) uncovered the counter-intuitive adversarial-DHT penalty of XOR-sorting `res_nodes` (`+75.7%` `gp_fail`). Phase 5d reverted the XOR sort (restoring 30m `gp_fail` `24.3% → 17.2%`) and its 4h head-to-head run is currently underway (pending validation).
+
+---
+
+## 6. Empirical Model Refinements (v2: Six Boundary Laws & Counter-Intuitive Findings)
+
+Over 40+ hours of controlled head-to-head public-DHT experiments from Phase 4 through Phase 5d revealed **six physical boundary conditions and adversarial topology phenomena** absent from the original four-layer abstraction, elevating the framework to v2:
+
+### Refinement 1: Finite Alive-Pool Cooldown Stability Inequality (Eliminating Sawtooth Starvation)
+
+The original Layer 0 fluid bound implicitly assumed an unbounded supply of fresh BEP-51 nodes. Live measurements show reachable public-DHT BEP-51 nodes form a finite pool $N_{\text{alive}} \approx 3\times 10^5\text{–}5\times 10^5$ active IPs. For alive consumption rate $\mu_{S,\text{alive}}(L_S)$ and alive cooldown period $T_{\text{alive}}$, starvation-free steady state requires:
+
+$$\mu_{S,\text{alive}}(L_S)\cdot T_{\text{alive}} \lesssim N_{\text{alive}} \qquad \land \qquad T_{\text{dead}} \gg T_{\text{alive}}$$
+
+- **Empirical falsification (Phase 4.2 `e5774a1`)**: With $L_{\max}=1000$ and $T_{\text{alive}}=45\text{ min}$, the pool drained in 6–10 minutes and stalled for ~30 minutes waiting for discrete Bloom rotation (`fq → 0`), crashing Hour 4 to `42.2/s` (4h avg `90.69/s`).
+- **Stable solution (Phase 4.2b `5af6fa3`)**: Splitting into **asymmetric IP filters** ($T_{\text{alive}}=15\text{ min}/1\text{M}$ vs. $T_{\text{dead}}=6\text{ h}/4\text{M}$) plus Kanban $L_{\max}=800$ and fresh-supply gate $u_F \ge 0.25$ eliminated sawtooth oscillation and lifted Hour 4 **+71.7%** to `72.5/s`.
+
+### Refinement 2: Dual-Stage Renewal-Reward & Upstream Dead-Peer Pre-Filtering
+
+Layer 1 Theorem 1 ($h_f(\tau^*) = \Phi_f(\tau^*)$) applies symmetrically to **Stage G (`get_peers`)**. With response-time sub-distribution $F_{G,f}(t)$, optimal `get_peers` timeout satisfies:
+
+$$h_{G,f}(\tau_{G,f}^*) = \Phi_{G,f}(\tau_{G,f}^*) = \frac{F_{G,f}(\tau_{G,f}^*)}{\int_0^{\tau_{G,f}^*} (1 - F_{G,f}(t))\,dt + c_{G,\text{overhead}}}$$
+
+- **Empirical confirmation (Phase 4.3 `c00cfff`)**: The online solver converged $\tau_{\text{gp}}^*$ from fixed `2000ms` to **`1025ms`**, increasing 4h `get_peers_ok` throughput **+18.3%** (`21.85M → 25.85M`).
+- **Pre-filtering invariance**: Filtering `failed_peers` only inside Stage M wasted `2.89M` `metadata_no_peers` jobs in Phase 4.2b. Moving dead-peer filtering and deduplication upstream into Stage G turns all-dead depth-0 replies into immediate depth-1 lookups, stripping **8.73M** dead peers, slashing `metadata_no_peers` **-99.44%** (`2.89M → 16.3k`), and lifting Stage M conversion $q_M$ from `13.18%` to **`17.93%` (+36.0% relative)**.
+
+### Refinement 3: Dual-Source Counter-Cyclical Supply (Active Stock + Passive Real-Time Stream)
+
+Pure active BEP-51 crawling decays along $\nu(M_t)$ as cumulative seen mass $M_t$ grows. Upgrading Layer 0 to a **dual-source supply equation** couples active exploration with an exogenous real-time passive stream:
+
+$$\Lambda_{\text{supply}}(t) = \underbrace{\mu_{S,\text{ok}}(L_S,\tau_S)\,Y_S\,\nu(M_t)}_{\text{Active BEP-51 stock crawl (decays with } M_t\text{)}} + \underbrace{\mathbf{1}_{\text{starved}}(u_h, u_m)\Bigl(\lambda_{\text{ann}}(t)\,\nu_{\text{ann}}(t) + \lambda_{\text{gp}}(t)\,\nu_{\text{gp}}(t)\Bigr)}_{\text{Passive inbound stream (exogenous churn floor, counter-cyclical)}}$$
+
+- **Counter-cyclical gain (Phase 4.3 `c00cfff`)**: Passive `inbound_get_peers` injected `1.23M` unseen hashes over 4h with strong counter-cyclical acceleration (`H1 141k → H2 +215k → H3 +389k → H4 +487k`, ~135/s free supply in H4), raising H4 to **`79.45/s`** and **doubling the final 5m rate** (`34.14 → 69.50/s`).
+- **Strict starvation gating (Phase 5b → 5c)**: Because passive `get_peers` requires DHT hops from a 2k KTable and single-peer `announce_peer` hits ~85% NATted home clients (~11.6% direct hit vs. 18.8% multi-peer active jobs), passive admission MUST be gated by $\mathbf{1}_{\text{starved}}$ (`hash_len < hash_low/8 && meta_len < metadata_low/8`) so it never dilutes Stage M or steals CPU during saturated Hour 1 (tightening this gate lifted 30m from `117.38` to `122.10/s` at `-4 pp` CPU).
+
+### Refinement 4: Low-Novelty Bayesian 1-Strike Whale Grace
+
+When late-run novelty falls to $\nu \approx 0.10$, a confirmed BEP-51 whale ($N \ge 200$, $m=8$) draws $k=0$ new hashes with binomial probability $(1-\nu)^m \approx 43\%$ purely from sampling noise. Replacing hard 0-new eviction with conservative Laplace shrinkage:
+
+$$\hat{\nu}_v = \begin{cases} \frac{k + 1}{m + 2} & k \ge 1 \\ \frac{0.5}{m + 2} & k = 0 \land \text{zero\_streak}=0 \land N \ge 200 \\ 0 & \text{otherwise} \end{cases}$$
+
+still gated by $\hat{\Phi}_{\text{rev}} \ge 0.85\,\Phi_{\text{fresh}}$, yields automatic regime switching: `0` triggers in the first 30m ($\Phi_{\text{fresh}} \approx 12\text{/s}$), self-activating `1,433` times in Hours 2–4 as $\Phi_{\text{fresh}} \to 1\text{/s}$ to sustain `revisit_queue = 167.6k/200k`.
+
+### Refinement 5: Adversarial DHT Topology — Liveness-First Beats Geometric XOR-Sorting
+
+Ideal Kademlia assumes uniformly live, honest peers, where sorting `res_nodes` by $d_{\text{XOR}}(n.\text{id}, h) = n.\text{id} \oplus h$ minimizes hop distance. On the live public DHT, however, Sybil nodes, honeypots, and stale crawlers deliberately occupy the closest XOR prefixes of popular hashes, while honest routers (e.g. libtorrent) return `res_nodes` ordered by **recent liveness**. True expected progress per hop is **liveness-weighted**:
+
+$$n^* = \arg\max_{n \in \text{res\_nodes}} \; p_{\text{alive}}(n)\cdot \Delta d_{\text{XOR}}(n, h) \;\;\neq\;\; \arg\min_{n} \; d_{\text{XOR}}(n, h)$$
+
+- **Controlled falsification (Phase 5c vs. Phase 4.3 & 5d)**: Adding `res_nodes.sort_unstable_by_key(|n| n.id.xor(&req.info_hash))` alone inflated 4h `get_peers_fail` by **+75.7%** (`4.26M → 7.48M`, `14.1% → 24.4%` failure rate), forfeiting `2.71M` `gp_ok` replies (and their downstream `SampleFrontier` node discoveries) and dropping 4h throughput from `99.51` to `95.24/s`. Reverting *only* the XOR sort in Phase 5d immediately restored `gp_fail` to **`16.6%–17.2%`**.
+
+### Refinement 6: Positive-Feedback Instability of Virtual NodeIDs & Closed-Loop Thermostat Control
+
+Presenting $k$-bit zone-partitioned virtual NodeIDs (`id = base_id.with_prefix_from(target, k)`, $k=16 \Rightarrow 65{,}536$ deterministic zones) breaks the single-ID coverage ceiling but introduces **self-reinforcing routing-table feedback**: outbound queries and zone-matched replies seed deep k-buckets across hundreds of thousands of remote peers, amplifying valid `announce_peer` **50×** (`1.9 → 97/s`) within 90s while driving inbound QPS above `1,000+/s`, saturating 1 vCPU (`97.5%`) and overflowing query queues (`q_drop = 12.9k–33.9k`).
+
+Stability requires decoupling the **execution plane** from **slow-timescale thermostat control**:
+
+1. **Lock-free batching execution plane**: A single `recv_many(32)` + `try_send_to` Responder task, single-pass raw-IP SHA-256 tokens, and 1/16 sampled `KTable::put_hash` writes eliminated query drops (**`q_drop = 0`**) and lowered kernel UDP drop (**`1.30%` vs. `1.45%`**) even under `8.10M` inbound `get_peers` (1.79× Phase 4.3);
+2. **Closed-loop duty-cycle thermostat $u_{\text{virt}}(t) \in \{0, 1\}$** (5s tick): Leveraging remote routing tables' 15–30 min memory, short recruitment pulses anchor inbound load inside the 1 vCPU sweet spot:
+
+$$
+u_{\text{virt}} \leftarrow \begin{cases}
+1 & u_{\text{virt}}=0 \land \text{CPU} \le 74\% \land u_h < 0.20 \land u_m < 0.25 \land \lambda_{\text{in}} < \lambda_{\text{on}} \land \Delta q_{\text{drop}}=0 \land \neg\text{udp\_overloaded} \\
+0 & u_{\text{virt}}=1 \land \bigl(\text{CPU} > 80\% \lor u_h > 0.45 \lor u_m > 0.50 \lor \lambda_{\text{in}} > \lambda_{\text{off}} \lor \Delta q_{\text{drop}}>0 \lor \text{udp\_overloaded}\bigr) \\
+u_{\text{virt}} & \text{hysteresis hold}
+\end{cases}
+$$
+
+(Full 4h net gain of Phase 5d's closed-loop thermostat is currently running on `bench-host` and remains pending validation.)

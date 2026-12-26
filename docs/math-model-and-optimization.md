@@ -120,12 +120,12 @@ $$\nu(M_t) = \nu_\infty + (1 - \nu_\infty)\left(1 + \frac{M_t}{\kappa}\right)^{-
 
 #### 2. 最优流体配平与 Kanban 控制律
 - **结构配平**：当 Stage M 与 Stage S 解封后，需按各阶段槽位吞吐比对齐工作池规模——`requester.semaphore` 扩容至 `160*scaling`（1,600）以匹配 850 个 `metadata_workers` 的交错对冲并发，共享单 UDP socket 的 `get_peers_workers` 扩容至 `140*scaling`（1,400）以承接上游新 hash 供给。
-- **动态 Kanban 控制律**（每 5s 更新 `sample` 并发目标 $L_S \in [L_{\min}, L_{\max}]=[100, 600]$）：
+- **动态 Kanban 控制律**（每 5s 更新 `sample` 并发目标 $L_S \in [L_{\min}, L_{\max}]=[100, 800]$；Phase 4.1 升级为主机内核 UDP 丢包率护栏 $\text{udp\_overloaded} \equiv (\Delta\text{raw\_drop} > 0) \lor (\Delta\text{rcvbuf} \ge 25 \land \frac{\Delta\text{rcvbuf}}{\Delta\text{pkts}} > 0.5\%)$，Phase 4.2b 增加新鲜队列供给门控 $u_F \ge 0.25$ 防止抽干存活池）：
 
 $$
 L_S \leftarrow \begin{cases}
-\min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land \text{CPU} \le 78\% \land \Delta\text{udp\_drop}=0 \land I_S \ge 0.75\,L_S \\
-\max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \Delta\text{udp\_drop} > 0 \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
+\min(L_{\max},\; L_S + \Delta_+) & u_h < 0.15 \land u_m < 0.25 \land u_F \ge 0.25 \land \text{CPU} \le 78\% \land \neg\text{udp\_overloaded} \land I_S \ge 0.50\,L_S \\
+\max(L_{\min},\; \lfloor 0.85\,L_S \rfloor) & \text{udp\_overloaded} \lor \text{CPU} > 85\% \lor u_h > 0.55 \lor u_m > 0.65 \\
 L_S & \text{死区保持}
 \end{cases}
 $$
@@ -211,13 +211,13 @@ $$p(f) < \lambda_M(u_m)\cdot \bar{w}_{\text{peer}} \implies \text{停止尝试�
 
 | 数学层 / 算法模块 | 核心公式 / 参数 | 源码位置 | 可选 A/B 开关 |
 |---|---|---|---|
-| **Layer 0**：Kanban 动态采样并发 | $L_S \in [100, 600]$，5s 周期，CPU/UDP/队列护栏 | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`KanbanSampleController`)、[crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-kanban-sample` |
-| **Layer 0**：三阶段流体并发配平 | `requester=1600`，`get_peers_workers=1400` | [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`Crawler::bind`, `spawn_get_peers_workers`) | `--scaling-factor` |
-| **Layer 1**：截断更新回报最优超时 | $h_f(\tau_f^*)=\Phi_f(\tau_f^*)$，15s 离散直方图求解，$[768, 2500]\text{ ms}$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`AdaptiveSampleTimeout`, `solve_optimal_timeout_ms`)、[observation.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/observation.rs) | `--no-adaptive-sample-timeout`、`--frontier-sample-timeout-v6-ms` |
-| **Layer 2**：32 桶年龄门控 Ring-LIFO | 5s 老化淘汰 + 弹出时写 `visited_ips` | [frontier.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/frontier.rs) (`SampleFrontier`) | `--frontier-fifo`、`--frontier-queue-cap` |
+| **Layer 0**：Kanban 动态采样并发 | $L_S \in [100, 800]$，5s 周期，UDP 丢包率护栏 + $u_F \ge 0.25$ 供给门控 | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`KanbanSampleController`)、[crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-kanban-sample` |
+| **Layer 0**：三阶段流体并发配平 + 低水位 `find_node` | `requester=1600`，`get_peers_workers=1400`，`100ms` 补槽，低水位 `48/96/s` 补给 | [crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`Crawler::bind`, `find_node_loop`) | `--scaling-factor` |
+| **Layer 1**：双阶段截断更新回报最优超时 | Stage S $[768, 2500]\text{ ms}$（收敛 `769ms`）+ Stage G $[800, 2000]\text{ ms}$（收敛 `1025ms`） | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`AdaptiveSampleTimeout`, `solve_optimal_timeout_ms`) | `--no-adaptive-sample-timeout`、`--get-peers-timeout-ms` |
+| **Layer 2**：32 桶 Ring-LIFO + 非对称 IP 冷却 + 200k 双堆 Revisit | 5s 老化淘汰、`visited_ips` `15m/1M` vs `dead_ips` `6h/4M`、60% 复采份额上限 | [frontier.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/frontier.rs) (`SampleFrontier`) | `--frontier-fifo`、`--frontier-queue-cap` |
 | **Layer 2**：32 桶 Knapsack-Bandit + P4 延迟归因 | $\gamma=0.995$，$\beta=1.0$，5% 探索，$B_{\text{verified}}=10.0$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`BanditScheduler`)、[observation.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/observation.rs) (`SourceObservations::success`) | `--no-bandit` |
-| **Layer 2**：Revisit 机会成本门槛 | $\text{revisit\_yield} \ge 0.85\,\Phi_{\text{fresh}}$ | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`should_schedule_revisit`)、[crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-revisit-gate` |
-| **Layer 3**：交错对冲 + 贝叶斯最优停止 + 有界 Scrape | $K_0=1\text{–}2 \to K_{\max}=2\text{–}4$，$\delta_h=200\text{ ms}$，$f_{\max}\in\{3,6,10\}$，Scrape 800ms 上限 | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`metadata_race_plan`)、[crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) (`fetch_metadata_request`) | `--no-metadata-adaptive-race`、`--no-scrape` |
+| **Layer 2**：Revisit 机会成本门槛 + 大户 1-Strike 宽限 | $\text{revisit\_yield} \ge 0.85\,\Phi_{\text{fresh}}$；确认大户（$N\ge 200$）首次 0-new 按 $0.5/(m+2)$ 宽限 | [control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`revisit_expected_yield_with_grace`)、[crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-revisit-gate` |
+| **Layer 3**：Stage G 死 Peer 前置滤波 + 被动 `get_peers` 补给 + 交错对冲与最优停止 | 前置过滤 `failed_peers` 立即 depth-1 下探；低水位旁听入站 `get_peers`；$K_0=1\text{–}2\to K_{\max}=2\text{–}4$，重试门槛 $\le 10\%$ & `attempts<=3` | [responder.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/protocol/dht/responder.rs)、[control.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/control.rs) (`metadata_race_plan`)、[crawler.rs](https://github.com/dhtrawl/dhtrawl-core/blob/main/src/dhtcrawler/crawler.rs) | `--no-metadata-adaptive-race`、`--no-scrape` |
 
 ---
 
@@ -237,4 +237,74 @@ $$p(f) < \lambda_M(u_m)\cdot \bar{w}_{\text{peer}} \implies \text{停止尝试�
    - **30 分钟（1800s）**：**`117.95 条/s`**（`212,319 unique`，`dup=0`，**5.33×** `b57dc31` 22.12 回归门槛，**2.15×** Phase 2.5 54.92），六个 5 分钟分桶全程无衰减（`114.3→121.6→115.4→119.9→121.9→112.8`），CPU 均值 63.18% / 峰 78.44%，峰值 RSS 273.0 MiB；
    - **4 小时（14400s）**：**`66.66 条/s`**（`959,927 unique`，`dup=0`，**+20.5%** vs Phase 3 Step 1 `55.31/s`，**5.20×** v0.2.12），逐小时 `102.8→59.1→54.7→50.8`，末 5 分钟 **`51.84 /s`**（+18.7% vs Phase 3 Step 1 `43.68/s`），CPU 均值仅 **35.24%**（单位 CPU 产出 2.6×），峰值 RSS 312.3 MiB；随物种耗尽 $\nu(M_t)$ 下降，Kanban 按理论预测自动将 `sample` 并发从 `100 → 130 → 170 → 210` 上移；
    - **Phase 4.1（`ff64fe2`，抗衰减修复）**：将主机内核 UDP 退避改为丢包率门限（`>= 25 & > 0.5%`，进程内 `raw_udp_drops > 0` 仍立即退避）、Revisit 池扩至 200k 价值感知双堆（60% 份额上限）并拆分非对称存活/死节点 IP 冷却（45m / 6h）；实测 120s ×2 升至 **`116.17 / 108.74 条/s`**，30 分钟创下 **`122.17 条/s`**（`219,920 unique`），**4 小时头对头实测跃升至 `95.73 条/s`（`1,378,592 unique`，`dup=0`，+43.6% vs Phase 4 `66.66/s`，逐小时 `112.1→97.3→96.4→77.1`，末 5 分钟 `64.68/s`，Kanban 平滑爬升 `103→578`，CPU 均值 `53.04%`，峰值 RSS `360.1 MiB`）**；
-   - **Phase 4.2 → 4.2b（`e5774a1`、`5af6fa3`，细粒度补槽与存活冷却对齐）**：Frontier 补槽周期 `250ms → 100ms`、低水位 `find_node` 分级补给、`metadata_seen` 对齐 `16M / 0.5%`（`meta_rot=0`）；初版 `L_max=1000` 叠加 `45m` 冷却在 30m 创 **`124.82 条/s`**、前 2h 达 `119.8/110.0` 后，于第 4h 触发 `fq→0` 锯齿饥饿（`90.69 条/s`）。Phase 4.2b 将存活冷却改为 **`15m/1M`**（`dead_ips` 保持 `6h/4M`）并设 Kanban `L_max=800` + `fq>=25%` 护栏后，**4 小时头对头实测创下 `98.36 条/s` 新纪录（`1,416,380 unique`，`dup=0`，+2.75% vs Phase 4.1，+47.6% vs Phase 4，逐小时 `118.2→110.6→92.5→72.5`，累计新 hash `12.30M`）**；**24h 超长跑待验证（pending validation）**。
+   - **Phase 4.2 → 4.2b（`e5774a1`、`5af6fa3`，细粒度补槽与存活冷却对齐）**：Frontier 补槽周期 `250ms → 100ms`、低水位 `find_node` 分级补给、`metadata_seen` 对齐 `16M / 0.5%`（`meta_rot=0`）；初版 `L_max=1000` 叠加 `45m` 冷却在 30m 创 **`124.82 条/s`**、前 2h 达 `119.8/110.0` 后，于第 4h 触发 `fq→0` 锯齿饥饿（`90.69 条/s`）。Phase 4.2b 将存活冷却改为 **`15m/1M`**（`dead_ips` 保持 `6h/4M`）并设 Kanban `L_max=800` + `fq>=25%` 护栏后，4 小时达到 **`98.36 条/s`（`1,416,380 unique`，`dup=0`）**；
+   - **Phase 4.3（`c00cfff`，当前 `main` 4h 最佳纪录）**：引入低水位被动 `inbound_get_peers` 补给、Stage G `failed_peers` 前置过滤与自适应 $\tau_{\text{gp}}^*$（收敛至 `1025ms`）、Stage M 重试门槛收紧（$\le 10\%$ & `attempts<=3`）及大户 1-strike 宽限重访。30 分钟达 **`121.53 条/s`**（`218,779 unique`，`meta_ok/proc = 18.79%`）；**4 小时刷新全历史纪录至 `99.51 条/s`（`1,433,024 unique`，`dup=0`，7.76× v0.2.12，逐小时 `115.2→108.6→95.2→79.5`，末 30m `76.55/s`，末 5m `69.50/s` = Phase 4.2b `34.14/s` 的 2.04×）**，Stage G 前置过滤 **873 万**死 peer 使 `metadata_no_peers` 暴跌 **-99.44%**（`2.89M → 16.3k`）、`meta_ok/proc` 跃升 **+4.75 pp**（`13.18% → 17.93%`）、`gp_ok` 增长 **+18.3%**（`25.85M`），被动 `inbound_get_peers` 逆周期注入 **123 万**未见 hash（H4 单小时 +48.7 万），全程 `bp=0`、`hdrop=0`、`raw_drop=0`、`meta_rot=0`；**24h 超长跑待验证（pending validation）**。
+   - **Phase 5 实验分支（`feat/phase5-multi-id-passive-dht`，验证中 / pending validation）**：探索多分区虚拟 NodeID + 无锁批处理 Responder。5a（常开 16-bit）证实有效 `announce_peer` 可放大 **50×**（`1.9 → 97/s`）但 90s 即打满单核；5b/5c 引入闭环 `passive_promote` 温控与无锁批处理 Responder 后实现 **`q_drop=0`** 与更低 UDP 丢包（`1.30%` vs `1.45%`），但 5c 的 4h 实测（`95.24 条/s`）意外暴露出“对 `res_nodes` 按 XOR 距离重排会将 Sybil/失活节点排到前排导致 `gp_fail` 暴涨 +75.7%”的反直觉规律；Phase 5d 移除 XOR 重排后 30m `gp_fail` 立即回落（`24.3% → 17.2%`），4h 长测正在进行中（pending validation）。
+
+---
+
+## 6. 实证经验驱动的数学模型修订（v2：六条工程边界与反直觉定理）
+
+经过 Phase 4 → 4.1 → 4.2 → 4.2b → 4.3 → 5d 共计超过 40 小时真实公网 DHT 对照实验，我们发现了原四层理论模型中 **6 处未显式刻画的真实物理边界与对抗性拓扑效应**，据此将数学模型完善至 v2 版本：
+
+### 修订 1：有限存活节点池的冷却稳定性不等式（消除锯齿饥饿）
+
+原 Layer 0 流体模型隐含“新鲜 BEP-51 节点无限供给”假设。公网实测表明，全球可直达的 BEP-51 存活节点池规模 $N_{\text{alive}}$ 为有限值（约 $3\times 10^5\text{–}5\times 10^5$ 活跃 IP）。设存活节点消耗速率为 $\mu_{S,\text{alive}}(L_S)$，去重冷却窗口为 $T_{\text{alive}}$，则无饥饿稳态的必要条件为：
+
+$$\mu_{S,\text{alive}}(L_S)\cdot T_{\text{alive}} \lesssim N_{\text{alive}} \qquad \land \qquad T_{\text{dead}} \gg T_{\text{alive}}$$
+
+- **反例证伪（Phase 4.2 `e5774a1`）**：当 $L_{\max}=1000$ 而 $T_{\text{alive}}=45\text{ min}$ 时，左式超过 $N_{\text{alive}}$，节点池在 6–10 分钟内被抽干，随后陷入长达 30 分钟的 `fq → 0` 离散轮换锯齿饥饿，导致第 4 小时暴跌至 `42.2/s`（整体回落至 `90.69/s`）。
+- **稳定解（Phase 4.2b `5af6fa3`）**：将 IP 冷却严格拆分为**非对称双过滤器**——存活 IP 冷却缩短至 $T_{\text{alive}}=15\text{ min}$（1M 容量）以匹配 $L_{\max}=800$ 的消耗率，死 IP 保持 $T_{\text{dead}}=6\text{ h}$（4M 容量）持续隔离防火墙/NAT 死节点，并在 Kanban 增容律加入新鲜供给护栏 $u_F \ge 0.25$，第 4 小时立即回升 **+71.7%** 至 `72.5/s`。
+
+### 修订 2：双阶段更新回报定理与 Stage G 死 Peer 前置滤波
+
+Layer 1 定理 1（$h_f(\tau^*) = \Phi_f(\tau^*)$）不仅适用于 Stage S，同样严格适用于 **Stage G（`get_peers`）**。记 Stage G 响应时间子分布为 $F_{G,f}(t)$，则最优 `get_peers` 超时同样满足：
+
+$$h_{G,f}(\tau_{G,f}^*) = \Phi_{G,f}(\tau_{G,f}^*) = \frac{F_{G,f}(\tau_{G,f}^*)}{\int_0^{\tau_{G,f}^*} (1 - F_{G,f}(t))\,dt + c_{G,\text{overhead}}}$$
+
+- **实测印证（Phase 4.3 `c00cfff`）**：在线求解器将 $\tau_{\text{gp}}^*$ 从固定 `2000ms` 收敛至 **`1025ms`**，使 4 小时 `get_peers_ok` 吞吐大增 **+18.3%**（`21.85M → 25.85M`）。
+- **前置滤波守恒**：若仅在 Stage M 过滤 `failed_peers`，全死 peer 集合会错误消耗 `metadata_seen` 与 Stage M worker 调度（Phase 4.2b 产生 `289.5 万` 次 `metadata_no_peers` 空转）；将死 peer 过滤与去重前移至 Stage G 内部后，全死 depth-0 响应直接转化为 depth-1 续查，4 小时前置拦截 **873 万**死 peer、`metadata_no_peers` 暴跌 **-99.44%**（`2.89M → 16.3k`）、Stage M 转化率 $q_M$ 从 `13.18%` 跃升至 **`17.93%`（+36.0% 相对提升）**。
+
+### 修订 3：双源逆周期供给方程（主动存量探索 + 被动实时流）
+
+纯主动 BEP-51 采样受限于全局存量物种耗尽曲线 $\nu(M_t)$，长跑 3–4 小时后必然出现下游饥饿。将 Layer 0 供给方程升级为**双源叠加模型**：
+
+$$\Lambda_{\text{supply}}(t) = \underbrace{\mu_{S,\text{ok}}(L_S,\tau_S)\,Y_S\,\nu(M_t)}_{\text{主动 BEP-51 存量采样（随 } M_t \text{ 衰减）}} + \underbrace{\mathbf{1}_{\text{starved}}(u_h, u_m)\Bigl(\lambda_{\text{ann}}(t)\,\nu_{\text{ann}}(t) + \lambda_{\text{gp}}(t)\,\nu_{\text{gp}}(t)\Bigr)}_{\text{被动入站实时流（外生新发底噪，逆周期放大）}}$$
+
+- **逆周期效应实证（Phase 4.3 `c00cfff`）**：被动 `inbound_get_peers` 4 小时累计贡献 `123.1 万` 条未见活跃 hash，且随下游逐步腾空呈强逆周期放大（`H1 141k → H2 +215k → H3 +389k → H4 +487k`，第 4 小时等价零 Stage S 成本注入 **135 条/s**），将第 4 小时均速推升至 **`79.45/s`**、末 5 分钟翻倍至 **`69.50/s`**（Phase 4.2b 仅 `34.14/s`）。
+- **饥饿门控必要性（Phase 5b → 5c）**：入站 `get_peers` 需从 2k KTable 多跳寻址（命中率低于 BEP-51 持有人），入站 `announce_peer` 仅带 1 个 peer（家庭 NAT 占比 ~85%，单 peer 直连率约 `11.6%` 低于多 peer 主动抓取的 `18.8%`）。因此必须用严格的**真饥饿指示函数** $\mathbf{1}_{\text{starved}}$（`hash_len < hash_low/8 && meta_len < metadata_low/8`）隔离第 1 小时高新颖度满载期，防止低转化被动查询抢占单核 CPU 与 Stage M 槽位（实测收紧门槛后 30m 从 `117.38/s` 升至 `122.10/s`，CPU 降 `4 pp`）。
+
+### 修订 4：低新颖度区间的贝叶斯大户 1-Strike 宽限
+
+当长跑后期局部新颖度跌至 $\nu \approx 0.10$ 时，一个高存量 BEP-51 大户（$N \ge 200$，单次抽样 $m = 8$）仅因二项抽样噪声就会以 $(1 - \nu)^m \approx 43\%$ 的概率抽到 $k = 0$ 条新 hash。原规则对 $k=0$ 一律淘汰会误杀大量高价值大户。修订后的收缩估计为：
+
+$$\hat{\nu}_v = \begin{cases} \frac{k + 1}{m + 2} & k \ge 1 \\ \frac{0.5}{m + 2} & k = 0 \land \text{zero\_streak}=0 \land N \ge 200 \\ 0 & \text{其他} \end{cases}$$
+
+该项仍须通过机会成本门槛 $\hat{\Phi}_{\text{rev}} \ge 0.85\,\Phi_{\text{fresh}}$，从而自动形成**双态切换**：前 30 分钟 $\Phi_{\text{fresh}} \approx 12\text{/s}$ 时触发 **`0` 次**（零污染）；第 3–4 小时 $\Phi_{\text{fresh}} \to 1\text{/s}$ 时自动唤醒 **`1,433` 次**，平稳托举 `revisit_queue` 增长至 `167.6k/200k`。
+
+### 修订 5：公网对抗性拓扑下的“活性优先 > 几何 XOR 优先”反直觉定理
+
+理想 Kademlia 路由理论假设所有节点均匀在线，因此从 `get_peers` 返回的 `res_nodes` 中按几何距离 $d_{\text{XOR}}(n.\text{id}, h) = n.\text{id} \oplus h$ 排序可最小化跳数。但在真实公网 DHT 中，大量 Sybil 节点、蜜罐与无响应爬虫会刻意伪造贴近热门 `info_hash` 的前缀 ID，而正常客户端（如 libtorrent）返回 `res_nodes` 时已隐含**近期活跃度优先序**。因此单跳期望进展应为**活性加权进展**：
+
+$$n^* = \arg\max_{n \in \text{res\_nodes}} \; p_{\text{alive}}(n)\cdot \Delta d_{\text{XOR}}(n, h) \;\;\neq\;\; \arg\min_{n} \; d_{\text{XOR}}(n, h)$$
+
+- **严格对照证伪（Phase 5c vs Phase 4.3 & 5d）**：仅在 `get_peers_request` 中加入 `res_nodes.sort_unstable_by_key(|n| n.id.xor(&req.info_hash))`，即导致 4 小时 `get_peers_fail` 暴涨 **+75.7%**（`4.26M → 7.48M`，失败率从 `14.1%` 飙升至 `24.4%`），损失 `271 万` 次 `gp_ok`（同步切断了 `SampleFrontier` 的新节点补给），拖累 4h 均速从 `99.51` 跌至 `95.24 条/s`；Phase 5d 仅撤销该 XOR 重排后，120s/30m 的 `gp_fail` 失败率立即回落至 **`16.6%–17.2%`**。
+
+### 修订 6：分区虚拟 NodeID 的正反馈不稳定性与闭环温控律
+
+在单 UDP 端口上使用 $k$-bit 分区虚拟 NodeID（`id = base_id.with_prefix_from(target, k)`，$k=16$ 即 65,536 个确定性分区）可打破单 ID 覆盖极限，但会引入**路由表自激正反馈**：外发查询与分区回包使本机被数十万远端节点写入深层 k-bucket，90 秒内即可将有效 `announce_peer` 放大 **50×**（`1.9 → 97/s`），但同时把入站总 QPS 推破 `1,000+/s`，导致 1 vCPU 饱和（`97.5%`）并引发 `query_queue_dropped` 溢出（`12.9k–33.9k`）。
+
+稳定运行需同时满足**执行面去锁化**与**慢控制面滞回温控**：
+
+1. **执行面无锁批处理**：单任务 `recv_many(32)` + `try_send_to` 快路径 Responder、原始 IP 字节单轮 SHA-256 token、以及 `KTable::put_hash` 满表 1/16 降频写入，实测在 `810 万` 入站 `get_peers`（1.79× Phase 4.3）下实现 **`query_queue_dropped = 0`** 且内核 UDP 丢包率反降（`1.30%` vs `1.45%`）；
+2. **闭环温控开关 $u_{\text{virt}}(t) \in \{0, 1\}$**（每 5s 更新）：利用远端路由表 15–30 分钟的自然记忆效应，以占空比脉冲将入站流量锚定在 1 vCPU 甜点区间内：
+
+$$
+u_{\text{virt}} \leftarrow \begin{cases}
+1 & u_{\text{virt}}=0 \land \text{CPU} \le 74\% \land u_h < 0.20 \land u_m < 0.25 \land \lambda_{\text{in}} < \lambda_{\text{on}} \land \Delta q_{\text{drop}}=0 \land \neg\text{udp\_overloaded} \\
+0 & u_{\text{virt}}=1 \land \bigl(\text{CPU} > 80\% \lor u_h > 0.45 \lor u_m > 0.50 \lor \lambda_{\text{in}} > \lambda_{\text{off}} \lor \Delta q_{\text{drop}}>0 \lor \text{udp\_overloaded}\bigr) \\
+u_{\text{virt}} & \text{滞回保持}
+\end{cases}
+$$
+
+（Phase 5d 的完整 4h 闭环温控增益目前正在 `bench-host` 实测中，结论待验证 / pending validation。）
