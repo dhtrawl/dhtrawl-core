@@ -353,9 +353,9 @@ Fixed single-socket `DhtServer` failing cross-family UDP sends (`EAFNOSUPPORT`) 
 
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
-    <h3>Optimization milestones: throughput trend (torrents/s)</h3>
+    <h3>Optimization milestones: throughput trend by duration (torrents/s)</h3>
     <div class="chart-box"><canvas id="milestoneChart"></canvas></div>
-    <p class="chart-note">Real-DHT runs on the same 1C/512M remote host; labels and values match the table above.</p>
+    <p class="chart-note">Real-DHT runs on the same 1 vCPU remote host; plotted as separate series per test duration (120s / 30min / 4h) so different durations are never mixed. Click any legend entry to isolate or compare.</p>
   </div>
   <div class="chart-card wide">
     <h3>660s long-run: before vs after fix (torrents/s)</h3>
@@ -399,54 +399,74 @@ Fixed single-socket `DhtServer` failing cross-family UDP sends (`EAFNOSUPPORT`) 
     type: 'line',
     data: {
       labels: [
-    '2.16 Original version',
-    '5.74 Non-blocking send_hash + concurrency scaling',
-    '6.18 Dedicated sample semaphore + node IP dedup',
-    '13.44 End-to-end concurrency scaling',
-    '17.00 Concurrency 850',
-    '17.45 Peer filtering + counters',
-    '19.61 Cache pruning / sample interval / NODES_K 320',
-    '23.87 Metadata retry / dedup + fallback depth',
-    '28.13 UDP receive buffer 8 MB',
-    '31.25 NODES_K 640',
-    '32.95 Tighter sample interval, 120s run',
-    '43.14 Phase 2 Frontier 120s',
-    '46.66 Phase 2 Frontier 30min',
-    '54.92 Phase 2.5 30min',
-    '50.91 Phase 2.5 4h',
-    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)',
-    '117.95 Phase 4 30min',
-    '66.66 Phase 4 4h',
-    '122.17 Phase 4.1 30min',
-    '95.73 Phase 4.1 4h',
-    '124.82 Phase 4.2 30min',
-    '98.36 Phase 4.2b 4h',
-    '121.53 Phase 4.3 30min',
-    '99.51 Phase 4.3 4h'
+        'Original',
+        'v0.2.x 120s Opt',
+        'b57dc31 / v0.2.12',
+        'Phase 1b-v2',
+        'Phase 2',
+        'Phase 2.5',
+        'Phase 3 Step 1',
+        'Phase 4',
+        'Phase 4.1',
+        'Phase 4.2',
+        'Phase 4.2b',
+        'Phase 4.3'
       ],
-      datasets: [{
-        label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17, 95.73, 124.82, 98.36, 121.53, 99.51],
-        borderColor: '#38bdf8',
-        backgroundColor: 'rgba(56,189,248,0.18)',
-        pointBackgroundColor: '#38bdf8',
-        pointRadius: 4,
-        pointHoverRadius: 6,
-        tension: 0.25,
-        fill: false
-      }]
+      datasets: [
+        {
+          label: '30min (1800s)',
+          data: [null, null, 22.12, 23.90, 46.66, 54.92, null, 117.95, 122.17, 124.82, 118.96, 121.53],
+          borderColor: '#38bdf8',
+          backgroundColor: 'rgba(56,189,248,0.18)',
+          pointBackgroundColor: '#38bdf8',
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          borderWidth: 2.5,
+          spanGaps: true,
+          tension: 0.2,
+          fill: false
+        },
+        {
+          label: '4h (14400s)',
+          data: [null, null, 12.83, null, 39.35, 50.91, 55.31, 66.66, 95.73, 90.69, 98.36, 99.51],
+          borderColor: '#f59e0b',
+          backgroundColor: 'rgba(245,158,11,0.18)',
+          pointBackgroundColor: '#f59e0b',
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          borderWidth: 2.5,
+          spanGaps: true,
+          tension: 0.2,
+          fill: false
+        },
+        {
+          label: '120s short run (2-run avg)',
+          data: [2.16, 32.95, null, 37.57, 42.61, 50.06, 49.89, 101.42, 112.46, 104.66, 103.81, 104.44],
+          borderColor: '#34d399',
+          backgroundColor: 'rgba(52,211,153,0.15)',
+          pointBackgroundColor: '#34d399',
+          pointRadius: 3.5,
+          pointHoverRadius: 5,
+          borderWidth: 2,
+          borderDash: [5, 4],
+          spanGaps: true,
+          tension: 0.2,
+          fill: false
+        }
+      ]
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: { labels: { color: text } },
         tooltip: {
-          callbacks: { label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; } }
+          callbacks: { label: function (ctx) { return ctx.parsed.y === null ? null : ctx.dataset.label + ': ' + ctx.parsed.y.toFixed(2) + ' torrents/s'; } }
         }
       },
       scales: {
-        x: { ticks: { color: text, maxRotation: 45, minRotation: 0 }, grid: { color: grid } },
+        x: { ticks: { color: text, maxRotation: 35, minRotation: 0 }, grid: { color: grid } },
         y: {
           beginAtZero: true,
           title: { display: true, text: 'torrents/s', color: text },
