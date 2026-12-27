@@ -238,7 +238,7 @@ $$p(f) < \lambda_M(u_m)\cdot \bar{w}_{\text{peer}} \implies \text{停止尝试�
    - **4 小时（14400s）**：**`66.66 条/s`**（`959,927 unique`，`dup=0`，**+20.5%** vs Phase 3 Step 1 `55.31/s`，**5.20×** v0.2.12），逐小时 `102.8→59.1→54.7→50.8`，末 5 分钟 **`51.84 /s`**（+18.7% vs Phase 3 Step 1 `43.68/s`），CPU 均值仅 **35.24%**（单位 CPU 产出 2.6×），峰值 RSS 312.3 MiB；随物种耗尽 $\nu(M_t)$ 下降，Kanban 按理论预测自动将 `sample` 并发从 `100 → 130 → 170 → 210` 上移；
    - **Phase 4.1（`ff64fe2`，抗衰减修复）**：将主机内核 UDP 退避改为丢包率门限（`>= 25 & > 0.5%`，进程内 `raw_udp_drops > 0` 仍立即退避）、Revisit 池扩至 200k 价值感知双堆（60% 份额上限）并拆分非对称存活/死节点 IP 冷却（45m / 6h）；实测 120s ×2 升至 **`116.17 / 108.74 条/s`**，30 分钟创下 **`122.17 条/s`**（`219,920 unique`），**4 小时头对头实测跃升至 `95.73 条/s`（`1,378,592 unique`，`dup=0`，+43.6% vs Phase 4 `66.66/s`，逐小时 `112.1→97.3→96.4→77.1`，末 5 分钟 `64.68/s`，Kanban 平滑爬升 `103→578`，CPU 均值 `53.04%`，峰值 RSS `360.1 MiB`）**；
    - **Phase 4.2 → 4.2b（`e5774a1`、`5af6fa3`，细粒度补槽与存活冷却对齐）**：Frontier 补槽周期 `250ms → 100ms`、低水位 `find_node` 分级补给、`metadata_seen` 对齐 `16M / 0.5%`（`meta_rot=0`）；初版 `L_max=1000` 叠加 `45m` 冷却在 30m 创 **`124.82 条/s`**、前 2h 达 `119.8/110.0` 后，于第 4h 触发 `fq→0` 锯齿饥饿（`90.69 条/s`）。Phase 4.2b 将存活冷却改为 **`15m/1M`**（`dead_ips` 保持 `6h/4M`）并设 Kanban `L_max=800` + `fq>=25%` 护栏后，4 小时达到 **`98.36 条/s`（`1,416,380 unique`，`dup=0`）**；
-   - **Phase 4.3（`c00cfff`，当前 `main` 4h 最佳纪录）**：引入低水位被动 `inbound_get_peers` 补给、Stage G `failed_peers` 前置过滤与自适应 $\tau_{\text{gp}}^*$（收敛至 `1025ms`）、Stage M 重试门槛收紧（$\le 10\%$ & `attempts<=3`）及大户 1-strike 宽限重访。30 分钟达 **`121.53 条/s`**（`218,779 unique`，`meta_ok/proc = 18.79%`）；**4 小时刷新全历史纪录至 `99.51 条/s`（`1,433,024 unique`，`dup=0`，7.76× v0.2.12，逐小时 `115.2→108.6→95.2→79.5`，末 30m `76.55/s`，末 5m `69.50/s` = Phase 4.2b `34.14/s` 的 2.04×）**，Stage G 前置过滤 **873 万**死 peer 使 `metadata_no_peers` 暴跌 **-99.44%**（`2.89M → 16.3k`）、`meta_ok/proc` 跃升 **+4.75 pp**（`13.18% → 17.93%`）、`gp_ok` 增长 **+18.3%**（`25.85M`），被动 `inbound_get_peers` 逆周期注入 **123 万**未见 hash（H4 单小时 +48.7 万），全程 `bp=0`、`hdrop=0`、`raw_drop=0`、`meta_rot=0`；**24h 超长跑待验证（pending validation）**。
+   - **Phase 4.3（`c00cfff`，当前 `main` 4h & 24h 全历史最佳纪录）**：引入低水位被动 `inbound_get_peers` 补给、Stage G `failed_peers` 前置过滤与自适应 $\tau_{\text{gp}}^*$（收敛至 `1025ms`）、Stage M 重试门槛收紧（$\le 10\%$ & `attempts<=3`）及大户 1-strike 宽限重访。30 分钟达 **`121.53 条/s`**（`218,779 unique`，`meta_ok/proc = 18.79%`）；**4 小时达 `99.51 条/s`（`1,433,024 unique`，`dup=0`，7.76× v0.2.12，末 5m `69.50/s`）**；**24 小时实测刷新全历史纪录至 `31.17 条/s`（`2,692,946 unique`，`dup=0`，+57.8% vs Phase 2 `19.75/s`，4.60× v0.2.9）**，前 4h 复现 `99.49/s`（误差 `0.02%`），H09–H24 稳定于 `9.3–18.7/s` 出生率平台（末 6h `13.07/s`），被动 `in_gp_enq = 14.01M`，平均 CPU `36.72%`，峰值 RSS `463.1 MiB`（H09–H24 恒定 `429.7–432.5 MiB` 零泄漏）。
    - **Phase 5 实验分支（`feat/phase5-multi-id-passive-dht`，已归档证伪，未合入 `main`）**：探索多分区虚拟 NodeID + 无锁批处理 Responder。5a（常开 16-bit）证实有效 `announce_peer` 可放大 **50×**（`1.9 → 97/s`）但 90s 即打满单核；5b/5c 引入闭环 `passive_promote` 温控与无锁批处理 Responder 后实现 **`q_drop=0`** 与低内存（`363–391 MiB`），但 5c 的 4h 实测（`95.24 条/s`）暴露出 XOR 重排 `res_nodes` 导致 `gp_fail +75.7%` 的对抗性拓扑效应；5d 撤销 XOR 重排后 `gp_fail` 回落至 `15.0%`，但 4h 实测仅 **`86.01 条/s`（1,238,518 unique，-13.50/s vs Phase 4.3）**，严格证伪了“1 vCPU / `212 KiB rmem_max` 单 socket 与主动爬虫共用虚拟 NodeID”的正收益假设（净 ROI `-54:1`）。
 
 ---
@@ -325,7 +325,10 @@ $$\Theta(T) \;\le\; N_{\text{stock}}\,e^{-\mathrm{cov}(T)}\,\frac{d\,\mathrm{cov
 
 $$\lim_{T \to \infty} \Theta(T) \;\le\; \lambda_{\text{birth}}$$
 
-这从数学上严格解释了长跑后期新颖度平台 $\nu_\infty$ 的物理起源：它并非爬虫退化，而是系统从“挖掘存量”过渡到“追踪全网实时新种出生”的必然相变。当前 `main`（Phase 4.3）在 24 小时尺度下的实际衰减曲线与公网 $\lambda_{\text{birth}}$ 实测值**待验证（pending validation）**。
+这从数学上严格解释了长跑后期新颖度平台 $\nu_\infty$ 的物理起源：它并非爬虫退化，而是系统从“挖掘存量”过渡到“追踪全网实时新种出生”的必然相变。**Phase 4.3 24 小时实测（`2026-12-27`，`2,692,946 unique` / `31.17 条/s`，`dup=0`）完整印证了这一双态相变**：
+- **H01–H04（存量挖掘期）**：`115.3 → 106.9 → 97.0 → 78.7 条/s`（前 4 小时即贡献 `1,432,607 unique`，占全天 `53.2%`）；
+- **H05–H08（耗尽过渡期）**：`47.7 → 38.0 → 27.8 → 21.0 条/s`（新颖度 `new%` 由 `10.0%` 降至 `3.3%`）；
+- **H09–H24（外生出生/回流平台）**：稳定在 **`9.3–18.7 条/s`** 的昼夜波动带（末 6h 均值 **`13.07 条/s`**、末 1h `10.38 条/s`），由此首次直接实测标定当前公网 DHT 单机可达的外生新种出生/重做种平台 $\lambda_{\text{birth}} \approx \mathbf{10\text{–}15\text{ unique/s}}$（约 `0.9–1.3M` 条/天），且 H13–H24 被动入站 `inbound_get_peers` 稳定提供 `157–240/s` 零 Stage S 成本补给（全天累计 `14.01M`）。
 
 ### 7.2 双代轮转布隆滤波器的内存–误判–轮转耦合律
 
@@ -338,7 +341,7 @@ $$C_B \;\ge\; \lambda_{\text{insert}} \cdot T_{\text{rot}} \qquad \text{（零�
 - **工程参数精确标定**：代入当前生产配置 $C_B = 16\times 10^6$、$p_{\text{fp}} = 0.005$、$T_{\text{rot}} = 24\text{ h}$：
   - 单代每元素约需 $-\ln(0.005)/(\ln 2)^2 \approx 11.03\text{ bits}$，单代容量约 `21.03 MiB`，双代满配内存 $M_{\text{bloom}} \approx \mathbf{42.1\text{ MiB}}$（`IgnoreHashes` + `metadata_seen` 合计约 `84.1 MiB`）；
   - 双代查询的有效误判率（静默漏抓上界）为 $p_{\text{fp,eff}} \approx \mathbf{1.0\%}$（精确值 `0.9975%`）；
-  - **实证对照**：Phase 4.1 曾因 `metadata_seen` 容量偏小（`4M`）违反 $C_B \ge \lambda_{\text{insert}} T_{\text{rot}}$ 而触发中途早轮转（`meta_rot > 0`），放大重复抓取；Phase 4.2/4.3 将其对齐至 `16M / 0.5%` 后，4 小时实测实现 **`meta_rot = 0`、`ig_rot = 0`、`dup = 0`**，峰值 RSS 稳定在 `398.0 MiB` 以内。
+  - **实证对照（4h & 24h）**：Phase 4.1 曾因 `metadata_seen` 容量偏小（`4M`）触发中途早轮转（`meta_rot > 0`）；对齐至 `16M / 0.5%` 后，4h 实现 `meta_rot = 0`、`ig_rot = 0`、`dup = 0`。而在 **Phase 4.3 24h 实测**中，该不等式得到了更精细的定量验证：`IgnoreHashes` 全天累计写入 `sample_hashes_new (31.96M) + inbound_get_peers_new (14.01M) = 45.97M`，超过单代 `16M` 上限而按预期触发 **`ig_rot = 5`**（H06/H09/H14/H18/H22），随后 `metadata_seen` 在 H01–H23 保持 **`m_rot = 0`**（仅于 H24 触发 1 次时间轮转）并精准拦截 `4.34M` 重复 hash，最终实现全程 **`dup = 0`** 且 RSS 自 H09 起恒定在 `429.7–432.5 MiB`（峰值 `463.1 MiB`）。
 
 ### 7.3 单核内核 UDP 缓冲区的调度抖动突发丢包不等式
 

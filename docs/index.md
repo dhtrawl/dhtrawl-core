@@ -57,7 +57,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   <div class="chart-card wide">
     <h3>24 小时长跑对比：每小时平均吞吐 / 24-hour long-run comparison: hourly average (torrents/s)</h3>
     <div class="chart-box"><canvas id="indexLong24hChart"></canvas></div>
-    <p class="chart-note">Latest 24h run: Phase 2 (19.75/s, 1,706,336 unique, last hour 9.58/s) vs v0.2.9 baseline (6.78/s, 585,936 unique, last hour 4.25/s) — 2.91×; Phase 2.5 / Phase 3 24h runs pending validation.</p>
+    <p class="chart-note">Latest 24h run: Phase 4.3 (<strong>31.17/s, 2,692,946 unique</strong>, dup=0, last 6h 13.07/s, last hour 10.38/s, peak RSS 463.1 MiB) vs Phase 2 (19.75/s, 1,706,336 unique, +57.8%) vs v0.2.9 baseline (6.78/s, 585,936 unique, 4.60×).</p>
   </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -280,7 +280,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
   (async function () {
     try {
-      const [p2_24h, base24h] = await Promise.all([
+      const [p43_24h, p2_24h, base24h] = await Promise.all([
+        fetchJson('./data/phase43-24h.json'),
         fetchJson('./data/phase2-24h.json'),
         fetchJson('./data/long24h.json')
       ]);
@@ -291,13 +292,24 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
           labels: labels,
           datasets: [
             {
+              label: 'Phase 4.3 24h (avg 31.17/s, 2.69M unique)',
+              data: (p43_24h.hourly || []).map(function (h) { return h.rate; }),
+              borderColor: '#34d399',
+              backgroundColor: 'rgba(52,211,153,0.16)',
+              pointBackgroundColor: '#34d399',
+              pointRadius: 3.5,
+              borderWidth: 2.8,
+              tension: 0.2,
+              fill: false
+            },
+            {
               label: 'Phase 2 24h (avg 19.75/s, 1.71M unique)',
               data: hourlyRates(p2_24h.samples || [], 24),
               borderColor: '#38bdf8',
               backgroundColor: 'rgba(56,189,248,0.16)',
               pointBackgroundColor: '#38bdf8',
               pointRadius: 3,
-              borderWidth: 2.5,
+              borderWidth: 2.2,
               tension: 0.2,
               fill: false
             },
