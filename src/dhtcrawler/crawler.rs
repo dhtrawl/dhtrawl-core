@@ -1,6 +1,7 @@
 use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
+use crate::dhtcrawler::recovery::{Event as RecoveryEvent, RecoveryProbe, RecoveryStats};
 use crate::dhtcrawler::control::{
     metadata_race_plan, revisit_expected_yield, revisit_expected_yield_with_grace,
     AdaptiveSampleTimeout, BanditScheduler, KanbanInput, KanbanSampleController, MetadataRacePlan,
@@ -223,6 +224,7 @@ fn valid_peer_addr(addr: SocketAddr, allow_ipv6: bool) -> bool {
 
 #[derive(Default)]
 pub struct CrawlerCounters {
+    recovery: Option<RecoveryProbe>,
     node_sem_skipped: AtomicU64,
     node_sem_skipped_bootstrap: AtomicU64,
     node_sem_skipped_find_node: AtomicU64,
@@ -326,6 +328,8 @@ pub struct CrawlerCounters {
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct CrawlerStats {
+    #[serde(flatten)]
+    pub recovery: Option<RecoveryStats>,
     pub node_sem_skipped: u64,
     pub node_sem_skipped_bootstrap: u64,
     pub node_sem_skipped_find_node: u64,
@@ -538,6 +542,7 @@ impl CrawlerCounters {
     pub fn snapshot(&self) -> CrawlerStats {
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
         CrawlerStats {
+            recovery: self.recovery.as_ref().map(RecoveryProbe::snapshot),
             node_sem_skipped: get(&self.node_sem_skipped),
             node_sem_skipped_bootstrap: get(&self.node_sem_skipped_bootstrap),
             node_sem_skipped_find_node: get(&self.node_sem_skipped_find_node),
@@ -1062,7 +1067,10 @@ impl Crawler {
 
         let inner = Arc::new(Inner {
             config: config.clone(),
-            counters: Arc::new(CrawlerCounters::default()),
+            counters: Arc::new(CrawlerCounters {
+                recovery: config.observe_recovery.then(RecoveryProbe::default),
+                ..Default::default()
+            }),
             ktable,
             server,
             client,
@@ -2734,6 +2742,9 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                 !seen
             };
             if !should_send {
+                if let Some(probe) = &inner.counters.recovery {
+                    probe.record(req.info_hash, RecoveryEvent::BlockedValues);
+                }
                 inner
                     .counters
                     .metadata_duplicate_skipped
@@ -3087,6 +3098,14 @@ fn spawn_metadata_workers(
                 }
                 resolution.finish(if result.is_some() { Outcome::Success } else { Outcome::OtherFailure });
                 inner.counters.metadata_processed.fetch_add(1, Ordering::Relaxed);
+                if let Some(probe) = &inner.counters.recovery {
+                    let event = if result.is_some() {
+                        RecoveryEvent::Success
+                    } else {
+                        RecoveryEvent::Failed
+                    };
+                    probe.record(req.info_hash, event);
+                }
                 if let Some((torrent, winning_peer)) = result {
                     if let Some(origin_bucket) = inner.observations.sources.success(
                         req.info_hash, req.source_generation, req.node.is_none(), req.retries > 0,
@@ -3188,6 +3207,9 @@ fn spawn_announce_loop(
                             .fetch_add(1, Ordering::Relaxed);
                     }
                     if seen {
+                        if let Some(probe) = &inner.counters.recovery {
+                            probe.record(ev.info_hash, RecoveryEvent::BlockedAnnounce);
+                        }
                         inner
                             .counters
                             .metadata_duplicate_skipped
@@ -3933,6 +3955,23 @@ mod tests {
         assert!(reset.transitions["revisit_heap"]["schedule_attempts"].is_null());
         assert_eq!(reset.transitions["fresh_frontier"]["popped"], 0);
         assert_eq!(reset.transitions["revisit_heap"]["dropped_full_or_disabled"], 0);
+    }
+
+    #[test]
+    fn recovery_is_opt_in_and_uses_the_existing_window_delta_map() {
+        let disabled = CrawlerCounters::default().snapshot();
+        let json = serde_json::to_value(&disabled).unwrap();
+        assert!(!json.as_object().unwrap().keys().any(|k| k.starts_with("recovery")));
+        let mut enabled = CrawlerStats {
+            recovery: Some(RecoveryStats::default()),
+            ..Default::default()
+        };
+        let before = enabled.clone();
+        enabled.recovery.as_mut().unwrap().recovery_blocked = 2;
+        let (total, delta, reset) = window_number_map(&enabled, Some(&before));
+        assert!(!reset);
+        assert_eq!(total["recovery_blocked"], 2);
+        assert_eq!(delta["recovery_blocked"], 2);
     }
 
     #[test]

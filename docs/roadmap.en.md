@@ -205,3 +205,30 @@ Branch `docs/dht-optimization-roadmap` now implements **P0, P1, P2, P3 (includin
 - **No exact global POMDP or game-theoretic equilibrium solver**: The global DHT graph and dedup state are unobservable, and public-DHT observations provide no evidence of strategic adversarial equilibrium;
 - **No proxy-metric optimization**: Reducing `frontier_dropped_full`, lowering `sample_timeout_rate`, or increasing `sample_hashes_new` is never an end goal—only **exact unique metadata / s** under identical resource constraints counts;
 - **No bundled multi-variable changes**: P0–P3 must never be merged in one untested bundle; every change must remain independently attributable and revertible.
+
+## 8. Phase 6 · Recovery after metadata failure (pending validation)
+
+Which hashes receive another usable peer signal after an initial failure and then hit metadata deduplication? How many would yield unique metadata with one additional attempt?
+
+### 6.0 Passive observation
+
+Append `--observe-recovery` to the existing crawl arguments. The probe is off by default and leaves requests, deduplication and scheduling unchanged. A process randomly samples about one hash in 1,024 with consistent membership throughout the run. It tracks the first completed metadata outcome and retains up to 32,768 full hashes. Only aggregate counts are exported.
+
+| crawl_stats field | Meaning |
+|---|---|
+| `recovery_sampled_hashes` | Distinct sampled hashes with a completed outcome, including initial successes |
+| `recovery_first_failed` | Distinct hashes whose first outcome was failure |
+| `recovery_later_success` | First failure followed by success under the original policy, including immediate retries |
+| `recovery_blocked` | Distinct hashes skipped by metadata deduplication at least 300 seconds after first failure and before success |
+| `recovery_blocked_announce` / `recovery_blocked_values` | Valid announcements and query results surviving address and failed-peer filtering. These sets can overlap |
+| `recovery_blocked_then_success` | Distinct blocked hashes later recovered under the original policy |
+| `recovery_overflow_events` | Outcome events excluded at capacity. Flag truncation if positive |
+
+Within a cumulative snapshot, `recovery_blocked - recovery_blocked_then_success` counts unresolved candidates. Window differences can be negative when events span windows. Peers can repeat, late arrivals have shorter follow-up, and upstream hash suppression is invisible. Do not interpret the count as lost output or extrapolate by multiplying by 1,024.
+
+### 6.1 Randomized comparison (planned)
+
+1. Assign each eligible hash once using independent randomization. Report announcements and query responses separately. Keep the original policy in control and allow at most one extra attempt in treatment. Exclude successful, in-flight and banned hashes and invalid peers. Honor the existing failed-peer cache and backpressure.
+2. Use only idle capacity. Count assignments, budget denials, actual attempts and successes separately. Analyze by assignment including budget denials. Follow both arms for 30 minutes and report incomplete observations separately.
+3. Compare unique success proportions, extra TCP/UDP costs and overall unique throughput. Run separate sequential on/off comparisons to check net benefit under shared capacity. Require zero duplicates and check peak memory and packet loss.
+4. Run sequentially on the designated benchmark host only. Two 120-second runs check overhead. The 300-second gate requires a longer run such as 660 seconds. Use 30 minutes for regression checks and longer runs for full follow-up and sustained yield.

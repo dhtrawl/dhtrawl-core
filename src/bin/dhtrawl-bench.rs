@@ -82,6 +82,8 @@ struct CrawlArgs {
     no_bandit: bool,
     #[arg(long, help = "Disable revisit opportunity-cost admission gate")]
     no_revisit_gate: bool,
+    #[arg(long, help = "Passively sample 1/1024 hashes for delayed recovery diagnostics")]
+    observe_recovery: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -649,6 +651,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     if args.no_bandit {
         config.bandit_scheduling = false;
     }
+    config.observe_recovery = args.observe_recovery;
     if args.no_revisit_gate {
         config.revisit_opportunity_gate = false;
     }
