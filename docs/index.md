@@ -60,6 +60,11 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
     <p class="chart-note">Phase 6 · 2,714,664 unique · 31.42/s · 0 duplicates · peak RSS 463.86 MiB. 按最接近整点的报告边界计算区间均速。 Rates use elapsed time between reports nearest each hour.</p>
   </div>
   <div class="chart-card wide">
+    <h3>每秒完成的元数据任务与新增种子 / Metadata completions and distinct torrents per second</h3>
+    <div class="chart-box"><canvas id="indexYieldChart"></canvas></div>
+    <p class="chart-note">Phase 6 · 首末约 4 小时，新增种子从 100.65/s 降至 13.53/s。 Hourly rates use actual snapshot intervals. Both series share the same scale.</p>
+  </div>
+  <div class="chart-card wide">
     <h3>首次失败后被去重拦截的 Hash / Distinct hashes blocked after failure</h3>
     <div class="chart-box"><canvas id="indexRecoveryChart"></canvas></div>
     <p class="chart-note">第 12 小时累计 340 个，结束时为 2,840 个。候选可能包含旧 Peer。 Counts include possible repeat peers. Extra retry yield remains unknown.</p>
@@ -280,6 +285,38 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
       });
     } catch (err) {
       console.error('index 4h chart load failed', err);
+    }
+  })();
+
+  (async function () {
+    try {
+      const runs = await fetchJson('./data/yield-24h.json');
+      const rows = runs.phase6.snapshots;
+      function rates(key) {
+        return rows.map(function (row, i) {
+          const prev = rows[i - 1];
+          const count = row[key] - (prev ? prev[key] : 0);
+          const elapsed = row.elapsed_s - (prev ? prev.elapsed_s : 0);
+          return Math.round(100 * count / elapsed) / 100;
+        });
+      }
+      new Chart(document.getElementById('indexYieldChart'), {
+        type: 'line',
+        data: {
+          labels: rows.map(row => 'h' + row.hour),
+          datasets: [
+            {label: '新增种子 / Unique per second', data: rates('unique_torrents'), borderColor: '#34d399'},
+            {label: '完成任务 / Completions per second', data: rates('metadata_processed'), borderColor: '#38bdf8'}
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+    } catch (err) {
+      console.error('Yield chart load failed', err);
     }
   })();
 

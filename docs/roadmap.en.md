@@ -208,6 +208,8 @@ Branch `docs/dht-optimization-roadmap` now implements **P0, P1, P2, P3 (includin
 
 ## 8. Phase 6 · Recovery after metadata failure (retry yield pending validation)
 
+Use distinct torrents delivered in 24h as the primary outcome. Comparing the first and last four hours of both runs, lower metadata completions per second account for about 81–82% of the log throughput decline. See [yield accounting and cross-run replay](./math-model-and-optimization.en.md), §1.1.
+
 Which hashes receive another usable peer signal after an initial failure and then hit metadata deduplication? How many would yield unique metadata with one additional attempt?
 
 ### 6.0 Passive observation

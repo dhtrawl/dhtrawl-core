@@ -24,6 +24,60 @@ subject to hardware and protocol-politeness constraints:
 - **Hard capacity and concurrency limits**: $0 \le q_k^r \le C_r$, $0 \le \sum_f n_k^{r,f} \le L_r$, $\mathrm{RSS}(t) \le M_{\max}$, $\mathrm{FD}(t) \le F_{\max}$;
 - **Rate limits & BEP-51 revisit compliance**: $N_v([t, t+w]) \le \rho_v w + \sigma_v$, $t_{\text{next}}(v) \ge t_{\text{last}}(v) + \ell_v$.
 
+#### Measure distinct torrents delivered in one day
+
+For equal hardware and starting state, maximize U, the number of distinct verified info hashes first delivered within 24 hours. Divide by actual elapsed seconds T for the rate. CPU, memory and request counts diagnose differences and check constraints. The pure crawl benchmark starts empty. It cannot measure additions to a populated database or establish uniqueness across runs.
+
+**Locating the slowdown.** Let Q count successful `get_peers` queries, V responses retaining peers after filtering, and M completed metadata tasks. Difference cumulative counters over the same interval. When denominators are positive, cancellation gives
+
+$$
+\frac{U}{T}=\frac{Q}{T}\,\frac{V}{Q}\,\frac{M}{V}\,\frac{U}{M}.
+$$
+
+M/V is a flow ratio affected by direct announcements, retries and completions across boundaries. D counts `metadata_duplicate_skipped` events from both queries and announcements, including repeats. Its definition differs from V−M. Each row covers part of a continuous run using snapshots within 32 seconds of the indicated boundaries.
+
+| Phase | Hours | Q/s | V/Q | M/V | U/M | D | New U | U/s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 4.3 | 0–4 | 1,803.9 | 32.15% | 0.963 | 17.80% | 336,542 | 1,432,607 | **99.42** |
+| 4.3 | 4–8 | 1,076.7 | 21.03% | 0.978 | 15.17% | 122,096 | 483,841 | **33.57** |
+| 4.3 | 8–12 | 840.0 | 17.32% | 0.770 | 14.07% | 517,357 | 226,267 | **15.76** |
+| 4.3 | 12–16 | 831.7 | 16.80% | 0.645 | 13.37% | 752,052 | 173,645 | **12.05** |
+| 4.3 | 16–20 | 980.9 | 18.47% | 0.578 | 12.90% | 1,155,243 | 194,590 | **13.50** |
+| 4.3 | 20–24 | 1,076.1 | 18.57% | 0.515 | 12.29% | 1,451,952 | 181,996 | **12.64** |
+| 6 | 0–4 | 1,829.1 | 31.60% | 0.962 | 18.09% | 343,561 | 1,451,077 | **100.65** |
+| 6 | 4–8 | 1,045.1 | 20.10% | 0.978 | 15.44% | 110,056 | 455,555 | **31.74** |
+| 6 | 8–12 | 904.3 | 16.72% | 0.781 | 13.97% | 532,013 | 237,967 | **16.50** |
+| 6 | 12–16 | 919.9 | 16.32% | 0.655 | 13.06% | 805,800 | 185,100 | **12.84** |
+| 6 | 16–20 | 1,059.2 | 17.45% | 0.583 | 12.26% | 1,177,971 | 190,438 | **13.21** |
+| 6 | 20–24 | 1,220.0 | 18.07% | 0.496 | 12.36% | 1,668,056 | 194,527 | **13.53** |
+
+**Decline accounting.** Compare the first and last blocks. Denote each positive factor by x and the rate by R. Taking logs turns products into sums. Each share of the total log decline is
+
+$$
+s_i=\frac{\log(x_{i,\mathrm{first}}/x_{i,\mathrm{last}})}{\log(R_{\mathrm{first}}/R_{\mathrm{last}})},\qquad \sum_i s_i=1.
+$$
+
+In equation order the shares are 25.05%, 26.62%, 30.37%, 17.96% for Phase 4.3 and 20.18%, 27.85%, 32.98%, 18.99% for Phase 6. M/V is the largest individual term in both. Combining the first three terms gives M/T, accounting for about 82% and 81% of the log decline. This accounting depends on factorization. The shares do not measure recoverable yield.
+
+**Cross-run replay.** Fit a coefficient by dividing total U by total M within each age band of one run. Multiply each observed hourly M in the other run by its matched coefficient. WAPE divides the sum of hourly absolute errors by observed daily U. Swap runs and repeat.
+
+| Calibration → replay | One daily coefficient | Four-hour bands | Hourly bands |
+|---|---:|---:|---:|
+| 4.3 → 6 | 14.378% | 3.482% | 2.112% |
+| 6 → 4.3 | 12.740% | 3.611% | 2.181% |
+
+Hourly bands have the smallest errors in these replays. This tests conversion conditional on observed M. Both runs informed model selection. Validate on an independent third run before generalizing. The replay cannot forecast daily yield under an untested policy.
+
+**Decision rule.** First record dedup hits by run hour, source, prior status (successful, in flight, failed or unknown) and peer novelty. Test whether suppressing repeated lookups of already successful hashes increases first-time useful work. Separately test one extra attempt after a failure with a new peer. Randomize order within serial pairs on the same bench-host and keep the 30-minute regression check. Record differences in global 24h distinct counts and actual rates per independent run pair. For treatment and control success sets A and B, partitioning gives
+
+$$
+|A|-|B|=|A\setminus B|-|B\setminus A|.
+$$
+
+Net gain requires additions to exceed losses. Aggregate logs give only the count difference. They cannot identify the two set differences or rule out network variation. One comparison cannot establish repeatability.
+
+[48 cumulative snapshots](./data/yield-24h.json) · `python3 scripts/check-yield.py`
+
 ### 1.2 Six Structural Gaps in a Flat Constrained POMDP Formulation
 
 Before deploying control on a 1 vCPU / 512 MiB host, six mathematical and modeling subtleties must be addressed:

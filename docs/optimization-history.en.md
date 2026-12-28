@@ -252,6 +252,8 @@ On isolated branch `feat/phase5-multi-id-passive-dht`, we systematically tested 
 
 ### Phase 6 passive recovery observations (`e57edb3`, 2026-12-27–28)
 
+Use distinct torrents delivered in 24h as the primary outcome. Comparing the first and last four hours of both runs, lower metadata completions per second account for about 81–82% of the log throughput decline. See [yield accounting and cross-run replay](./math-model-and-optimization.en.md), §1.1.
+
 The 120s runs returned 105.69/s (12,703) and 106.80/s (12,827). The 24h run returned 2,714,664 unique results. The 24h rate was 31.42/s versus 31.17/s for Phase 4.3 (+0.81%), with zero duplicates in both runs. One comparison on the public DHT cannot isolate probe overhead from network variation.
 
 Of 12,651 sampled hashes that failed initially over 24h, 2,840 (22.45%) hit metadata deduplication at least 300 seconds later. Query results accounted for 2,802 and announcements for 42, with four in both groups. None succeeded after a block during the run. The 158 later successes after initial failure include immediate retries. Candidates can include previously seen peers. Late arrivals had shorter follow-up. Net gains from extra retries need a controlled test.
