@@ -2610,6 +2610,9 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
     };
     let gp_family = if canonical_ip(node_addr.ip()).is_ipv6() { 1 } else { 0 };
     let gp_timeout = inner.adaptive_get_peers_timeout.timeout_for_family(gp_family == 1);
+    if let Some(probe) = &inner.counters.recovery {
+        probe.query(req.info_hash);
+    }
     let gp_started = Instant::now();
     let gp_res = observed_rpc(
         &inner.observations.stages[GET_PEERS_RPC], node_addr,
@@ -2743,7 +2746,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
             };
             if !should_send {
                 if let Some(probe) = &inner.counters.recovery {
-                    probe.record(req.info_hash, RecoveryEvent::BlockedValues);
+                    probe.blocked(req.info_hash, RecoveryEvent::BlockedValues, &values);
                 }
                 inner
                     .counters
@@ -2878,6 +2881,9 @@ async fn fetch_metadata_request(
                 let inner = Arc::clone(&inner);
                 set.spawn(async move {
                     let guard = inner.observations.stages[PEER_ATTEMPT].begin(Some(peer));
+                    if let Some(probe) = &inner.counters.recovery {
+                        probe.attempted(info_hash, peer);
+                    }
                     let result = inner.requester.request(info_hash, peer).await;
                     guard.finish(match &result {
                         Ok(_) => Outcome::Success,
@@ -3091,6 +3097,9 @@ fn spawn_metadata_workers(
                 let Some(req) = req else { return };
                 let work = inner.observations.stages[METADATA_WORK].begin(None);
                 let resolution = inner.observations.stages[METADATA_RESOLUTION].begin(req.node);
+                if let Some(probe) = &inner.counters.recovery {
+                    probe.begin(req.info_hash);
+                }
                 let (result, peers_attempted) =
                     fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
                 if result.is_none() && shutdown.is_cancelled() {
@@ -3208,7 +3217,7 @@ fn spawn_announce_loop(
                     }
                     if seen {
                         if let Some(probe) = &inner.counters.recovery {
-                            probe.record(ev.info_hash, RecoveryEvent::BlockedAnnounce);
+                            probe.blocked(ev.info_hash, RecoveryEvent::BlockedAnnounce, &[canonical_peer_addr(ev.peer)]);
                         }
                         inner
                             .counters

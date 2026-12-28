@@ -65,6 +65,8 @@ This document records the conditions, methodology, results, and caveats for real
 
 Use distinct torrents delivered in 24h as the primary outcome. Comparing the first and last four hours of both runs, lower metadata completions per second account for about 81–82% of the log throughput decline. See [yield accounting and cross-run replay](./math-model-and-optimization.en.md), §1.1.
 
+[Offline replay](./observability-math.en.md) of the original 24h file confirmed 4,637,457 dedup skips and 147,375 existing retry successes. The log lacks untried endpoint history.
+
 Pure crawl on bench-host used one Tokio worker. Both short runs reported every 30 seconds and only checked sampling, as they ended before the 300-second threshold. The 24h run reported every 60 seconds from 2026-12-27 22:42:26 to 2026-12-28 22:42:26 (UTC+8).
 
 | Metric | 120-r1 | 120-r2 | 24h |

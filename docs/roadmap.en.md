@@ -230,6 +230,8 @@ Within a cumulative snapshot, `recovery_blocked - recovery_blocked_then_success`
 
 **[2026-12-28 · 24h](./benchmark.en.md)** · Of 12,651 sampled hashes that failed initially over 24h, 2,840 (22.45%) hit metadata deduplication at least 300 seconds later. Query results accounted for 2,802 and announcements for 42, with four in both groups. None succeeded after a block during the run. The 158 later successes after initial failure include immediate retries. Candidates can include previously seen peers. Late arrivals had shorter follow-up. Net gains from extra retries need a controlled test.
 
+Next, use the [detailed reader](./observability-math.en.md) to separate post-success lookups from failed hashes with untried endpoints. Net yield for both interventions remains unverified.
+
 ### 6.1 Randomized comparison (planned)
 
 1. Randomize each eligible hash once within its first-source and enrollment-time stratum. Report announcements and query responses separately. Keep the original policy in control and allow at most one extra attempt in treatment. Exclude successful, in-flight and banned hashes and invalid peers. Honor the existing failed-peer cache and backpressure.
