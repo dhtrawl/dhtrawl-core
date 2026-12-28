@@ -290,6 +290,31 @@ $$\text{ROI}_{\text{virt}} = \frac{\Delta \Theta_{\text{passive}}}{\Delta \Theta
 
 ---
 
+### Phase 6 recovery opportunities and identification limits
+
+The [24h sample](./data/phase6.json) comes from the passive probe in `e57edb3`. Each row uses the cumulative report nearest the hour. A hash enters the blocked set once and remains there after any later success.
+
+| Approximate elapsed time | First failures | Blocked after at least 300 seconds | Later successes including immediate retries |
+|---|---:|---:|---:|
+| 4 h | 5,748 | 5 | 100 |
+| 8 h | 7,920 | 11 | 123 |
+| 12 h | 9,203 | 340 | 129 |
+| 18 h | 10,960 | 1,376 | 144 |
+| 24 h | 12,651 | 2,840 | 158 |
+
+**Counting proof.** The blocked set B is the union of hashes blocked on query results V and announcements A. Inclusion–exclusion gives 2,802 + 42 − 2,840 = 4 in both sets, leaving 2,798 query-only and 38 announcement-only hashes. After the hour-12 snapshot, 2,500 hashes first entered B, or 88.03% of the final set. This difference dates first blocks only. It cannot measure time since first failure. Cumulative samples overlap and cannot serve as independent replications.
+
+**Yield bounds.** Fix the 2,840 hashes and the original cutoff. Each hash has a binary success outcome. The observed policy produced zero successes after blocking. Summing the binary outcomes bounds additional unique successes within this set under a one-extra-attempt policy between 0 and 2,840. Both extremes fit the passive data because the probe issued no extra attempts. These counts alone cannot narrow the bounds. They exclude potential displacement of other requests and cannot be scaled by the sampling denominator.
+
+**Next test.** Prioritize distinguishing new from repeated query peers. Stratify by first trigger source and enrollment period. Randomly split hashes within each stratum into fixed groups differing in size by at most one. Record delay from failure to blocking, in-flight status, budget denials, actual attempts, successes, CPU time and traffic in aggregate only. Allow 30 minutes of follow-up and report later enrollments separately. Compute success rate differences by assignment, keeping budget denials in the denominator.
+
+$$
+\widehat{\Delta}=\sum_h \frac{N_h}{N}
+\left(\frac{S_{h,1}}{N_{h,1}}-\frac{S_{h,0}}{N_{h,0}}\right).
+$$
+
+For each stratum h, N counts fully followed assignments and S counts successful hashes. Arm 1 allows one extra attempt and arm 0 keeps the original policy. Both arms need observations. With random assignment and no interference, each arm mean is unbiased for its stratum potential-outcome mean by equal inclusion probability. Shared CPU and bandwidth can violate this assumption. Repeat serial on/off runs in randomized order and compare paired differences in unique/s, CPU/unique, UDP drops and peak RSS. Report uncertainty across independent run pairs. The CPU ceiling in §7.4 depends on an assumed unit cost and utilization. It cannot prove global optimality.
+
 ## 7. Physical System Boundaries & Asymptotic Optimality Bounds (v2.1)
 
 While Section 6 refined the 0–4h dynamics and adversarial DHT topology from controlled experiments, four physical boundary equations close the mathematical framework across **24h+ horizons, memory sizing, kernel UDP burst drops, and the single-vCPU throughput ceiling**.
@@ -338,9 +363,9 @@ $$\lambda_{\text{udp}} \cdot \bar{S}_{\text{skb}} \cdot \Delta t_{\text{sched}} 
 - **Super-linear drop amplification**: On 1 vCPU, increasing $\lambda_{\text{udp}}$ simultaneously raises CPU utilization and stretches the scheduling tail $\Delta t_{\text{sched}}$, making the left-hand side grow **super-linearly**. This quantitatively explains Phase 5d's 4h collapse: `+7.6M` extra inbound UDP packets (`~+17%` total rx) drove `udp_rcvbuf_errors` up **`+41%`** (`568k → 802k`), repeatedly tripping Kanban's drop-rate guardrail, halving active `Ls`, and costing `-13.50 /s` net;
 - **Separating algorithmic limits from OS limits**: Even with zero userspace drops (`query_queue_dropped = 0` in Phase 5d's lock-free batching Responder), a `212 KiB` `rmem_max` socket cannot absorb virtual-ID inbound bursts. Raising `rmem_max` to `8 MiB` expands $B_{\text{rcvbuf}}$ by **`~38×`**, cleanly separating an OS `sysctl` ceiling from algorithmic control limits.
 
-### 7.4 1-vCPU Per-Torrent CPU Energy Floor & Engineering Optimality Certificate
+### 7.4 Conditional single-core throughput bound
 
-Let $\bar{c}_{\text{unit}}$ denote end-to-end average single-core CPU time per exact-unique, SHA-1-verified torrent delivered (aggregating UDP I/O, bencode parsing, KTable/Bloom updates, `get_peers`, TCP + BEP-9/10 `ut_metadata` fetch, SHA-1 verification, and filtering). To avoid the scheduling-jitter UDP drop knee of Section 7.3, sustainable single-vCPU utilization is bounded by $U_{\text{safe}} \in [0.78,\, 0.80]$, establishing the **1-vCPU safe throughput ceiling**:
+Let T be elapsed seconds, C process CPU seconds and N positive unique verified results. With utilization U = C/T and unit cost c = C/N, throughput N/T equals U/c by cancellation. If utilization stays at or below a chosen budget and unit cost stays at or above a positive floor, division gives the bound below. Here we use the observed mean cost as a scenario assumption. The 78–80% budget is a scheduling target.
 
 $$\Theta_{\text{ceil,1vCPU}} = \frac{U_{\text{safe}}}{\bar{c}_{\text{unit}}}$$
 
@@ -351,10 +376,11 @@ $$\Theta_{\text{ceil,1vCPU}} = \frac{U_{\text{safe}}}{\bar{c}_{\text{unit}}}$$
 
 $$\bar{c}_{\text{unit,4h}} = \frac{8{,}860.3\text{ s}}{1{,}433{,}024} \approx \mathbf{6.18\text{ ms CPU / unique torrent}}$$
 
-  - Substituting $U_{\text{safe}} = 78\%\text{–}80\%$ yields the single-vCPU safe ceiling:
+  - Substituting $U_{\text{safe}} = 78\%\text{–}80\%$ gives this conditional bound:
 
 $$\Theta_{\text{ceil,1vCPU}} = \frac{0.78\text{–}0.80}{0.00618\text{ s}} \approx \mathbf{126.2\text{–}129.4\text{ torrents/s}}$$
 
-- **Engineering optimality certificate**: Under the current 1 vCPU / `212 KiB rmem_max` / BEP-51 + BEP-9 stack, our measured 30-minute stock-rich peaks (Phase 4.3 `121.53 /s`, Phase 4.2 `124.82 /s`) already achieve **~95%–97%** of the single-vCPU safe throughput ceiling. Control-plane optimization (Layers 0–3) has therefore reached practical optimality on this hardware; further step-function gains must come from one of two orthogonal axes:
+**Cross-check.** At 24h, Phase 4.3 used 36.72% CPU at 31.17/s (11.78 ms/unique). Phase 6 used 37.88% at 31.42/s (12.06 ms/unique). The 4h mean cannot establish a cost floor across durations. The 30-minute results of 121.53/s and 124.82/s therefore leave the achievable improvement open. Two options to test are
+
   1. **Reducing $\bar{c}_{\text{unit}}$ itself** (zero-copy bencode, batched `recvmmsg`/`sendmmsg`, or cherry-picking Phase 5's lock-free batching Responder without single-socket virtual NodeIDs);
   2. **Lifting host physical boundaries** (larger `rmem_max`, multi-vCPU parallelism, or splitting active BEP-51 crawling and passive zone-partitioned virtual-ID listening onto separate sockets/cores).

@@ -1,0 +1,514 @@
+{
+  "commit": "e57edb32f52c135788fd084b6ab758b914028953",
+  "raw_directory": "/var/tmp/phase6-e57edb3-20261227/",
+  "binary_sha256": "00d548a59d1e050c0278dcbcb771c82ed8a7726cabddfec14d3e26afe1edbcc2",
+  "config": {
+    "TOKIO_WORKER_THREADS": 1,
+    "scaling_factor": 10,
+    "allow_ipv6": true,
+    "get_peers_timeout_ms": 2000,
+    "observe_recovery": true,
+    "sample_denominator": 1024,
+    "cooldown_secs": 300,
+    "max_sampled_hashes": 32768
+  },
+  "runs": {
+    "120-r1": {
+      "actual_duration_secs": 120.188771061,
+      "cpu_percent_approx": 79.3252141263776,
+      "duplicate_torrents": 0,
+      "peak_rss_mib": 237.8671875,
+      "rss_mib": 237.8671875,
+      "stop_reason": "duration_elapsed",
+      "torrents": 12703,
+      "unique_torrents": 12703,
+      "unique_torrents_per_sec": 105.69206996511167,
+      "crawl_stats": {
+        "get_peers_ok": 267267,
+        "hash_queue_dropped": 0,
+        "metadata_processed": 70092,
+        "metadata_success": 12703,
+        "nodes_evicted": 0,
+        "recovery_blocked": 0,
+        "recovery_blocked_announce": 0,
+        "recovery_blocked_then_success": 0,
+        "recovery_blocked_values": 0,
+        "recovery_first_failed": 63,
+        "recovery_later_success": 0,
+        "recovery_overflow_events": 0,
+        "recovery_sampled_hashes": 77,
+        "sample_fail": 9179,
+        "sample_hashes_ignored": 12746,
+        "sample_hashes_new": 160996,
+        "sample_ok": 12154
+      },
+      "cpu_window_peak": 86.00338012857091,
+      "ktable_nodes": 2048,
+      "ktable_hashes": 1140,
+      "report_interval_secs": 30,
+      "duration_secs": 120,
+      "summary": "120-r1.summary.json",
+      "windows": "120-r1.jsonl"
+    },
+    "120-r2": {
+      "actual_duration_secs": 120.101896187,
+      "cpu_percent_approx": 84.24513118632333,
+      "duplicate_torrents": 0,
+      "peak_rss_mib": 240.37890625,
+      "rss_mib": 240.37890625,
+      "stop_reason": "duration_elapsed",
+      "torrents": 12827,
+      "unique_torrents": 12827,
+      "unique_torrents_per_sec": 106.8009782295878,
+      "crawl_stats": {
+        "get_peers_ok": 263461,
+        "hash_queue_dropped": 0,
+        "metadata_processed": 70165,
+        "metadata_success": 12827,
+        "nodes_evicted": 0,
+        "recovery_blocked": 0,
+        "recovery_blocked_announce": 0,
+        "recovery_blocked_then_success": 0,
+        "recovery_blocked_values": 0,
+        "recovery_first_failed": 56,
+        "recovery_later_success": 0,
+        "recovery_overflow_events": 0,
+        "recovery_sampled_hashes": 73,
+        "sample_fail": 8396,
+        "sample_hashes_ignored": 13683,
+        "sample_hashes_new": 161231,
+        "sample_ok": 11913
+      },
+      "cpu_window_peak": 93.61646836439334,
+      "ktable_nodes": 2052,
+      "ktable_hashes": 815,
+      "report_interval_secs": 30,
+      "duration_secs": 120,
+      "summary": "120-r2.summary.json",
+      "windows": "120-r2.jsonl"
+    },
+    "24h": {
+      "actual_duration_secs": 86400.170872161,
+      "cpu_percent_approx": 37.878038515019725,
+      "duplicate_torrents": 0,
+      "peak_rss_mib": 463.859375,
+      "rss_mib": 438.62890625,
+      "stop_reason": "duration_elapsed",
+      "torrents": 2714664,
+      "unique_torrents": 2714664,
+      "unique_torrents_per_sec": 31.4196600839674,
+      "crawl_stats": {
+        "get_peers_ok": 100484280,
+        "hash_queue_dropped": 0,
+        "metadata_processed": 17217449,
+        "metadata_success": 2714664,
+        "nodes_evicted": 0,
+        "recovery_blocked": 2840,
+        "recovery_blocked_announce": 42,
+        "recovery_blocked_then_success": 0,
+        "recovery_blocked_values": 2802,
+        "recovery_first_failed": 12651,
+        "recovery_later_success": 158,
+        "recovery_overflow_events": 0,
+        "recovery_sampled_hashes": 15101,
+        "sample_fail": 36752139,
+        "sample_hashes_ignored": 499425606,
+        "sample_hashes_new": 32686635,
+        "sample_ok": 29900939
+      },
+      "cpu_window_peak": 89.23156469679738,
+      "ktable_nodes": 2048,
+      "ktable_hashes": 1255,
+      "report_interval_secs": 60,
+      "duration_secs": 86400,
+      "hourly": [
+        {
+          "hour": 1,
+          "end_s": 3574.118,
+          "uniq": 424410,
+          "rate": 118.75,
+          "cumulative": {
+            "recovery_blocked": 0,
+            "recovery_blocked_announce": 0,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 0,
+            "recovery_first_failed": 1626,
+            "recovery_later_success": 13,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 2008
+          }
+        },
+        {
+          "hour": 2,
+          "end_s": 7208.116,
+          "uniq": 378723,
+          "rate": 104.22,
+          "cumulative": {
+            "recovery_blocked": 0,
+            "recovery_blocked_announce": 0,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 0,
+            "recovery_first_failed": 3173,
+            "recovery_later_success": 48,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 3892
+          }
+        },
+        {
+          "hour": 3,
+          "end_s": 10778.117,
+          "uniq": 344995,
+          "rate": 96.64,
+          "cumulative": {
+            "recovery_blocked": 1,
+            "recovery_blocked_announce": 1,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 0,
+            "recovery_first_failed": 4539,
+            "recovery_later_success": 87,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 5563
+          }
+        },
+        {
+          "hour": 4,
+          "end_s": 14417.116,
+          "uniq": 302949,
+          "rate": 83.25,
+          "cumulative": {
+            "recovery_blocked": 5,
+            "recovery_blocked_announce": 5,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 0,
+            "recovery_first_failed": 5748,
+            "recovery_later_success": 100,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 7041
+          }
+        },
+        {
+          "hour": 5,
+          "end_s": 17989.117,
+          "uniq": 169676,
+          "rate": 47.5,
+          "cumulative": {
+            "recovery_blocked": 5,
+            "recovery_blocked_announce": 5,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 0,
+            "recovery_first_failed": 6487,
+            "recovery_later_success": 111,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 7930
+          }
+        },
+        {
+          "hour": 6,
+          "end_s": 21622.116,
+          "uniq": 98882,
+          "rate": 27.22,
+          "cumulative": {
+            "recovery_blocked": 9,
+            "recovery_blocked_announce": 9,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 0,
+            "recovery_first_failed": 6963,
+            "recovery_later_success": 116,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 8495
+          }
+        },
+        {
+          "hour": 7,
+          "end_s": 25200.116,
+          "uniq": 127597,
+          "rate": 35.66,
+          "cumulative": {
+            "recovery_blocked": 10,
+            "recovery_blocked_announce": 10,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 0,
+            "recovery_first_failed": 7586,
+            "recovery_later_success": 122,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 9244
+          }
+        },
+        {
+          "hour": 8,
+          "end_s": 28771.116,
+          "uniq": 59400,
+          "rate": 16.63,
+          "cumulative": {
+            "recovery_blocked": 11,
+            "recovery_blocked_announce": 11,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 0,
+            "recovery_first_failed": 7920,
+            "recovery_later_success": 123,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 9629
+          }
+        },
+        {
+          "hour": 9,
+          "end_s": 32405.117,
+          "uniq": 70809,
+          "rate": 19.49,
+          "cumulative": {
+            "recovery_blocked": 60,
+            "recovery_blocked_announce": 11,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 49,
+            "recovery_first_failed": 8270,
+            "recovery_later_success": 125,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 10034
+          }
+        },
+        {
+          "hour": 10,
+          "end_s": 35978.117,
+          "uniq": 57127,
+          "rate": 15.99,
+          "cumulative": {
+            "recovery_blocked": 160,
+            "recovery_blocked_announce": 12,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 148,
+            "recovery_first_failed": 8566,
+            "recovery_later_success": 126,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 10372
+          }
+        },
+        {
+          "hour": 11,
+          "end_s": 39614.117,
+          "uniq": 45809,
+          "rate": 12.6,
+          "cumulative": {
+            "recovery_blocked": 230,
+            "recovery_blocked_announce": 16,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 214,
+            "recovery_first_failed": 8814,
+            "recovery_later_success": 127,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 10667
+          }
+        },
+        {
+          "hour": 12,
+          "end_s": 43189.116,
+          "uniq": 64222,
+          "rate": 17.96,
+          "cumulative": {
+            "recovery_blocked": 340,
+            "recovery_blocked_announce": 22,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 319,
+            "recovery_first_failed": 9203,
+            "recovery_later_success": 129,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 11103
+          }
+        },
+        {
+          "hour": 13,
+          "end_s": 46827.117,
+          "uniq": 38851,
+          "rate": 10.68,
+          "cumulative": {
+            "recovery_blocked": 406,
+            "recovery_blocked_announce": 25,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 382,
+            "recovery_first_failed": 9456,
+            "recovery_later_success": 131,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 11393
+          }
+        },
+        {
+          "hour": 14,
+          "end_s": 50403.117,
+          "uniq": 60470,
+          "rate": 16.91,
+          "cumulative": {
+            "recovery_blocked": 634,
+            "recovery_blocked_announce": 27,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 608,
+            "recovery_first_failed": 9787,
+            "recovery_later_success": 134,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 11762
+          }
+        },
+        {
+          "hour": 15,
+          "end_s": 53977.116,
+          "uniq": 47450,
+          "rate": 13.28,
+          "cumulative": {
+            "recovery_blocked": 812,
+            "recovery_blocked_announce": 27,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 786,
+            "recovery_first_failed": 10066,
+            "recovery_later_success": 137,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 12091
+          }
+        },
+        {
+          "hour": 16,
+          "end_s": 57606.117,
+          "uniq": 38329,
+          "rate": 10.56,
+          "cumulative": {
+            "recovery_blocked": 945,
+            "recovery_blocked_announce": 29,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 917,
+            "recovery_first_failed": 10294,
+            "recovery_later_success": 137,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 12358
+          }
+        },
+        {
+          "hour": 17,
+          "end_s": 61179.116,
+          "uniq": 54976,
+          "rate": 15.39,
+          "cumulative": {
+            "recovery_blocked": 1144,
+            "recovery_blocked_announce": 31,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 1114,
+            "recovery_first_failed": 10679,
+            "recovery_later_success": 139,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 12803
+          }
+        },
+        {
+          "hour": 18,
+          "end_s": 64816.116,
+          "uniq": 46216,
+          "rate": 12.71,
+          "cumulative": {
+            "recovery_blocked": 1376,
+            "recovery_blocked_announce": 33,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 1344,
+            "recovery_first_failed": 10960,
+            "recovery_later_success": 144,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 13119
+          }
+        },
+        {
+          "hour": 19,
+          "end_s": 68386.117,
+          "uniq": 51960,
+          "rate": 14.55,
+          "cumulative": {
+            "recovery_blocked": 1644,
+            "recovery_blocked_announce": 36,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 1609,
+            "recovery_first_failed": 11245,
+            "recovery_later_success": 146,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 13460
+          }
+        },
+        {
+          "hour": 20,
+          "end_s": 72021.117,
+          "uniq": 37286,
+          "rate": 10.26,
+          "cumulative": {
+            "recovery_blocked": 1788,
+            "recovery_blocked_announce": 37,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 1753,
+            "recovery_first_failed": 11472,
+            "recovery_later_success": 146,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 13726
+          }
+        },
+        {
+          "hour": 21,
+          "end_s": 75595.117,
+          "uniq": 52294,
+          "rate": 14.63,
+          "cumulative": {
+            "recovery_blocked": 2048,
+            "recovery_blocked_announce": 38,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 2012,
+            "recovery_first_failed": 11767,
+            "recovery_later_success": 149,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 14061
+          }
+        },
+        {
+          "hour": 22,
+          "end_s": 79227.117,
+          "uniq": 48690,
+          "rate": 13.41,
+          "cumulative": {
+            "recovery_blocked": 2310,
+            "recovery_blocked_announce": 38,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 2274,
+            "recovery_first_failed": 12069,
+            "recovery_later_success": 152,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 14414
+          }
+        },
+        {
+          "hour": 23,
+          "end_s": 82802.117,
+          "uniq": 47851,
+          "rate": 13.38,
+          "cumulative": {
+            "recovery_blocked": 2570,
+            "recovery_blocked_announce": 41,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 2533,
+            "recovery_first_failed": 12375,
+            "recovery_later_success": 157,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 14781
+          }
+        },
+        {
+          "hour": 24,
+          "end_s": 86400.171,
+          "uniq": 45692,
+          "rate": 12.7,
+          "cumulative": {
+            "recovery_blocked": 2840,
+            "recovery_blocked_announce": 42,
+            "recovery_blocked_then_success": 0,
+            "recovery_blocked_values": 2802,
+            "recovery_first_failed": 12651,
+            "recovery_later_success": 158,
+            "recovery_overflow_events": 0,
+            "recovery_sampled_hashes": 15101
+          }
+        }
+      ],
+      "summary": "24h.summary.json",
+      "windows": "24h.jsonl"
+    }
+  }
+}

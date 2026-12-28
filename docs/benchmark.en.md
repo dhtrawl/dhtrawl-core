@@ -55,8 +55,37 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-26 | `0d55629` (Phase 5c virtual NodeIDs + lock-free Responder + XOR sort, branch) | 120s ×2 / 30min / 4h | same (16-bit zone virtual IDs + closed-loop `passive_promote` + lock-free batching Responder + `res_nodes` XOR sort; 120s: `105.12 / 107.11`; 30m: `122.10` (`219,805` unique, `meta_ok/proc=19.77%`, `q_drop=0`); 4h: `cpu_avg=62.74%` / peak 92.88%, `rss_peak=391.3 MiB`, `gp_fail=7,482,351` (24.4%, +75.7%), `gp_ok=23.15M`, `valid_ann=102,962`, `in_gp=8.10M`, `q_drop=0`, `udp_err=503,871` (1.30%), raw `/var/tmp/bench_rm10_p5c_*`) | 30m: **122.10**; 4h: **95.24** (1,371,463 unique, dup=0; hourly 115.9→102.1→92.7→70.8, last 5m 37.27) | **not merged (4h regressed -4.27/s: XOR-sorting `res_nodes` prioritized Sybil/dead nodes, inflating `gp_fail +75.7%`)** |
 | 2026-12-26 | `1acd379` (Phase 5d revert XOR sort + lifted thermostat ceiling, branch) | 120s ×2 / 30min / 4h | same (reverted `res_nodes` XOR sort, `passive_promote` QPS gate `900/1200`; 120s: `102.98 / 99.33`; 30m: `117.13` (`210,847` unique, `gp_fail=17.2%`, `rss_peak=284.9 MiB`); 4h: `cpu_avg=59.23%` / peak 89.93%, `rss_peak=363.1 MiB`, `gp_fail=4,591,293` (15.0%, fixed), `valid_ann=144,920` (5.23×, `dir_ok=5,596`), `in_gp=11.06M` (2.44×), `q_drop=0`, `udp_err=802,258` (1.73%, +41%), Kanban `Ls` suppressed to `100→153→290→582`, `samp_ok=3.15M` (-20.3%), `new=10.78M` (-13.6%), raw `/var/tmp/bench_rm10_p5d_*`) | 30m: **117.13**; 4h: **86.01** (1,238,518 unique, dup=0; hourly 106.6→85.7→78.9→73.2, last 5m 68.32) | **not merged (falsified on 1 vCPU single-socket: virtual IDs attracted +7.6M inbound packets, raising kernel UDP drops +41% and halving active `Ls` for `-54:1` net ROI; only lock-free Responder & throttled `put_hash` were pure wins)** |
 | 2026-12-27 | `c00cfff` (Phase 4.3 `main` 24h long-run validation) | 24h | same (86400s, `--report-interval-secs 60 --windows-jsonl`, 1,427 windows; `cpu_avg=36.72%`, `rss=432.5` / peak `463.1 MiB` (flat 429.7–432.5 MiB H09–H24, zero leak), `ktable=2,095/1,218`, `sample_ok=29,589,728` / `fail=36,008,746`, `new=31,958,134` / `ign=493,662,822` (6.08%), `in_gp_enq=14,009,801` (157–240/s counter-cyclical floor in H13–H24), `gp_ok=95,188,035`, `dead_pre_filt=21.43M`, `meta_ok=2,692,946/17,131,081` (**15.72%**), `no_peers=33,021`, `whale_grace=54,443`, `ig_rot=5`, `meta_rot=1` (at H24), `bp=4`, `hdrop=0`, `raw_drop=0`, `peer_busy=0`, `udp_err=807,621`, raw `/var/tmp/bench_rm9_p43_24h*.json*`, compact `docs/data/phase43-24h.json`) | **31.17** (2,692,946 unique, dup=0; H1–H4 99.49/s, H5–H8 47.7→21.0, H9–H24 9.3–18.7, last 6h **13.07**, last 1h **10.38**) | **kept (new all-time 24h record, +57.8% vs Phase 2 19.75/s, 4.60× v0.2.9 6.78/s; empirically confirms Section 7.1 stock→birth phase transition)** |
+| 2026-12-27 | `e57edb3` | 120s | Phase 6 · `120-r1` · `--observe-recovery` | **105.69/s** (12,703 unique) | Passive observation |
+| 2026-12-27 | `e57edb3` | 120s | Phase 6 · `120-r2` · `--observe-recovery` | **106.80/s** (12,827 unique) | Passive observation |
+| 2026-12-28 | `e57edb3` | 86400s | Phase 6 · `24h` · `--observe-recovery` | **31.42/s** (2,714,664 unique) | Passive observation |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
+
+## Phase 6 passive recovery observations
+
+Pure crawl on bench-host used one Tokio worker. Both short runs reported every 30 seconds and only checked sampling, as they ended before the 300-second threshold. The 24h run reported every 60 seconds from 2026-12-27 22:42:26 to 2026-12-28 22:42:26 (UTC+8).
+
+| Metric | 120-r1 | 120-r2 | 24h |
+|---|---:|---:|---:|
+| Total / unique | 12,703 / 12,703 | 12,827 / 12,827 | 2,714,664 / 2,714,664 |
+| CPU mean / window peak (%) | 79.33 / 86.00 | 84.25 / 93.62 | 37.88 / 89.23 |
+| RSS final / peak (MiB) | 237.87 / 237.87 | 240.38 / 240.38 | 438.63 / 463.86 |
+| KTable nodes / hashes | 2,048 / 1,140 | 2,052 / 815 | 2,048 / 1,255 |
+| sample_ok / sample_fail | 12,154 / 9,179 | 11,913 / 8,396 | 29,900,939 / 36,752,139 |
+| sample_hashes_new / ignored | 160,996 / 12,746 | 161,231 / 13,683 | 32,686,635 / 499,425,606 |
+| get_peers_ok | 267,267 | 263,461 | 100,484,280 |
+| metadata_success / processed | 12,703 / 70,092 | 12,827 / 70,165 | 2,714,664 / 17,217,449 |
+| recovery_sampled_hashes / first_failed | 77 / 63 | 73 / 56 | 15,101 / 12,651 |
+| recovery_later_success | 0 | 0 | 158 |
+| recovery_blocked / blocked_then_success | 0 / 0 | 0 / 0 | 2,840 / 0 |
+| recovery_blocked_values / blocked_announce | 0 / 0 | 0 / 0 | 2,802 / 42 |
+| recovery_overflow_events | 0 | 0 | 0 |
+
+Of 12,651 sampled hashes that failed initially over 24h, 2,840 (22.45%) hit metadata deduplication at least 300 seconds later. Query results accounted for 2,802 and announcements for 42, with four in both groups. None succeeded after a block during the run. The 158 later successes after initial failure include immediate retries. Candidates can include previously seen peers. Late arrivals had shorter follow-up. Net gains from extra retries need a controlled test.
+
+The 24h rate was 31.42/s versus 31.17/s for Phase 4.3 (+0.81%), with zero duplicates in both runs. One comparison on the public DHT cannot isolate probe overhead from network variation.
+
+Raw directory `/var/tmp/phase6-e57edb3-20261227/` · `{120-r1,120-r2,24h}.summary.json` / `{120-r1,120-r2,24h}.jsonl` · [Configuration and results](./data/phase6.json)
 
 ## Test conditions
 

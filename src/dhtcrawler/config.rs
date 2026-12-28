@@ -29,6 +29,7 @@ pub struct CrawlerConfig {
     pub kanban_sample_concurrency: bool,
     pub bandit_scheduling: bool,
     pub revisit_opportunity_gate: bool,
+    /// Passively track delayed recovery for sampled hashes without scheduling retries.
     pub observe_recovery: bool,
     pub get_peers_timeout: Duration,
     pub frontier_queue_cap: usize,

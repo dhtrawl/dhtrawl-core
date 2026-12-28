@@ -57,7 +57,12 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   <div class="chart-card wide">
     <h3>24 小时长跑对比：每小时平均吞吐 / 24-hour long-run comparison: hourly average (torrents/s)</h3>
     <div class="chart-box"><canvas id="indexLong24hChart"></canvas></div>
-    <p class="chart-note">Latest 24h run: Phase 4.3 (<strong>31.17/s, 2,692,946 unique</strong>, dup=0, last 6h 13.07/s, last hour 10.38/s, peak RSS 463.1 MiB) vs Phase 2 (19.75/s, 1,706,336 unique, +57.8%) vs v0.2.9 baseline (6.78/s, 585,936 unique, 4.60×).</p>
+    <p class="chart-note">Phase 6 · 2,714,664 unique · 31.42/s · 0 duplicates · peak RSS 463.86 MiB. 按最接近整点的报告边界计算区间均速。 Rates use elapsed time between reports nearest each hour.</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>首次失败后被去重拦截的 Hash / Distinct hashes blocked after failure</h3>
+    <div class="chart-box"><canvas id="indexRecoveryChart"></canvas></div>
+    <p class="chart-note">第 12 小时累计 340 个，结束时为 2,840 个。候选可能包含旧 Peer。 Counts include possible repeat peers. Extra retry yield remains unknown.</p>
   </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -72,11 +77,11 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   new Chart(document.getElementById('indexMilestoneChart'), {
     type: 'line',
     data: {
-      labels: ['Original', 'v0.2.x Opt', 'b57dc31 / v0.2.12', 'Phase 1b-v2', 'Phase 2', 'Phase 2.5', 'Phase 3 Step 1', 'Phase 4', 'Phase 4.1', 'Phase 4.2', 'Phase 4.2b', 'Phase 4.3'],
+      labels: ['Original', 'v0.2.x Opt', 'b57dc31 / v0.2.12', 'Phase 1b-v2', 'Phase 2', 'Phase 2.5', 'Phase 3 Step 1', 'Phase 4', 'Phase 4.1', 'Phase 4.2', 'Phase 4.2b', 'Phase 4.3', 'Phase 6'],
       datasets: [
         {
           label: '30min (1800s)',
-          data: [null, null, 22.12, 23.90, 46.66, 54.92, null, 117.95, 122.17, 124.82, 118.96, 121.53],
+          data: [null, null, 22.12, 23.90, 46.66, 54.92, null, 117.95, 122.17, 124.82, 118.96, 121.53, null],
           borderColor: '#38bdf8',
           backgroundColor: 'rgba(56,189,248,0.18)',
           pointBackgroundColor: '#38bdf8',
@@ -88,7 +93,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
         },
         {
           label: '4h (14400s)',
-          data: [null, null, 12.83, null, 39.35, 50.91, 55.31, 66.66, 95.73, 90.69, 98.36, 99.51],
+          data: [null, null, 12.83, null, 39.35, 50.91, 55.31, 66.66, 95.73, 90.69, 98.36, 99.51, null],
           borderColor: '#f59e0b',
           backgroundColor: 'rgba(245,158,11,0.18)',
           pointBackgroundColor: '#f59e0b',
@@ -100,7 +105,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
         },
         {
           label: '120s (short run)',
-          data: [2.16, 32.95, null, 37.57, 42.61, 50.06, 49.89, 101.42, 112.46, 104.66, 103.81, 104.44],
+          data: [2.16, 32.95, null, 37.57, 42.61, 50.06, 49.89, 101.42, 112.46, 104.66, 103.81, 104.44, 106.25],
           borderColor: '#34d399',
           backgroundColor: 'rgba(52,211,153,0.15)',
           pointBackgroundColor: '#34d399',
@@ -280,17 +285,43 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
   (async function () {
     try {
-      const [p43_24h, p2_24h, base24h] = await Promise.all([
+      const [phase6, p43_24h, p2_24h, base24h] = await Promise.all([
+        fetchJson('./data/phase6.json'),
         fetchJson('./data/phase43-24h.json'),
         fetchJson('./data/phase2-24h.json'),
         fetchJson('./data/long24h.json')
       ]);
       const labels = Array.from({ length: 24 }, function (_, i) { return 'h' + String(i).padStart(2, '0'); });
+      const hours = phase6.runs['24h'].hourly;
+      new Chart(document.getElementById('indexRecoveryChart'), {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: '累计候选 / Cumulative blocked hashes',
+            data: hours.map(h => h.cumulative.recovery_blocked),
+            borderColor: '#e879f9',
+            pointRadius: 3
+          }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+        }
+      });
       new Chart(document.getElementById('indexLong24hChart'), {
         type: 'line',
         data: {
           labels: labels,
           datasets: [
+            {
+              label: 'Phase 6 24h (avg 31.42/s, 2.71M unique)',
+              data: hours.map(h => h.rate),
+              borderColor: '#e879f9',
+              borderWidth: 2.5,
+              pointRadius: 3,
+              fill: false
+            },
             {
               label: 'Phase 4.3 24h (avg 31.17/s, 2.69M unique)',
               data: (p43_24h.hourly || []).map(function (h) { return h.rate; }),

@@ -250,6 +250,14 @@ On isolated branch `feat/phase5-multi-id-passive-dht`, we systematically tested 
 - **Phase 5d (`1acd379`, not merged)**: Reverting XOR-sorting and raising `passive_promote` QPS limits to `900/1200` restored `gp_fail` to `15.0%`, held `q_drop=0`, and lowered peak RSS to `363.1 MiB` (-35 MiB), yet 4h throughput dropped to **`86.01 torrents/s`** (1,238,518 unique, -13.50/s vs Phase 4.3).
   - **Key falsification**: Just 7/238 thermostat pulses attracted **`+7.6M` extra inbound UDP packets** (`in_gp=11.06M` = 2.44×, `valid_ann=144,920` = 5.23×), yielding only **`+3,549` extra direct-peer torrents (`+0.25/s`)** while pushing kernel `udp_rcvbuf_errors` under `212 KiB rmem_max` up **+41%** (`568k → 802k`), causing Kanban to halve active BEP-51 concurrency `Ls` (`306→153`, `663→290`) and forfeit `-1.70M` active new hashes (`-13.50/s`, net ROI **`-54:1`**). Virtual NodeIDs therefore belong only on a dedicated multi-core/separate-socket passive listener, not sharing a single `212 KiB` socket with an active crawler.
 
+### Phase 6 passive recovery observations (`e57edb3`, 2026-12-27–28)
+
+The 120s runs returned 105.69/s (12,703) and 106.80/s (12,827). The 24h run returned 2,714,664 unique results. The 24h rate was 31.42/s versus 31.17/s for Phase 4.3 (+0.81%), with zero duplicates in both runs. One comparison on the public DHT cannot isolate probe overhead from network variation.
+
+Of 12,651 sampled hashes that failed initially over 24h, 2,840 (22.45%) hit metadata deduplication at least 300 seconds later. Query results accounted for 2,802 and announcements for 42, with four in both groups. None succeeded after a block during the run. The 158 later successes after initial failure include immediate retries. Candidates can include previously seen peers. Late arrivals had shorter follow-up. Net gains from extra retries need a controlled test.
+
+[Configuration and results](./data/phase6.json) · [Benchmark](./benchmark.en.md)
+
 ## Ineffective and rollback directions
 
 The following directions were verified during iteration to have limited benefit or negative returns; avoid reverting to them:

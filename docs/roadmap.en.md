@@ -206,7 +206,7 @@ Branch `docs/dht-optimization-roadmap` now implements **P0, P1, P2, P3 (includin
 - **No proxy-metric optimization**: Reducing `frontier_dropped_full`, lowering `sample_timeout_rate`, or increasing `sample_hashes_new` is never an end goal—only **exact unique metadata / s** under identical resource constraints counts;
 - **No bundled multi-variable changes**: P0–P3 must never be merged in one untested bundle; every change must remain independently attributable and revertible.
 
-## 8. Phase 6 · Recovery after metadata failure (pending validation)
+## 8. Phase 6 · Recovery after metadata failure (retry yield pending validation)
 
 Which hashes receive another usable peer signal after an initial failure and then hit metadata deduplication? How many would yield unique metadata with one additional attempt?
 
@@ -226,9 +226,11 @@ Append `--observe-recovery` to the existing crawl arguments. The probe is off by
 
 Within a cumulative snapshot, `recovery_blocked - recovery_blocked_then_success` counts unresolved candidates. Window differences can be negative when events span windows. Peers can repeat, late arrivals have shorter follow-up, and upstream hash suppression is invisible. Do not interpret the count as lost output or extrapolate by multiplying by 1,024.
 
+**[2026-12-28 · 24h](./benchmark.en.md)** · Of 12,651 sampled hashes that failed initially over 24h, 2,840 (22.45%) hit metadata deduplication at least 300 seconds later. Query results accounted for 2,802 and announcements for 42, with four in both groups. None succeeded after a block during the run. The 158 later successes after initial failure include immediate retries. Candidates can include previously seen peers. Late arrivals had shorter follow-up. Net gains from extra retries need a controlled test.
+
 ### 6.1 Randomized comparison (planned)
 
-1. Assign each eligible hash once using independent randomization. Report announcements and query responses separately. Keep the original policy in control and allow at most one extra attempt in treatment. Exclude successful, in-flight and banned hashes and invalid peers. Honor the existing failed-peer cache and backpressure.
+1. Randomize each eligible hash once within its first-source and enrollment-time stratum. Report announcements and query responses separately. Keep the original policy in control and allow at most one extra attempt in treatment. Exclude successful, in-flight and banned hashes and invalid peers. Honor the existing failed-peer cache and backpressure.
 2. Use only idle capacity. Count assignments, budget denials, actual attempts and successes separately. Analyze by assignment including budget denials. Follow both arms for 30 minutes and report incomplete observations separately.
 3. Compare unique success proportions, extra TCP/UDP costs and overall unique throughput. Run separate sequential on/off comparisons to check net benefit under shared capacity. Require zero duplicates and check peak memory and packet loss.
 4. Run sequentially on the designated benchmark host only. Two 120-second runs check overhead. The 300-second gate requires a longer run such as 660 seconds. Use 30 minutes for regression checks and longer runs for full follow-up and sustained yield.
