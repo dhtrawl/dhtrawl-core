@@ -156,6 +156,7 @@ struct HashRequest {
 
 #[derive(Clone, Debug)]
 struct MetadataRequest {
+    recovery: bool,
     info_hash: Id,
     source_generation: Option<u64>,
     node: Option<SocketAddr>,
@@ -1068,7 +1069,8 @@ impl Crawler {
         let inner = Arc::new(Inner {
             config: config.clone(),
             counters: Arc::new(CrawlerCounters {
-                recovery: config.observe_recovery.then(RecoveryProbe::default),
+                recovery: (config.observe_recovery || config.recovery_trial)
+                    .then(|| RecoveryProbe::new(config.recovery_trial)),
                 ..Default::default()
             }),
             ktable,
@@ -1177,6 +1179,13 @@ impl Crawler {
 
     pub fn ktable(&self) -> Arc<KTable> {
         Arc::clone(&self.inner.ktable)
+    }
+
+    /// The bench refreshes this lease every five seconds. Missing metrics fail closed.
+    pub fn set_recovery_budget(&self, healthy: bool) {
+        if let Some(probe) = &self.inner.counters.recovery {
+            probe.update_budget(healthy);
+        }
     }
 
     pub fn counters(&self) -> Arc<CrawlerCounters> {
@@ -1563,6 +1572,32 @@ impl Inner {
                 .fetch_add(1, Ordering::Relaxed);
         } else {
             self.record_hash_queue_peak();
+        }
+    }
+
+    fn recovery_idle(&self) -> bool {
+        self.state() == CrawlerState::Running
+            && !self.backpressure.paused.load(Ordering::Relaxed)
+            && self.hash_queue_len() * 10 < self.get_peers_tx.max_capacity()
+            && self.metadata_queue_len() * 10 < self.metadata_tx.max_capacity()
+    }
+
+    fn on_blocked(&self, id: Id, event: RecoveryEvent, peers: &[SocketAddr]) {
+        let Some(probe) = &self.counters.recovery else { return };
+        let Some(peer) = probe.blocked(id, event, peers) else { return };
+        let request = MetadataRequest {
+            recovery: true,
+            info_hash: id,
+            source_generation: None,
+            node: None,
+            peers: vec![peer],
+            alt_nodes: Vec::new(),
+            retries: 0,
+        };
+        if !self.recovery_idle() || self.metadata_tx.try_send(request).is_err() {
+            probe.deny(id);
+        } else {
+            self.record_metadata_queue_peak();
         }
     }
 
@@ -2597,6 +2632,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
         if let Some(peer) = req.direct_peer {
             inner
                 .send_metadata_request(MetadataRequest {
+                    recovery: false,
                     info_hash: req.info_hash,
                     source_generation: req.source_generation,
                     node: None,
@@ -2745,9 +2781,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                 !seen
             };
             if !should_send {
-                if let Some(probe) = &inner.counters.recovery {
-                    probe.blocked(req.info_hash, RecoveryEvent::BlockedValues, &values);
-                }
+                inner.on_blocked(req.info_hash, RecoveryEvent::BlockedValues, &values);
                 inner
                     .counters
                     .metadata_duplicate_skipped
@@ -2762,6 +2796,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                 .collect();
             inner
                 .send_metadata_request(MetadataRequest {
+                    recovery: false,
                     info_hash: req.info_hash,
                     source_generation: req.source_generation,
                     node: Some(node_addr),
@@ -2847,6 +2882,7 @@ async fn fetch_metadata_request(
     let budget = inner.config.meta_info_timeout;
     let started = tokio::time::Instant::now();
     let info_hash = req.info_hash;
+    let recovery = req.recovery;
     let total_candidates = peers.len();
 
     let plan = if inner.config.metadata_adaptive_race {
@@ -2881,10 +2917,11 @@ async fn fetch_metadata_request(
                 let inner = Arc::clone(&inner);
                 set.spawn(async move {
                     let guard = inner.observations.stages[PEER_ATTEMPT].begin(Some(peer));
-                    if let Some(probe) = &inner.counters.recovery {
-                        probe.attempted(info_hash, peer);
-                    }
-                    let result = inner.requester.request(info_hash, peer).await;
+                    let result = inner.requester.request_observed(info_hash, peer, recovery, || {
+                        if let Some(probe) = &inner.counters.recovery {
+                            probe.attempted(info_hash, peer);
+                        }
+                    }).await;
                     guard.finish(match &result {
                         Ok(_) => Outcome::Success,
                         Err(RequesterError::Timeout) => Outcome::Timeout,
@@ -3020,6 +3057,9 @@ async fn fetch_metadata_request(
     };
 
     if let Err(err) = banning::check(&resp.info) {
+        if let Some(probe) = &inner.counters.recovery {
+            probe.ban(req.info_hash);
+        }
         inner
             .counters
             .metadata_banned
@@ -3095,11 +3135,23 @@ fn spawn_metadata_workers(
                     } => req,
                 };
                 let Some(req) = req else { return };
+                if let Some(probe) = &inner.counters.recovery {
+                    let admitted = if req.recovery {
+                        let peer = req.peers[0];
+                        probe.start_trial(req.info_hash, peer,
+                            inner.recovery_idle() && !inner.failed_peers.contains(peer))
+                    } else {
+                        tokio::select! {
+                            _ = shutdown.cancelled() => return,
+                            admitted = probe.begin(req.info_hash) => admitted,
+                        }
+                    };
+                    if !admitted {
+                        continue;
+                    }
+                }
                 let work = inner.observations.stages[METADATA_WORK].begin(None);
                 let resolution = inner.observations.stages[METADATA_RESOLUTION].begin(req.node);
-                if let Some(probe) = &inner.counters.recovery {
-                    probe.begin(req.info_hash);
-                }
                 let (result, peers_attempted) =
                     fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
                 if result.is_none() && shutdown.is_cancelled() {
@@ -3117,7 +3169,7 @@ fn spawn_metadata_workers(
                 }
                 if let Some((torrent, winning_peer)) = result {
                     if let Some(origin_bucket) = inner.observations.sources.success(
-                        req.info_hash, req.source_generation, req.node.is_none(), req.retries > 0,
+                        req.info_hash, req.source_generation, req.node.is_none() && !req.recovery, req.retries > 0,
                         [
                             inner.counters.ignore_hashes_rotations.load(Ordering::Relaxed),
                             inner.counters.metadata_seen_rotations.load(Ordering::Relaxed),
@@ -3133,7 +3185,7 @@ fn spawn_metadata_workers(
                             .metadata_retry_success
                             .fetch_add(1, Ordering::Relaxed);
                     }
-                    if req.node.is_none() {
+                    if req.node.is_none() && !req.recovery {
                         inner
                             .counters
                             .inbound_direct_peer_success
@@ -3147,7 +3199,7 @@ fn spawn_metadata_workers(
                         .fetch_add(1, Ordering::Relaxed);
                     // Bayesian retry gate: once >=4 distinct peers already failed, posterior
                     // availability is negligible (~1-2%), so only retry hashes with <=3 attempts.
-                    if req.retries < 1 && peers_attempted <= 3 {
+                    if !req.recovery && req.retries < 1 && peers_attempted <= 3 {
                         let allow_retry = if inner.config.metadata_adaptive_race {
                             let meta_util = inner.metadata_queue_len() as f64
                                 / inner.metadata_tx.max_capacity().max(1) as f64;
@@ -3216,8 +3268,9 @@ fn spawn_announce_loop(
                             .fetch_add(1, Ordering::Relaxed);
                     }
                     if seen {
-                        if let Some(probe) = &inner.counters.recovery {
-                            probe.blocked(ev.info_hash, RecoveryEvent::BlockedAnnounce, &[canonical_peer_addr(ev.peer)]);
+                        let peer = canonical_peer_addr(ev.peer);
+                        if !inner.config.recovery_trial || !inner.failed_peers.contains(peer) {
+                            inner.on_blocked(ev.info_hash, RecoveryEvent::BlockedAnnounce, &[peer]);
                         }
                         inner
                             .counters
@@ -3226,6 +3279,7 @@ fn spawn_announce_loop(
                         continue;
                     }
                     let req = MetadataRequest {
+                        recovery: false,
                         info_hash: ev.info_hash,
                         source_generation: None,
                         node: None,
@@ -3434,6 +3488,7 @@ mod tests {
             .inner
             .metadata_tx
             .send(MetadataRequest {
+                recovery: false,
                 info_hash: Id::random(),
                 source_generation: None,
                 node: None,
@@ -3471,18 +3526,11 @@ mod tests {
         assert!(crawler.lifecycle_times().stopped_at.is_some());
     }
 
-    #[tokio::test]
-    async fn fetch_metadata_request_fetches_from_fake_peer() {
-        let (crawler, _rx) = test_crawler().await;
-        let info_bytes = b"d6:lengthi12345e4:name8:test.bin12:piece lengthi16384e6:pieces20:01234567890123456789ee".to_vec();
-        let mut hasher = Sha1::new();
-        hasher.update(&info_bytes);
-        let info_hash = Id(hasher.finalize().into());
+    async fn fake_metadata_peer(info_hash: Id, metadata: Vec<u8>) -> (SocketAddr, JoinHandle<()>) {
         let peer_id = Id([0x42; 20]);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let metadata = info_bytes.clone();
         let peer = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut hs = [0u8; 68];
@@ -3557,10 +3605,77 @@ mod tests {
             }
         });
 
+        (addr, peer)
+    }
+
+    #[tokio::test]
+    async fn recovery_trial_delivers_one_verified_result_without_direct_or_retry_credit() {
+        let mut config = CrawlerConfig::default();
+        config.bootstrap_nodes.clear();
+        config.scaling_factor = 1;
+        config.recovery_trial = true;
+        config.dht_server.addr = "127.0.0.1:0".parse().unwrap();
+        let (crawler, mut output) = Crawler::bind(config).await.unwrap();
+        let inner = &crawler.inner;
+        let probe = inner.counters.recovery.as_ref().unwrap();
+        let old = "192.0.2.1:1".parse().unwrap();
+        // Exercise the actual 1/1024 sampler and both possible pair orders.
+        let pair: Vec<_> = (1..=100_000).filter_map(|n| {
+            let info = format!("d6:lengthi12345e4:name12:{n:08}.bin12:piece lengthi16384e6:pieces20:01234567890123456789ee").into_bytes();
+            let id = Id(Sha1::digest(&info).into());
+            probe.seed_sampled_failure(id, old).then_some((id, info))
+        }).take(2).collect();
+        assert_eq!(pair.len(), 2);
+        let mut peers = Vec::new();
+        let mut expected = None;
+        crawler.set_recovery_budget(true);
+        for (id, info) in pair {
+            let (addr, handle) = fake_metadata_peer(id, info).await;
+            let before = inner.metadata_queue_len();
+            inner.on_blocked(id, RecoveryEvent::BlockedValues, &[old, addr]);
+            inner.on_blocked(id, RecoveryEvent::BlockedAnnounce, &[addr]);
+            if inner.metadata_queue_len() > before {
+                expected = Some(id);
+            }
+            peers.push(handle);
+        }
+        assert_eq!(inner.metadata_queue_len(), 1);
+        let shutdown = CancellationToken::new();
+        let rx = crawler.metadata_rx.lock().unwrap().take().unwrap();
+        let workers = spawn_metadata_workers(inner.clone(), rx, shutdown.clone());
+        let result = tokio::time::timeout(Duration::from_secs(3), output.recv())
+            .await.expect("trial timeout").unwrap();
+        assert_eq!(Some(result.info_hash), expected);
+        assert!(!probe.begin(result.info_hash).await);
+        let stats = inner.counters.snapshot();
+        assert_eq!(stats.metadata_success, 1);
+        assert_eq!(stats.inbound_direct_peer_success, 0);
+        assert_eq!(stats.metadata_retry_success, 0);
+        assert_eq!(stats.metadata_retries_sent, 0);
+        let json = serde_json::to_value(stats).unwrap();
+        assert_eq!(json["recovery_trial_control"], 1);
+        assert_eq!(json["recovery_trial_treatment"], 1);
+        assert_eq!(json["recovery_trial_tcp_starts"], 1);
+        assert_eq!(json["recovery_trial_verified"], 1);
+        assert_eq!(json["recovery_trial_treatment_followed"], 0);
+        shutdown.cancel();
+        for w in workers { w.await.unwrap(); }
+        for p in peers { p.abort(); }
+    }
+
+    #[tokio::test]
+    async fn fetch_metadata_request_fetches_from_fake_peer() {
+        let (crawler, _rx) = test_crawler().await;
+        let info_bytes = b"d6:lengthi12345e4:name8:test.bin12:piece lengthi16384e6:pieces20:01234567890123456789ee".to_vec();
+        let mut hasher = Sha1::new();
+        hasher.update(&info_bytes);
+        let info_hash = Id(hasher.finalize().into());
+        let (addr, peer) = fake_metadata_peer(info_hash, info_bytes).await;
         let ((res, winning_peer), attempted) = {
             let (out, attempted) = fetch_metadata_request(
                 Arc::clone(&crawler.inner),
                 MetadataRequest {
+                    recovery: false,
                     info_hash,
                     source_generation: None,
                     node: None,

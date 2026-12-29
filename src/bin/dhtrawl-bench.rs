@@ -84,6 +84,8 @@ struct CrawlArgs {
     no_revisit_gate: bool,
     #[arg(long, help = "Passively sample 1/1024 hashes for delayed recovery diagnostics")]
     observe_recovery: bool,
+    #[arg(long, help = "Run the sampled, randomized one-peer trial (implies --observe-recovery)")]
+    recovery_trial: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -479,6 +481,23 @@ fn self_rss_mib() -> f64 {
     self_mem().rss_mib
 }
 
+type HealthSample = (Instant, Option<u64>, serde_json::Value);
+
+fn recovery_healthy(prev: &HealthSample, cur: &HealthSample, rss_mib: f64) -> bool {
+    // Same Linux CPU tick convention as the existing bench reports (100 Hz).
+    let Some(ticks) = cur.1.zip(prev.1).and_then(|(n, p)| n.checked_sub(p)) else {
+        return false;
+    };
+    let delta = |key: &str| cur.2[key].as_u64()?.checked_sub(prev.2[key].as_u64()?);
+    let (Some(errors), Some(received)) = (delta("udp_rcvbuf_errors"), delta("udp_in_datagrams")) else {
+        return false;
+    };
+    let dt = cur.0.duration_since(prev.0).as_secs_f64();
+    dt > 0.0 && dt <= 10.0 && ticks as f64 / dt < 75.0
+        && rss_mib > 0.0 && rss_mib < 465.0
+        && received > 0 && (errors as f64 / received as f64) < 0.005
+}
+
 fn socket_snapshot() -> serde_json::Value {
     let open_fds = std::fs::read_dir("/proc/self/fd")
         .map(|d| d.count())
@@ -651,7 +670,8 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     if args.no_bandit {
         config.bandit_scheduling = false;
     }
-    config.observe_recovery = args.observe_recovery;
+    config.observe_recovery = args.observe_recovery || args.recovery_trial;
+    config.recovery_trial = args.recovery_trial;
     if args.no_revisit_gate {
         config.revisit_opportunity_gate = false;
     }
@@ -682,6 +702,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                 "scaling_factor": config.scaling_factor,
                 "allow_ipv6": config.allow_ipv6,
                 "observe_recovery": config.observe_recovery,
+                "recovery_trial": config.recovery_trial,
                 "listen": config.dht_server.addr,
                 "frontier_mode": config.frontier_mode,
                 "frontier_lifo": config.frontier_lifo,
@@ -755,6 +776,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     let interrupt = window_interrupt();
     tokio::pin!(interrupt);
     let mut stream_error = None;
+    let mut health = (started, cpu_start_observed, socket_stats_start.clone());
     let mut last_cpu_ticks = cpu_start_observed;
     let mut last_net = net_start_observed;
     let deadline_sleep = tokio::time::sleep_until(deadline);
@@ -784,6 +806,11 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             }
             _ = report_tick.tick() => {
                 let now = Instant::now();
+                if args.recovery_trial && now.duration_since(health.0) >= Duration::from_secs(5) {
+                    let next = (now, proc_cpu_ticks(), socket_snapshot());
+                    crawler.set_recovery_budget(recovery_healthy(&health, &next, self_rss_mib()));
+                    health = next;
+                }
                 if now.duration_since(last_report_at) >= Duration::from_secs(report_interval) {
                     let dt = now.duration_since(last_report_at).as_secs_f64().max(1e-9);
                     let d_t = total_torrents - last_report_torrents;
@@ -992,7 +1019,8 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             "observability_windows": observability_windows,
             "observability_final_window": observability_final_window,
         });
-        value["observe_recovery"] = args.observe_recovery.into();
+        value["observe_recovery"] = (args.observe_recovery || args.recovery_trial).into();
+        value["recovery_trial"] = args.recovery_trial.into();
         if let Some(path) = &args.windows_jsonl {
             value["windows_jsonl"] = serde_json::json!(path.display().to_string());
             value["stop_reason"] = serde_json::json!(stop_reason);
@@ -1309,6 +1337,21 @@ async fn run_api(args: ApiArgs) -> Result<(), String> {
 mod windows_jsonl_tests {
     use super::*;
     use std::io::{self, Cursor};
+
+    #[test]
+    fn trial_budget_fails_closed_on_pressure_or_missing_data() {
+        let at = Instant::now();
+        let sample = |secs,ticks,errors| (at + Duration::from_secs(secs), ticks, serde_json::json!({
+            "udp_in_datagrams": secs * 2000, "udp_rcvbuf_errors": errors
+        }));
+        let a = sample(0, Some(0), 0);
+        let b = sample(5, Some(200), 0);
+        assert!(recovery_healthy(&a,&b,420.0));
+        assert!(!recovery_healthy(&a,&b,465.0));
+        assert!(!recovery_healthy(&a,&sample(5,None,0),420.0));
+        assert!(!recovery_healthy(&a,&sample(5,Some(375),0),420.0));
+        assert!(!recovery_healthy(&a,&sample(5,Some(200),50),420.0));
+    }
 
     #[test]
     fn complete_lines_survive_missing_final_and_partial_record() {

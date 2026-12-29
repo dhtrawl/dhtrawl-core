@@ -20,6 +20,30 @@ def read(*rows):
 
 
 class TestYield(unittest.TestCase):
+    def test_trial_distinguishes_control_denials_and_incomplete_follow_up(self):
+        header = dict(record_type="header", config=dict(duration_secs=7200, recovery_trial=True))
+        r = record(7200, 10, True, untried_values=5, skips_untried=5,
+                   untried_followed=4, untried_followed_success=1)
+        a = dict(assigned=2, followed=2, successful=0)
+        b = dict(assigned=3, followed=2, successful=1)
+        fields = dict(control=2, control_followed=2, control_success=0,
+                      treatment=3, treatment_followed=2, treatment_success=1,
+                      budget_denied=2, stale=0, started=1, tcp_starts=1, verified=1,
+                      strata=[dict(source="values", from_hour=8, control=a, treatment=b)])
+        r["crawl_stats"].update({"recovery_trial_"+k: v for k,v in fields.items()})
+        result = analyze(map(json.dumps,[header, r]))["total"]
+        self.assertNotIn("natural_success_share_30m", result["sampled"])
+        self.assertEqual(result["trial"]["treatment"]["pending"], 1)
+        self.assertEqual(result["trial"]["stratified_difference"], 0.5)
+        a["followed"] = 0
+        r["crawl_stats"]["recovery_trial_control_followed"] = 0
+        result = analyze(map(json.dumps,[header,r]))
+        self.assertIsNone(result["total"]["trial"]["stratified_difference"])
+        self.assertIn("trial_incomplete_strata", result["warnings"])
+        r["crawl_stats"]["recovery_trial_verified"] = 2
+        with self.assertRaises(ValueError):
+            analyze(map(json.dumps,[header,r]))
+
     def test_follow_up_across_boundary(self):
         initial = dict(queries=10, queries_after_success=2, skips_untried=3,
                        untried_values=1, untried_announce=1, skips_success=2)

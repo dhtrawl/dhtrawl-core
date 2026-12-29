@@ -41,6 +41,51 @@ def metrics(seconds, counts):
     return out
 
 
+def trial_report(stats):
+    """ITT analysis. A budget denial stays in its assigned arm."""
+    def count(key):
+        n = stats["recovery_trial_" + key]
+        if type(n) is not int or n < 0:
+            raise ValueError("invalid trial counter " + key)
+        return n
+
+    def arm(row):
+        n, f, y = (row[k] for k in ("assigned", "followed", "successful"))
+        if not (all(type(v) is int for v in (n, f, y)) and 0 <= y <= f <= n):
+            raise ValueError("invalid trial arm")
+        return dict(assigned=n, followed=f, successful=y, pending=n-f, rate=ratio(y, f))
+
+    totals = {k: arm(dict(assigned=count(k), followed=count(k+"_followed"),
+                          successful=count(k+"_success"))) for k in ("control", "treatment")}
+    treatment = totals["treatment"]["assigned"]
+    if not (count("verified") <= count("tcp_starts") <= count("started") and
+            count("started") + count("stale") + count("budget_denied") <= treatment):
+        raise ValueError("inconsistent trial dispatch")
+    groups, weighted, weight, unsupported = [], 0.0, 0, 0
+    for row in stats["recovery_trial_strata"]:
+        a, b = arm(row["control"]), arm(row["treatment"])
+        if abs(a["assigned"] - b["assigned"]) > 1:
+            raise ValueError("unbalanced assignments")
+        size = a["followed"] + b["followed"]
+        diff = None
+        if a["followed"] and b["followed"]:
+            diff = b["rate"] - a["rate"]
+            weight += size
+            weighted += size * diff
+        else:
+            unsupported += size
+        groups.append(dict(source=row["source"], from_hour=row["from_hour"],
+                           control=a, treatment=b, difference=diff))
+    for name, result in totals.items():
+        for key in ("assigned", "followed", "successful"):
+            if sum(g[name][key] for g in groups) != result[key]:
+                raise ValueError("trial stratum totals disagree")
+    return dict(**totals, strata=groups, unmatched_followed=unsupported,
+                stratified_difference=ratio(weighted, weight) if not unsupported else None,
+                matched_difference=ratio(weighted, weight), matched_followed=weight,
+                **{k: count(k) for k in ("budget_denied", "stale", "started", "tcp_starts", "verified")})
+
+
 def analyze(lines, period=3600):
     if period <= 0:
         raise ValueError("interval must be positive")
@@ -71,6 +116,8 @@ def analyze(lines, period=3600):
         t, stats = r["elapsed_s"], r["crawl_stats"]
         if not math.isfinite(t) or t <= last_t:
             raise ValueError(f"line {number}: expected increasing elapsed_s")
+        if bool(header.get("recovery_trial")) != ("recovery_trial_strata" in stats):
+            raise ValueError("trial configuration and counters disagree")
         counts = {k: stats[k] for k in BASE}
         counts["unique_torrents"] = r["unique_torrents"]
         counts["total_torrents"] = r["total_torrents"]
@@ -115,6 +162,15 @@ def analyze(lines, period=3600):
             warnings.append("cohort_overflow")
         if last["recovery_skips_truncated"]:
             warnings.append("endpoint_history_truncated")
+    if header.get("recovery_trial"):
+        total["trial"] = trial_report(stats)
+        for report in [total, *windows]:
+            sampled = report["sampled"]
+            sampled["combined_success_share_30m"] = sampled.pop("natural_success_share_30m")
+        if total["trial"]["unmatched_followed"]:
+            warnings.append("trial_incomplete_strata")
+        if not total["trial"]["matched_followed"]:
+            warnings.append("trial_no_matched_follow_up")
     return dict(stop_reason=reason, warnings=warnings, total=total, windows=windows)
 
 

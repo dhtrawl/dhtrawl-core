@@ -31,6 +31,8 @@ pub struct CrawlerConfig {
     pub revisit_opportunity_gate: bool,
     /// Passively track delayed recovery for sampled hashes without scheduling retries.
     pub observe_recovery: bool,
+    /// Randomized one-peer recovery. Requires an external health heartbeat.
+    pub recovery_trial: bool,
     pub get_peers_timeout: Duration,
     pub frontier_queue_cap: usize,
     pub frontier_lifo: bool,
@@ -62,6 +64,7 @@ impl Default for CrawlerConfig {
             bandit_scheduling: true,
             revisit_opportunity_gate: true,
             observe_recovery: false,
+            recovery_trial: false,
             get_peers_timeout: DEFAULT_GET_PEERS_TIMEOUT,
             frontier_queue_cap: DEFAULT_FRONTIER_QUEUE_CAP,
             frontier_lifo: DEFAULT_FRONTIER_LIFO,

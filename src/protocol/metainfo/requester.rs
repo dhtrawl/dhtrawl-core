@@ -112,14 +112,29 @@ impl MetadataRequester {
         info_hash: Id,
         addr: SocketAddr,
     ) -> Result<Response, RequesterError> {
+        self.request_observed(info_hash, addr, false, || {}).await
+    }
+
+    pub(crate) async fn request_observed(
+        &self,
+        info_hash: Id,
+        addr: SocketAddr,
+        idle_only: bool,
+        on_connect: impl FnOnce(),
+    ) -> Result<Response, RequesterError> {
         if addr.port() == 0 {
             return Err(RequesterError::InvalidPeerAddress);
         }
         let addr = canonical_peer_addr(addr);
-        let permit = tokio::time::timeout(self.timeout, self.semaphore.acquire())
-            .await
-            .map_err(|_| RequesterError::Busy)?
-            .map_err(|_| RequesterError::Timeout)?;
+        let permit = if idle_only {
+            self.semaphore.try_acquire().map_err(|_| RequesterError::Busy)?
+        } else {
+            tokio::time::timeout(self.timeout, self.semaphore.acquire())
+                .await
+                .map_err(|_| RequesterError::Busy)?
+                .map_err(|_| RequesterError::Timeout)?
+        };
+        on_connect();
         let result = tokio::time::timeout(self.timeout, self.request_inner(info_hash, addr))
             .await
             .map_err(|_| RequesterError::Timeout)?;
@@ -489,6 +504,19 @@ mod tests {
     use bendy::value::Value;
     use sha1::{Digest, Sha1};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn trial_cannot_wait_for_a_permit_or_count_busy_as_attempted() {
+        let requester = MetadataRequester::new(RequesterConfig {
+            max_concurrent_requests: 1,
+            ..Default::default()
+        });
+        let _permit = requester.semaphore.acquire().await.unwrap();
+        let result = requester.request_observed(
+            Id::ZERO, "127.0.0.1:1".parse().unwrap(), true, || panic!("no permit")
+        ).await;
+        assert!(matches!(result, Err(RequesterError::Busy)));
+    }
 
     fn encode_metadata_frame(msg_type: i64, piece: i64, payload: &[u8]) -> Vec<u8> {
         let mut dict = std::collections::BTreeMap::new();

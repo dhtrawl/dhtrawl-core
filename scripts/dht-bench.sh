@@ -15,7 +15,13 @@ Any default flag can be overridden by passing the corresponding flag in
 [extra arguments], for example:
   scripts/dht-bench.sh --duration-secs 90 --scaling-factor 10
   scripts/dht-bench.sh --duration-secs 660 --report-interval-secs 30 --observe-recovery
+  scripts/dht-bench.sh --duration-secs 86400 --report-interval-secs 60 --allow-ipv6 --recovery-trial --windows-jsonl trial.jsonl
   scripts/dht-bench.sh --metadata-timeout-ms 6000 --dht-query-timeout-ms 4000
+
+--recovery-trial opts into one extra idle-only TCP attempt for half of
+eligible sampled hashes. --observe-recovery alone remains passive.
+Use python3 scripts/observe_yield.py trial.jsonl for the 30-minute outcome
+by assignment, including denials. Short runs check overhead only.
 
 Environment variables:
   DHTRAWL_BENCH  path to dhtrawl-bench binary
