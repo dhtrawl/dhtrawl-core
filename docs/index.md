@@ -43,7 +43,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 </style>
 ## 可视化总览 / Charts
 
-[完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-120-r2)
+[完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-1800)
 
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
@@ -110,7 +110,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
       datasets: [
         {
           label: '30min (1800s)',
-          data: [null, null, 22.12, 23.90, 46.66, 54.92, null, 117.95, 122.17, 124.82, 118.96, 121.53, null, 117.84, null],
+          data: [null, null, 22.12, 23.90, 46.66, 54.92, null, 117.95, 122.17, 124.82, 118.96, 121.53, null, 117.84, 116.73],
           borderColor: '#38bdf8',
           backgroundColor: 'rgba(56,189,248,0.18)',
           pointBackgroundColor: '#38bdf8',

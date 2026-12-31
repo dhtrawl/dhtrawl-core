@@ -6,7 +6,9 @@ This document records the 11 optimization milestones of the `bitmagnet-rs` DHT c
 
 ## Recovery experiments
 
-[Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-120-r2) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
+[Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-1800) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
+
+In the 660-second run the budget blocked all five treatment assignments. Phase 6.2 averaged 116.73/s over 30 minutes, above the 22.12/s regression threshold and 0.94% below the single Phase 6.1 run of equal duration. Of 23 assignments per arm, 22 treatment attempts were denied by the budget. The sole extra lookup received a reply with no usable peer. Neither run had extra TCP connections or complete 30-minute follow-up. Recovery rates are pending validation.
 
 Phase 6 Detail observed 1,876 sampled hashes with an untried peer after failure. Of those, 1,766 completed 30 minutes of follow-up with zero successes.
 
@@ -24,6 +26,8 @@ Phase 6.2 randomizes at sample deduplication, retaining 1/1024 sampling and a 30
 | 6.1 · 24h | 2,693,832 | 31.18 | 40.14 / 93.96 | 433.13 / 473.57 | 2,048 / 1,282 | 29,519,950 | 32,872,089 / 493,021,185 | 103,102,562 |
 | 6.2 · 120-r1 | 11,955 | 99.52 | 84.08 / 90.55 | 223.71 / 235.88 | 2,048 / 831 | 11,882 | 160,465 / 13,718 | 264,468 |
 | 6.2 · 120-r2 | 12,232 | 101.84 | 81.22 / 87.86 | 240.86 / 240.86 | 2,062 / 737 | 11,722 | 163,717 / 13,162 | 272,219 |
+| 6.2 · 660 | 75,482 | 114.35 | 86.40 / 94.23 | 260.44 / 263.08 | 2,065 / 1,207 | 71,278 | 847,163 / 153,802 | 1,496,382 |
+| 6.2 · 1800 | 210,139 | 116.73 | 86.87 / 94.40 | 294.51 / 294.51 | 2,048 / 1,211 | 201,038 | 2,189,907 / 571,888 | 3,926,529 |
 
 [Conditions and raw file locations](./benchmark.en.md)
 
