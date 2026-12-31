@@ -4,6 +4,25 @@
 
 This document records the 11 optimization milestones of the `bitmagnet-rs` DHT crawler, ineffective/rollback directions, and benchmark/observation script usage. See [benchmark.en.md](./benchmark.en.md) for test conditions, standard commands, and full results.
 
+## Recovery experiments
+
+Phase 6 Detail observed 1,876 sampled hashes with an untried peer after failure. Of those, 1,766 completed 30 minutes of follow-up with zero successes.
+
+Phase 6.1 randomized hashes at metadata deduplication by source and runtime block. Among hashes with complete 30-minute follow-up, treatment recovered 61/957 (6.37%) and control recovered 0/963. Of the 1,008 / 1,012 assignments, 51 / 49 lacked full follow-up. The 95 budget denials retained their original assignments. The 913 extra TCP attempts yielded 63 verified results regardless of follow-up. Cross-day throughput differences cannot establish a causal gain.
+
+Phase 6.2 randomizes at sample deduplication, retaining 1/1024 sampling and a 300-second cooldown. Treatment queries the sample source once and tries at most one untried peer. Control follows the ordinary path. Eligibility differs between trials, so compare 30-minute recovery within each run. Full-day impact is pending validation.
+
+| Phase · run | Total = unique = metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 6 Detail · 24h | 2,684,171 | 31.07 | 39.16 / 95.16 | 427.48 / 465.77 | 2,051 / 1,262 | 29,689,870 | 32,160,686 / 495,875,702 | 98,520,628 |
+| 6.1 · 120-r1 | 10,340 | 86.03 | 93.43 / 94.91 | 235.28 / 238.40 | 2,071 / 1,118 | 9,788 | 137,032 / 10,220 | 232,708 |
+| 6.1 · 120-r2 | 10,702 | 89.05 | 90.86 / 94.80 | 222.72 / 239.97 | 2,056 / 657 | 10,150 | 140,834 / 9,407 | 254,183 |
+| 6.1 · 660 | 73,025 | 110.62 | 88.09 / 96.76 | 257.19 / 270.99 | 2,052 / 1,298 | 71,128 | 849,948 / 159,249 | 1,519,231 |
+| 6.1 · 1800 | 212,131 | 117.84 | 86.70 / 96.37 | 292.52 / 303.61 | 2,048 / 1,362 | 203,618 | 2,259,570 / 604,738 | 3,962,994 |
+| 6.1 · 24h | 2,693,832 | 31.18 | 40.14 / 93.96 | 433.13 / 473.57 | 2,048 / 1,282 | 29,519,950 | 32,872,089 / 493,021,185 | 103,102,562 |
+
+[Conditions and raw file locations](./benchmark.en.md)
+
 ## Optimization milestones
 
 Real public-DHT results on the same remote host (`scaling_factor=10`):

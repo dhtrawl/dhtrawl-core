@@ -67,7 +67,12 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   <div class="chart-card wide">
     <h3>首次失败后被去重拦截的 Hash / Distinct hashes blocked after failure</h3>
     <div class="chart-box"><canvas id="indexRecoveryChart"></canvas></div>
-    <p class="chart-note">第 12 小时累计 340 个，结束时为 2,840 个。候选可能包含旧 Peer。 Counts include possible repeat peers. Extra retry yield remains unknown.</p>
+    <p class="chart-note">第 12 小时累计 340 个，结束时为 2,840 个。候选可能包含旧 Peer。 Counts include possible repeat peers. Phase 6.1 measured recovery separately below.</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>Phase 6.1 · 30 分钟恢复率 / Recovery within 30 minutes</h3>
+    <div class="chart-box"><canvas id="phase61RecoveryRate"></canvas></div>
+    <p class="chart-note">分组时段按进程运行小时计，包含所有来源。实验组 61/957，对照组 0/963。 All sources by enrollment hour, complete follow-up only. First two treatment groups contain 1 and 0 observations.</p>
   </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -78,6 +83,23 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
   const grid = 'rgba(148,163,184,0.16)';
   const text = '#cbd5e1';
+
+  const recoveryArms = [
+    {label:'实验组 / Treatment', color:'#2dd4bf', recovered:[0,0,8,14,19,20], followed:[1,0,94,210,297,355]},
+    {label:'对照组 / Control', color:'#fbbf24', recovered:[0,0,0,0,0,0], followed:[1,1,95,211,298,357]}
+  ];
+  new Chart(document.getElementById('phase61RecoveryRate'), {
+    type: 'line',
+    data: {labels:['0–4h','4–8h','8–12h','12–16h','16–20h','20–24h'],
+      datasets: recoveryArms.map(a => ({label:a.label, borderColor:a.color, backgroundColor:a.color,
+        data:a.followed.map((n,i) => n ? 100*a.recovered[i]/n : null), pointRadius:4}))},
+    options: {responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false},
+      scales:{y:{beginAtZero:true, ticks:{callback:v=>v+'%'}}},
+      plugins:{tooltip:{callbacks:{label:ctx=>{
+        const a=recoveryArms[ctx.datasetIndex], i=ctx.dataIndex;
+        return a.label+' '+a.recovered[i]+'/'+a.followed[i]+' ('+ctx.parsed.y.toFixed(2)+'%)';
+      }}}}}
+  });
 
   new Chart(document.getElementById('indexMilestoneChart'), {
     type: 'line',
