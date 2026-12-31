@@ -74,11 +74,13 @@ This document records the conditions, methodology, results, and caveats for real
 
 ## Recovery experiments
 
-[Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-1800) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
+[Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-5h) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
 
 In the 660-second run the budget blocked all five treatment assignments. Phase 6.2 averaged 116.73/s over 30 minutes, above the 22.12/s regression threshold and 0.94% below the single Phase 6.1 run of equal duration. Of 23 assignments per arm, 22 treatment attempts were denied by the budget. The sole extra lookup received a reply with no usable peer. Neither run had extra TCP connections or complete 30-minute follow-up. Recovery rates are pending validation.
 
 **Phase 6.2 · 5 hours**　Treatment and control received 2,370 and 2,369 hashes. Recovery among hashes with full 30-minute follow-up was 14/2223 (0.63%) and 0/2222 (0.00%), respectively. The 1,115 budget denials retained their original assignments. Of 1,267 extra lookups, 1,247 received replies, 784 returned usable peers and 342 included an untried peer. The 330 extra TCP attempts yielded 17 verified results regardless of follow-up.
+
+Using cumulative snapshots nearest the hour boundaries, Phase 6.2 yielded 36.53 unique torrents/s in hour five versus 53.35/s in the same interval of the Phase 6.1 day run. New hashes/s were 329.11 versus 495.19. Metadata tasks completed per second were 229.43 versus 326.40, with unique yields of 15.92% versus 16.34%. A single cross-day comparison cannot establish causation.
 
 Phase 6 Detail observed 1,876 sampled hashes with an untried peer after failure. Of those, 1,766 completed 30 minutes of follow-up with zero successes.
 

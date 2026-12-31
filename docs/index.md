@@ -43,7 +43,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 </style>
 ## 可视化总览 / Charts
 
-[完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-1800)
+[完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-5h)
 
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
