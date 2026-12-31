@@ -10,6 +10,8 @@ This document records the 11 optimization milestones of the `bitmagnet-rs` DHT c
 
 In the 660-second run the budget blocked all five treatment assignments. Phase 6.2 averaged 116.73/s over 30 minutes, above the 22.12/s regression threshold and 0.94% below the single Phase 6.1 run of equal duration. Of 23 assignments per arm, 22 treatment attempts were denied by the budget. The sole extra lookup received a reply with no usable peer. Neither run had extra TCP connections or complete 30-minute follow-up. Recovery rates are pending validation.
 
+**Phase 6.2 · 5 hours**　Treatment and control received 2,370 and 2,369 hashes. Recovery among hashes with full 30-minute follow-up was 14/2223 (0.63%) and 0/2222 (0.00%), respectively. The 1,115 budget denials retained their original assignments. Of 1,267 extra lookups, 1,247 received replies, 784 returned usable peers and 342 included an untried peer. The 330 extra TCP attempts yielded 17 verified results regardless of follow-up.
+
 Phase 6 Detail observed 1,876 sampled hashes with an untried peer after failure. Of those, 1,766 completed 30 minutes of follow-up with zero successes.
 
 Phase 6.1 randomized hashes at metadata deduplication by source and runtime block. Among hashes with complete 30-minute follow-up, treatment recovered 61/957 (6.37%) and control recovered 0/963. Of the 1,008 / 1,012 assignments, 51 / 49 lacked full follow-up. The 95 budget denials retained their original assignments. The 913 extra TCP attempts yielded 63 verified results regardless of follow-up. Cross-day throughput differences cannot establish a causal gain.
@@ -28,6 +30,7 @@ Phase 6.2 randomizes at sample deduplication, retaining 1/1024 sampling and a 30
 | 6.2 · 120-r2 | 12,232 | 101.84 | 81.22 / 87.86 | 240.86 / 240.86 | 2,062 / 737 | 11,722 | 163,717 / 13,162 | 272,219 |
 | 6.2 · 660 | 75,482 | 114.35 | 86.40 / 94.23 | 260.44 / 263.08 | 2,065 / 1,207 | 71,278 | 847,163 / 153,802 | 1,496,382 |
 | 6.2 · 1800 | 210,139 | 116.73 | 86.87 / 94.40 | 294.51 / 294.51 | 2,048 / 1,211 | 201,038 | 2,189,907 / 571,888 | 3,926,529 |
+| 6.2 · 5h | 1,456,868 | 80.94 | 60.00 / 95.34 | 359.89 / 364.68 | 2,048 / 1,185 | 4,806,871 | 12,604,935 / 72,855,458 | 28,079,692 |
 
 [Conditions and raw file locations](./benchmark.en.md)
 

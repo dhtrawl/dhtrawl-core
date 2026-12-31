@@ -68,6 +68,7 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-31 | `755de67` | 120s | Phase 6.2 · 120-r2 | **101.84/s** (12,232 unique) | Throughput check |
 | 2026-12-31 | `755de67` | 660s | Phase 6.2 · 660 | **114.35/s** (75,482 unique) | Throughput check |
 | 2026-12-31 | `755de67` | 1800s | Phase 6.2 · 1800 | **116.73/s** (210,139 unique) | Throughput check |
+| 2026-12-31 | `755de67` | 18000s | Phase 6.2 · 5h | **80.94/s** (1,456,868 unique) | Randomized |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
@@ -76,6 +77,8 @@ This document records the conditions, methodology, results, and caveats for real
 [Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-1800) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
 
 In the 660-second run the budget blocked all five treatment assignments. Phase 6.2 averaged 116.73/s over 30 minutes, above the 22.12/s regression threshold and 0.94% below the single Phase 6.1 run of equal duration. Of 23 assignments per arm, 22 treatment attempts were denied by the budget. The sole extra lookup received a reply with no usable peer. Neither run had extra TCP connections or complete 30-minute follow-up. Recovery rates are pending validation.
+
+**Phase 6.2 · 5 hours**　Treatment and control received 2,370 and 2,369 hashes. Recovery among hashes with full 30-minute follow-up was 14/2223 (0.63%) and 0/2222 (0.00%), respectively. The 1,115 budget denials retained their original assignments. Of 1,267 extra lookups, 1,247 received replies, 784 returned usable peers and 342 included an untried peer. The 330 extra TCP attempts yielded 17 verified results regardless of follow-up.
 
 Phase 6 Detail observed 1,876 sampled hashes with an untried peer after failure. Of those, 1,766 completed 30 minutes of follow-up with zero successes.
 
@@ -99,6 +102,7 @@ Total, unique and metadata_success coincide in every row, with zero duplicates. 
 | 6.2 · 120-r2 | 12,232 | 101.84 | 81.22 / 87.86 | 240.86 / 240.86 | 2,062 / 737 | 11,722 | 163,717 / 13,162 | 272,219 |
 | 6.2 · 660 | 75,482 | 114.35 | 86.40 / 94.23 | 260.44 / 263.08 | 2,065 / 1,207 | 71,278 | 847,163 / 153,802 | 1,496,382 |
 | 6.2 · 1800 | 210,139 | 116.73 | 86.87 / 94.40 | 294.51 / 294.51 | 2,048 / 1,211 | 201,038 | 2,189,907 / 571,888 | 3,926,529 |
+| 6.2 · 5h | 1,456,868 | 80.94 | 60.00 / 95.34 | 359.89 / 364.68 | 2,048 / 1,185 | 4,806,871 | 12,604,935 / 72,855,458 | 28,079,692 |
 
 Raw directories on the bench host in version order, with files named `<run>.summary.json` / `<run>.jsonl`
 

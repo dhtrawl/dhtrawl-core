@@ -47,6 +47,11 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
+    <h3>Phase 6.2 · 5h · 提前查询结果 / Early lookup outcomes</h3>
+    <div class="chart-box"><canvas id="phase62LookupChart"></canvas></div>
+    <p class="chart-note">30 分钟随访 / 30-minute follow-up · 实验组 / Treatment 14/2223 (0.63%) · 对照组 / Control 0/2222 (0.00%) · 预算拒绝 / Budget denials 1,115</p>
+  </div>
+  <div class="chart-card wide">
     <h3>优化里程碑（按相同测试时长分线对比） / Optimization milestones by duration (torrents/s)</h3>
     <div class="chart-box"><canvas id="indexMilestoneChart"></canvas></div>
     <p class="chart-note">相同测试时长严格分线展示（120s 短测 / 30min 回归 / 4h 长跑），不再混画；点击图例可单独隐藏或对比任意时长。120s 曲线取同阶段连续两次实测均值；Phase 4.2 4h（90.69/s）为中间态，已由 Phase 4.2b 修复。</p>
@@ -85,6 +90,12 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
   const grid = 'rgba(148,163,184,0.16)';
   const text = '#cbd5e1';
+
+  new Chart(document.getElementById('phase62LookupChart'), {
+    type:'bar', data:{labels:["额外查询 / Lookups", "收到回复 / Replies", "可用 Peer / Usable", "未尝试 / Untried", "TCP", "校验成功 / Verified"], datasets:[{label:'次数 / Count', data:[1267, 1247, 784, 342, 330, 17], backgroundColor:'#2dd4bf'}]},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,
+      scales:{x:{beginAtZero:true,ticks:{precision:0}}},plugins:{legend:{display:false}}}
+  });
 
   const recoveryArms = [
     {label:'实验组 / Treatment', color:'#2dd4bf', recovered:[0,0,8,14,19,20], followed:[1,0,94,210,297,355]},
