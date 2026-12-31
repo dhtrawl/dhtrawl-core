@@ -64,10 +64,14 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-29 | `7baf567` | 660s | Phase 6.1 · 660 | **110.62/s** (73,025 unique) | Throughput check |
 | 2026-12-29 | `7baf567` | 1800s | Phase 6.1 · 1800 | **117.84/s** (212,131 unique) | Throughput check |
 | 2026-12-30 | `7baf567` | 86400s | Phase 6.1 · 24h | **31.18/s** (2,693,832 unique) | Randomized |
+| 2026-12-31 | `755de67` | 120s | Phase 6.2 · 120-r1 | **99.52/s** (11,955 unique) | Throughput check |
+| 2026-12-31 | `755de67` | 120s | Phase 6.2 · 120-r2 | **101.84/s** (12,232 unique) | Throughput check |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
 ## Recovery experiments
+
+[Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-120-r2) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
 
 Phase 6 Detail observed 1,876 sampled hashes with an untried peer after failure. Of those, 1,766 completed 30 minutes of follow-up with zero successes.
 
@@ -87,11 +91,14 @@ Total, unique and metadata_success coincide in every row, with zero duplicates. 
 | 6.1 · 660 | 73,025 | 110.62 | 88.09 / 96.76 | 257.19 / 270.99 | 2,052 / 1,298 | 71,128 | 849,948 / 159,249 | 1,519,231 |
 | 6.1 · 1800 | 212,131 | 117.84 | 86.70 / 96.37 | 292.52 / 303.61 | 2,048 / 1,362 | 203,618 | 2,259,570 / 604,738 | 3,962,994 |
 | 6.1 · 24h | 2,693,832 | 31.18 | 40.14 / 93.96 | 433.13 / 473.57 | 2,048 / 1,282 | 29,519,950 | 32,872,089 / 493,021,185 | 103,102,562 |
+| 6.2 · 120-r1 | 11,955 | 99.52 | 84.08 / 90.55 | 223.71 / 235.88 | 2,048 / 831 | 11,882 | 160,465 / 13,718 | 264,468 |
+| 6.2 · 120-r2 | 12,232 | 101.84 | 81.22 / 87.86 | 240.86 / 240.86 | 2,062 / 737 | 11,722 | 163,717 / 13,162 | 272,219 |
 
 Raw directories on the bench host in version order, with files named `<run>.summary.json` / `<run>.jsonl`
 
 - `/var/tmp/phase6-detail-0835ea9-20261228/`
 - `/var/tmp/phase61-7baf567-20261229/`
+- `/var/tmp/phase62-8e86460-20261231/`
 
 ## Phase 6 passive recovery observations
 

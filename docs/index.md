@@ -43,6 +43,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 </style>
 ## 可视化总览 / Charts
 
+[完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-120-r2)
+
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
     <h3>优化里程碑（按相同测试时长分线对比） / Optimization milestones by duration (torrents/s)</h3>
@@ -104,11 +106,11 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   new Chart(document.getElementById('indexMilestoneChart'), {
     type: 'line',
     data: {
-      labels: ['Original', 'v0.2.x Opt', 'b57dc31 / v0.2.12', 'Phase 1b-v2', 'Phase 2', 'Phase 2.5', 'Phase 3 Step 1', 'Phase 4', 'Phase 4.1', 'Phase 4.2', 'Phase 4.2b', 'Phase 4.3', 'Phase 6'],
+      labels: ['Original', 'v0.2.x Opt', 'b57dc31 / v0.2.12', 'Phase 1b-v2', 'Phase 2', 'Phase 2.5', 'Phase 3 Step 1', 'Phase 4', 'Phase 4.1', 'Phase 4.2', 'Phase 4.2b', 'Phase 4.3', 'Phase 6', 'Phase 6.1', 'Phase 6.2'],
       datasets: [
         {
           label: '30min (1800s)',
-          data: [null, null, 22.12, 23.90, 46.66, 54.92, null, 117.95, 122.17, 124.82, 118.96, 121.53, null],
+          data: [null, null, 22.12, 23.90, 46.66, 54.92, null, 117.95, 122.17, 124.82, 118.96, 121.53, null, 117.84, null],
           borderColor: '#38bdf8',
           backgroundColor: 'rgba(56,189,248,0.18)',
           pointBackgroundColor: '#38bdf8',
@@ -120,7 +122,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
         },
         {
           label: '4h (14400s)',
-          data: [null, null, 12.83, null, 39.35, 50.91, 55.31, 66.66, 95.73, 90.69, 98.36, 99.51, null],
+          data: [null, null, 12.83, null, 39.35, 50.91, 55.31, 66.66, 95.73, 90.69, 98.36, 99.51, null, null, null],
           borderColor: '#f59e0b',
           backgroundColor: 'rgba(245,158,11,0.18)',
           pointBackgroundColor: '#f59e0b',
@@ -132,7 +134,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
         },
         {
           label: '120s (short run)',
-          data: [2.16, 32.95, null, 37.57, 42.61, 50.06, 49.89, 101.42, 112.46, 104.66, 103.81, 104.44, 106.25],
+          data: [2.16, 32.95, null, 37.57, 42.61, 50.06, 49.89, 101.42, 112.46, 104.66, 103.81, 104.44, 106.25, 87.54, 100.68],
           borderColor: '#34d399',
           backgroundColor: 'rgba(52,211,153,0.15)',
           pointBackgroundColor: '#34d399',
