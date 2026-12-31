@@ -149,19 +149,54 @@ impl Cohort {
     ) -> Option<SocketAddr> {
         self.classify(id, event, peers, now);
         self.observe(id, event, now, LIMIT);
-        let trial = self.trial.as_mut()?;
+        let history = self.eligible(id, now)?;
+        let peer = *peers.iter().find(|p| !history.attempted.contains(p))?;
+        self.trial.as_mut()?.enroll(id, event, now).then_some(peer)
+    }
+
+    fn eligible(&self, id: Id, now: Instant) -> Option<&History> {
         let history = self.histories.get(&id)?;
         let failure = self.states.get(&id)?.as_ref()?;
-        if history.active != 0
-            || history.banned
-            || history.truncated
-            || history.attempted.is_empty()
-            || now.duration_since(failure.first) < COOL_DOWN
-        {
-            return None;
+        (history.active == 0
+            && !history.banned
+            && !history.truncated
+            && !history.attempted.is_empty()
+            && now.saturating_duration_since(failure.first) >= COOL_DOWN)
+            .then_some(history)
+    }
+
+    fn ignored_sample(&mut self, id: Id, now: Instant) -> bool {
+        self.eligible(id, now).is_some()
+            && self
+                .trial
+                .as_mut()
+                .is_some_and(|t| t.enroll_sample(id, now))
+    }
+
+    fn start_lookup(&mut self, id: Id, idle: bool, now: Instant) -> bool {
+        let valid = self.eligible(id, now).is_some();
+        let budget = idle && self.budget_until.is_some_and(|end| now < end);
+        self.trial
+            .as_mut()
+            .is_some_and(|t| t.start_lookup(id, valid, budget, now))
+    }
+
+    fn finish_lookup(&mut self, id: Id, peers: Option<&[SocketAddr]>) -> Option<SocketAddr> {
+        let values = peers.unwrap_or_default();
+        let peer = self
+            .histories
+            .get(&id)
+            .and_then(|h| values.iter().find(|p| !h.attempted.contains(p)).copied());
+        if self.trial.as_mut()?.finish_lookup(
+            id,
+            peers.is_some(),
+            !values.is_empty(),
+            peer.is_some(),
+        ) {
+            peer
+        } else {
+            None
         }
-        let peer = peers.iter().find(|p| !history.attempted.contains(p))?;
-        trial.enroll(id, event, now).then_some(*peer)
     }
 
     fn start_trial(&mut self, id: Id, peer: SocketAddr, idle: bool, now: Instant) -> bool {
@@ -277,6 +312,29 @@ impl RecoveryProbe {
             sampler: RandomState::new(),
             cohort: Mutex::new(cohort),
         }
+    }
+
+    pub(super) fn early() -> Self {
+        let mut probe = Self::default();
+        probe.cohort.get_mut().unwrap().trial = Some(Trial::early(Instant::now()));
+        probe
+    }
+
+    pub(super) fn ignored_sample(&self, id: Id) -> bool {
+        let mut send = false;
+        self.sampled(id, |c| send = c.ignored_sample(id, Instant::now()));
+        send
+    }
+
+    pub(super) fn start_lookup(&self, id: Id, idle: bool) -> bool {
+        self.cohort
+            .lock()
+            .unwrap()
+            .start_lookup(id, idle, Instant::now())
+    }
+
+    pub(super) fn finish_lookup(&self, id: Id, peers: Option<&[SocketAddr]>) -> Option<SocketAddr> {
+        self.cohort.lock().unwrap().finish_lookup(id, peers)
     }
 
     #[cfg(test)]
@@ -603,5 +661,62 @@ mod tests {
         }
         let s = c.snapshot(now + COOL_DOWN).trial.unwrap();
         assert_eq!(s.recovery_trial_control + s.recovery_trial_treatment, 0);
+    }
+
+    #[test]
+    fn early_trial_randomizes_once_and_only_allows_one_fresh_peer_after_a_lookup() {
+        let first = Instant::now();
+        let now = first + COOL_DOWN;
+        let old = "192.0.2.1:1".parse().unwrap();
+        let new = "192.0.2.2:2".parse().unwrap();
+        let mut c = Cohort {
+            trial: Some(Trial::early(first)),
+            budget_until: Some(now + Duration::from_secs(5)),
+            ..Default::default()
+        };
+        let mut selected = Vec::new();
+        for i in 0..10 {
+            let id = Id([i; 20]);
+            assert!(!c.ignored_sample(id, now));
+            c.begin(id);
+            c.attempted(id, old);
+            c.observe(id, Failed, first, LIMIT);
+            assert!(!c.ignored_sample(id, now - Duration::from_secs(1)));
+            assert!(c.candidate(id, BlockedValues, &[new], now).is_none());
+            if c.ignored_sample(id, now) {
+                selected.push(id);
+            } else {
+                assert!(!c.start_lookup(id, true, now));
+            }
+            assert!(!c.ignored_sample(id, now));
+            assert!(!c.start_trial(id, new, true, now));
+        }
+        assert_eq!(selected.len(), 5);
+        let id = selected[0];
+        assert!(c.start_lookup(id, true, now));
+        assert!(!c.start_lookup(id, true, now));
+        assert_eq!(c.finish_lookup(id, Some(&[old, new])), Some(new));
+        assert_eq!(c.finish_lookup(id, Some(&[new])), None);
+        assert!(!c.start_lookup(id, true, now));
+        assert!(c.start_trial(id, new, true, now));
+        assert!(c.trial.as_ref().unwrap().running(id).is_some());
+        assert!(!c.start_trial(id, new, true, now));
+
+        assert!(c.start_lookup(selected[1], true, now));
+        assert_eq!(c.finish_lookup(selected[1], Some(&[old])), None);
+        assert!(!c.start_trial(selected[1], new, true, now));
+        assert!(!c.start_lookup(selected[2], true, now)); // exhausted burst
+        c.observe(selected[3], Success, now, LIMIT);
+        assert!(!c.start_lookup(selected[3], true, now));
+        assert!(!c.start_lookup(selected[4], true, now + Duration::from_secs(6))); // health expired
+        let s = c.snapshot(now + FOLLOW_UP).trial.unwrap();
+        assert_eq!(s.recovery_trial_lookups, 2);
+        assert_eq!(s.recovery_trial_lookup_ok, 2);
+        assert_eq!(s.recovery_trial_lookup_values, 2);
+        assert_eq!(s.recovery_trial_lookup_untried, 1);
+        assert_eq!(s.recovery_trial_budget_denied, 2);
+        assert_eq!(s.recovery_trial_stale, 1);
+        assert_eq!(s.recovery_trial_treatment_followed, 5);
+        assert_eq!(s.recovery_trial_control_followed, 5);
     }
 }

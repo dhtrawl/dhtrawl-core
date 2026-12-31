@@ -41,7 +41,7 @@ def metrics(seconds, counts):
     return out
 
 
-def trial_report(stats):
+def trial_report(stats, early=False):
     """ITT analysis. A budget denial stays in its assigned arm."""
     def count(key):
         n = stats["recovery_trial_" + key]
@@ -61,8 +61,16 @@ def trial_report(stats):
     if not (count("verified") <= count("tcp_starts") <= count("started") and
             count("started") + count("stale") + count("budget_denied") <= treatment):
         raise ValueError("inconsistent trial dispatch")
+    lookup = {}
+    if early:
+        lookup = {k: count(k) for k in ("lookups", "lookup_ok", "lookup_values", "lookup_untried")}
+        if not (count("started") <= lookup["lookup_untried"] <= lookup["lookup_values"]
+                <= lookup["lookup_ok"] <= lookup["lookups"] <= treatment):
+            raise ValueError("inconsistent early recovery funnel")
     groups, weighted, weight, unsupported = [], 0.0, 0, 0
     for row in stats["recovery_trial_strata"]:
+        if (row["source"] == "ignored_sample") != early:
+            raise ValueError("trial source does not match trigger")
         a, b = arm(row["control"]), arm(row["treatment"])
         if abs(a["assigned"] - b["assigned"]) > 1:
             raise ValueError("unbalanced assignments")
@@ -80,7 +88,7 @@ def trial_report(stats):
         for key in ("assigned", "followed", "successful"):
             if sum(g[name][key] for g in groups) != result[key]:
                 raise ValueError("trial stratum totals disagree")
-    return dict(**totals, strata=groups, unmatched_followed=unsupported,
+    return dict(**totals, **lookup, strata=groups, unmatched_followed=unsupported,
                 stratified_difference=ratio(weighted, weight) if not unsupported else None,
                 matched_difference=ratio(weighted, weight), matched_followed=weight,
                 **{k: count(k) for k in ("budget_denied", "stale", "started", "tcp_starts", "verified")})
@@ -163,7 +171,7 @@ def analyze(lines, period=3600):
         if last["recovery_skips_truncated"]:
             warnings.append("endpoint_history_truncated")
     if header.get("recovery_trial"):
-        total["trial"] = trial_report(stats)
+        total["trial"] = trial_report(stats, header.get("early_recovery_trial", False))
         for report in [total, *windows]:
             sampled = report["sampled"]
             sampled["combined_success_share_30m"] = sampled.pop("natural_success_share_30m")

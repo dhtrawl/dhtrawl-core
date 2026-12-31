@@ -1,6 +1,6 @@
 //! An individual is a sampled hash. Randomize once, before checking resource budgets.
 use super::{Event, History, Id, FOLLOW_UP};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -36,20 +36,61 @@ pub struct TrialStats {
     pub recovery_trial_control_success: u64,
     pub recovery_trial_treatment_followed: u64,
     pub recovery_trial_treatment_success: u64,
+    pub recovery_trial_lookups: u64,
+    pub recovery_trial_lookup_ok: u64,
+    pub recovery_trial_lookup_values: u64,
+    pub recovery_trial_lookup_untried: u64,
     pub recovery_trial_strata: Vec<Stratum>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Lookup,
+    Connect,
 }
 
 struct Assignment {
     stratum: usize,
     treatment: bool,
     at: Instant,
-    pending: bool,
+    pending: Option<Step>,
+}
+
+struct Limiter {
+    last_refill: Instant,
+    tokens: f64,
+}
+
+impl Limiter {
+    fn new(now: Instant) -> Self {
+        Self {
+            last_refill: now,
+            tokens: BUCKET_CAP,
+        }
+    }
+
+    fn take(&mut self, now: Instant, active: usize) -> bool {
+        self.tokens = (self.tokens
+            + now
+                .saturating_duration_since(self.last_refill)
+                .as_secs_f64()
+                * REFILL_PER_SECOND)
+            .min(BUCKET_CAP);
+        self.last_refill = now;
+        if self.tokens < 1.0 || active >= MAX_ACTIVE {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
 }
 
 pub(super) struct Trial {
     start: Instant,
-    last_refill: Instant,
-    tokens: f64,
+    tcp: Limiter,
+    udp: Limiter,
+    querying: HashSet<Id>,
+    early: bool,
     assignments: HashMap<Id, Assignment>,
     running: HashMap<Id, CancellationToken>,
     stats: TrialStats,
@@ -59,27 +100,55 @@ impl Trial {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             start: now,
-            last_refill: now,
-            tokens: BUCKET_CAP,
+            tcp: Limiter::new(now),
+            udp: Limiter::new(now),
+            querying: HashSet::new(),
+            early: false,
             assignments: HashMap::new(),
             running: HashMap::new(),
             stats: TrialStats::default(),
         }
     }
 
+    pub(super) fn early(start: Instant) -> Self {
+        Self {
+            early: true,
+            ..Self::new(start)
+        }
+    }
+
     pub(super) fn enroll(&mut self, id: Id, event: Event, now: Instant) -> bool {
+        !self.early
+            && self.assign(
+                id,
+                usize::from(matches!(event, Event::BlockedAnnounce)),
+                now,
+            )
+    }
+
+    pub(super) fn enroll_sample(&mut self, id: Id, now: Instant) -> bool {
+        self.early && self.assign(id, 0, now)
+    }
+
+    fn assign(&mut self, id: Id, source: usize, now: Instant) -> bool {
         if self.assignments.contains_key(&id) {
             return false;
         }
-        // Permuted pairs within each source and four-hour interval.
-        let index = (now.duration_since(self.start).as_secs() / 14400).min(5) as usize * 2
-            + usize::from(matches!(event, Event::BlockedAnnounce));
+        // Mutually exclusive experiments, with permuted pairs in four-hour strata.
+        let sources: &[&str] = if self.early {
+            &["ignored_sample"]
+        } else {
+            &["values", "announce"]
+        };
+        let index = (now.duration_since(self.start).as_secs() / 14400).min(5) as usize
+            * sources.len()
+            + source;
         let strata = &mut self.stats.recovery_trial_strata;
         while strata.len() <= index {
             let i = strata.len();
             strata.push(Stratum {
-                source: if i % 2 == 0 { "values" } else { "announce" },
-                from_hour: (i / 2 * 4) as u64,
+                source: sources[i % sources.len()],
+                from_hour: (i / sources.len() * 4) as u64,
                 ..Default::default()
             });
         }
@@ -102,7 +171,11 @@ impl Trial {
                 stratum: index,
                 treatment,
                 at: now,
-                pending: treatment,
+                pending: treatment.then_some(if self.early {
+                    Step::Lookup
+                } else {
+                    Step::Connect
+                }),
             },
         );
         treatment
@@ -110,32 +183,61 @@ impl Trial {
 
     pub(super) fn deny(&mut self, id: Id) {
         if let Some(a) = self.assignments.get_mut(&id) {
-            if std::mem::take(&mut a.pending) {
+            if a.pending.take().is_some() {
                 self.stats.recovery_trial_budget_denied += 1;
             }
         }
     }
 
-    pub(super) fn start(&mut self, id: Id, valid: bool, idle: bool, now: Instant) -> bool {
+    pub(super) fn start_lookup(&mut self, id: Id, valid: bool, idle: bool, now: Instant) -> bool {
+        if !self.early || !self.admit(id, valid, idle, now, Step::Lookup) {
+            return false;
+        }
+        self.querying.insert(id);
+        self.stats.recovery_trial_lookups += 1;
+        true
+    }
+
+    // Only an outstanding treatment lookup may authorize the TCP step.
+    pub(super) fn finish_lookup(&mut self, id: Id, ok: bool, values: bool, untried: bool) -> bool {
+        if !self.querying.remove(&id) {
+            return false;
+        }
+        self.stats.recovery_trial_lookup_ok += u64::from(ok);
+        self.stats.recovery_trial_lookup_values += u64::from(values);
+        self.stats.recovery_trial_lookup_untried += u64::from(untried);
+        self.assignments.get_mut(&id).unwrap().pending = untried.then_some(Step::Connect);
+        untried
+    }
+
+    fn admit(&mut self, id: Id, valid: bool, idle: bool, now: Instant, step: Step) -> bool {
         let Some(a) = self.assignments.get_mut(&id) else {
             return false;
         };
-        if !std::mem::take(&mut a.pending) {
+        if a.pending != Some(step) {
             return false;
         }
+        a.pending = None;
         if !valid || now.duration_since(a.at) >= FOLLOW_UP {
             self.stats.recovery_trial_stale += 1;
             return false;
         }
-        self.tokens = (self.tokens
-            + now.duration_since(self.last_refill).as_secs_f64() * REFILL_PER_SECOND)
-            .min(BUCKET_CAP);
-        self.last_refill = now;
-        if !idle || self.tokens < 1.0 || self.running.len() >= MAX_ACTIVE {
+        let allowed = idle
+            && if step == Step::Lookup {
+                self.udp.take(now, self.querying.len())
+            } else {
+                self.tcp.take(now, self.running.len())
+            };
+        if !allowed {
             self.stats.recovery_trial_budget_denied += 1;
+        }
+        allowed
+    }
+
+    pub(super) fn start(&mut self, id: Id, valid: bool, idle: bool, now: Instant) -> bool {
+        if !self.admit(id, valid, idle, now, Step::Connect) {
             return false;
         }
-        self.tokens -= 1.0;
         self.running.insert(id, CancellationToken::new());
         self.stats.recovery_trial_started += 1;
         true

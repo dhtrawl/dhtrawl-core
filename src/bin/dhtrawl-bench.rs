@@ -86,6 +86,8 @@ struct CrawlArgs {
     observe_recovery: bool,
     #[arg(long, help = "Run the sampled, randomized one-peer trial (implies --observe-recovery)")]
     recovery_trial: bool,
+    #[arg(long, conflicts_with = "recovery_trial", help = "Randomize ignored samples for one bounded lookup and one new peer")]
+    early_recovery_trial: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -627,6 +629,7 @@ async fn window_interrupt() -> &'static str {
 }
 
 async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
+    let trial = args.recovery_trial || args.early_recovery_trial;
     raise_nofile(8192);
     let duration_secs = args.duration_secs.max(1);
     let report_interval = args.report_interval_secs.max(1);
@@ -670,8 +673,9 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     if args.no_bandit {
         config.bandit_scheduling = false;
     }
-    config.observe_recovery = args.observe_recovery || args.recovery_trial;
-    config.recovery_trial = args.recovery_trial;
+    config.observe_recovery = args.observe_recovery || trial;
+    config.recovery_trial = trial;
+    config.early_recovery_trial = args.early_recovery_trial;
     if args.no_revisit_gate {
         config.revisit_opportunity_gate = false;
     }
@@ -703,6 +707,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                 "allow_ipv6": config.allow_ipv6,
                 "observe_recovery": config.observe_recovery,
                 "recovery_trial": config.recovery_trial,
+                "early_recovery_trial": config.early_recovery_trial,
                 "listen": config.dht_server.addr,
                 "frontier_mode": config.frontier_mode,
                 "frontier_lifo": config.frontier_lifo,
@@ -806,7 +811,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             }
             _ = report_tick.tick() => {
                 let now = Instant::now();
-                if args.recovery_trial && now.duration_since(health.0) >= Duration::from_secs(5) {
+                if trial && now.duration_since(health.0) >= Duration::from_secs(5) {
                     let next = (now, proc_cpu_ticks(), socket_snapshot());
                     crawler.set_recovery_budget(recovery_healthy(&health, &next, self_rss_mib()));
                     health = next;
@@ -1019,8 +1024,9 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             "observability_windows": observability_windows,
             "observability_final_window": observability_final_window,
         });
-        value["observe_recovery"] = (args.observe_recovery || args.recovery_trial).into();
-        value["recovery_trial"] = args.recovery_trial.into();
+        value["observe_recovery"] = (args.observe_recovery || trial).into();
+        value["recovery_trial"] = trial.into();
+        value["early_recovery_trial"] = args.early_recovery_trial.into();
         if let Some(path) = &args.windows_jsonl {
             value["windows_jsonl"] = serde_json::json!(path.display().to_string());
             value["stop_reason"] = serde_json::json!(stop_reason);
@@ -1337,6 +1343,17 @@ async fn run_api(args: ApiArgs) -> Result<(), String> {
 mod windows_jsonl_tests {
     use super::*;
     use std::io::{self, Cursor};
+
+    #[test]
+    fn early_and_late_trials_are_distinct_opt_ins() {
+        let cli = Cli::try_parse_from(["bench", "crawl"]).unwrap();
+        assert!(matches!(cli.command, Command::Crawl(a) if !a.early_recovery_trial && !a.recovery_trial));
+        let cli = Cli::try_parse_from(["bench", "crawl", "--early-recovery-trial"]).unwrap();
+        assert!(matches!(cli.command, Command::Crawl(a) if a.early_recovery_trial && !a.recovery_trial));
+        let err = Cli::try_parse_from(["bench", "crawl", "--early-recovery-trial", "--recovery-trial"])
+            .err().unwrap();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
 
     #[test]
     fn trial_budget_fails_closed_on_pressure_or_missing_data() {

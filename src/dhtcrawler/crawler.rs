@@ -146,6 +146,7 @@ pub struct DiscoveredNode {
 
 #[derive(Clone, Debug)]
 struct HashRequest {
+    early_lookup: bool,
     info_hash: Id,
     source_generation: Option<u64>,
     node: Option<SocketAddr>,
@@ -1069,8 +1070,12 @@ impl Crawler {
         let inner = Arc::new(Inner {
             config: config.clone(),
             counters: Arc::new(CrawlerCounters {
-                recovery: (config.observe_recovery || config.recovery_trial)
-                    .then(|| RecoveryProbe::new(config.recovery_trial)),
+                recovery: if config.early_recovery_trial {
+                    Some(RecoveryProbe::early())
+                } else {
+                    (config.observe_recovery || config.recovery_trial)
+                        .then(|| RecoveryProbe::new(config.recovery_trial))
+                },
                 ..Default::default()
             }),
             ktable,
@@ -1582,9 +1587,37 @@ impl Inner {
             && self.metadata_queue_len() * 10 < self.metadata_tx.max_capacity()
     }
 
+    fn on_ignored_sample(&self, id: Id, node: SocketAddr) {
+        if !self.config.early_recovery_trial {
+            return;
+        }
+        let Some(probe) = &self.counters.recovery else { return };
+        if !probe.ignored_sample(id) {
+            return;
+        }
+        let request = HashRequest {
+            early_lookup: true,
+            info_hash: id,
+            source_generation: None,
+            node: Some(node),
+            direct_peer: None,
+            depth: 0,
+            retries: 0,
+        };
+        if !self.recovery_idle() || self.get_peers_tx.try_send(request).is_err() {
+            probe.deny(id);
+        } else {
+            self.record_hash_queue_peak();
+        }
+    }
+
     fn on_blocked(&self, id: Id, event: RecoveryEvent, peers: &[SocketAddr]) {
         let Some(probe) = &self.counters.recovery else { return };
         let Some(peer) = probe.blocked(id, event, peers) else { return };
+        self.queue_recovery(probe, id, peer);
+    }
+
+    fn queue_recovery(&self, probe: &RecoveryProbe, id: Id, peer: SocketAddr) {
         let request = MetadataRequest {
             recovery: true,
             info_hash: id,
@@ -1927,6 +1960,7 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot, claimed_at: In
                     }
                     inner
                         .send_new_hash(HashRequest {
+                            early_lookup: false,
                             info_hash: *sample,
                             source_generation,
                             node: Some(node.addr),
@@ -1936,6 +1970,7 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot, claimed_at: In
                         })
                         .await;
                 } else {
+                    inner.on_ignored_sample(*sample, node.addr);
                     inner.observations.sample_ignored_by_family[family].fetch_add(1, Ordering::Relaxed);
                     inner
                         .counters
@@ -2110,6 +2145,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                     if is_v6 { inner.counters.v6_sample_new.fetch_add(1, Ordering::Relaxed); }
                     inner
                         .send_new_hash(HashRequest {
+                            early_lookup: false,
                             info_hash: *sample,
                             source_generation,
                             node: Some(node.addr),
@@ -2119,6 +2155,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                         })
                         .await;
                 } else {
+                    inner.on_ignored_sample(*sample, node.addr);
                     inner.observations.sample_ignored_by_family[family].fetch_add(1, Ordering::Relaxed);
                     inner
                         .counters
@@ -2646,6 +2683,27 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
     };
     let gp_family = if canonical_ip(node_addr.ip()).is_ipv6() { 1 } else { 0 };
     let gp_timeout = inner.adaptive_get_peers_timeout.timeout_for_family(gp_family == 1);
+    if req.early_lookup {
+        // One query to the sample source. Never follow nodes, refresh metadata_seen,
+        // or let a trial reply enroll the hash in a different experiment.
+        let Some(probe) = &inner.counters.recovery else { return };
+        if !probe.start_lookup(req.info_hash, inner.recovery_idle()) {
+            return;
+        }
+        let response = observed_rpc(
+            &inner.observations.stages[GET_PEERS_RPC], node_addr,
+            inner.client.get_peers_with_timeout(node_addr, req.info_hash, gp_timeout),
+        ).await;
+        let peers = response.ok().map(|r| r.values.into_iter()
+            .filter(|p| valid_peer_addr(*p, inner.config.allow_ipv6))
+            .map(canonical_peer_addr)
+            .filter(|p| !inner.failed_peers.contains(*p))
+            .collect::<Vec<_>>());
+        if let Some(peer) = probe.finish_lookup(req.info_hash, peers.as_deref()) {
+            inner.queue_recovery(probe, req.info_hash, peer);
+        }
+        return;
+    }
     if let Some(probe) = &inner.counters.recovery {
         probe.query(req.info_hash);
     }
@@ -2727,6 +2785,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                         }
                         follow += 1;
                         inner.send_followup_hash(HashRequest {
+                            early_lookup: false,
                             info_hash: req.info_hash,
                             source_generation: req.source_generation,
                             node: Some(addr),
@@ -3221,6 +3280,7 @@ fn spawn_metadata_workers(
                                     .metadata_retries_sent
                                     .fetch_add(1, Ordering::Relaxed);
                                 inner.send_followup_hash(HashRequest {
+                                    early_lookup: false,
                                     info_hash: req.info_hash,
                                     source_generation: req.source_generation,
                                     node: Some(alt),
@@ -3385,6 +3445,7 @@ fn spawn_inbound_get_peers_loop(
                     if inner
                         .get_peers_tx
                         .try_send(HashRequest {
+                            early_lookup: false,
                             info_hash: ev.info_hash,
                             source_generation: None,
                             node: Some(node_addr),
@@ -3606,6 +3667,53 @@ mod tests {
         });
 
         (addr, peer)
+    }
+
+    #[tokio::test]
+    async fn early_trial_queries_only_the_sample_source_and_queues_one_peer() {
+        let mut config = CrawlerConfig::default();
+        config.bootstrap_nodes.clear();
+        config.scaling_factor = 1;
+        config.early_recovery_trial = true;
+        config.dht_server.addr = "127.0.0.1:0".parse().unwrap();
+        let (crawler, _output) = Crawler::bind(config).await.unwrap();
+        let inner = &crawler.inner;
+        let probe = inner.counters.recovery.as_ref().unwrap();
+        let old = "192.0.2.1:1".parse().unwrap();
+        let fresh = "1.2.3.4:6881".parse().unwrap();
+        let node = inner.server.local_addr().unwrap();
+        let server = inner.start_server().unwrap();
+        let mut lookups = crawler.get_peers_rx.lock().unwrap().take().unwrap();
+        let mut metadata = crawler.metadata_rx.lock().unwrap().take().unwrap();
+        let ids: Vec<_> = (0..100_000_u32)
+            .map(|n| Id(Sha1::digest(n.to_le_bytes()).into()))
+            .filter(|id| probe.seed_sampled_failure(*id, old))
+            .take(2)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        crawler.set_recovery_budget(true);
+        for id in ids {
+            inner.ktable.put_hash(id, &[HashPeer::new(fresh)]);
+            inner.on_ignored_sample(id, node);
+            inner.on_ignored_sample(id, node);
+            inner.on_blocked(id, RecoveryEvent::BlockedValues, &[fresh]);
+        }
+        assert!(metadata.is_empty());
+        let req = lookups.try_recv().unwrap();
+        assert!(req.early_lookup);
+        assert_eq!(req.node, Some(node));
+        let id = req.info_hash;
+        get_peers_request(inner.clone(), req).await;
+        let job = metadata.try_recv().unwrap();
+        assert_eq!(job.info_hash, id);
+        assert!(job.recovery && job.node.is_none() && job.alt_nodes.is_empty());
+        assert_eq!(job.peers, vec![fresh]);
+        assert!(lookups.is_empty() && metadata.is_empty());
+        let stats = probe.snapshot().trial.unwrap();
+        assert_eq!(stats.recovery_trial_lookups, 1);
+        assert_eq!(stats.recovery_trial_lookup_untried, 1);
+        inner.server.stop();
+        server.await.unwrap();
     }
 
     #[tokio::test]
