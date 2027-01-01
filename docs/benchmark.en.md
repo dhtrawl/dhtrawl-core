@@ -95,8 +95,21 @@ This document records the conditions, methodology, results, and caveats for real
 | 2027-01-01 | `755de67` | 86400s | Phase 6.2 · 24h | **30.37/s** (2,624,077 unique) | Randomized trial |
 | 2027-01-01 | `16ec5ef` | 1800s | PR #2 Bench · 1800-r1 A | **114.10/s** (205,409 unique) | Main |
 | 2027-01-01 | `f9812e5` | 1800s | PR #2 Bench · 1800-r2 B | **112.88/s** (203,214 unique) | Revised |
+| 2027-01-01 | `16ec5ef` | 1800s | HK CPU 40% · 1800 A | **21.61/s** (38,920 unique) | Quota diagnostic |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
+
+## Hong Kong · 40% CPU quota diagnostic
+
+Main `16ec5ef` completed 30 minutes alone under a 40% single-core service quota. Across 345 observations, mean service CPU was 39.02%. Throttling affected 16,522 of 18,047 periods and totaled 754.3 seconds. Available memory reached a low of 283.0 MiB with 0.000 seconds of full memory pressure. Container and service OOM kill counters rose by 0 and 0 respectively.
+
+The quota was intentional. Without previous host events, CPU overload and OOM remain unconfirmed explanations for the earlier interruption. This diagnostic is excluded from normal throughput comparisons. The table shows mean and peak window process CPU, then final and peak RSS.
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [1800 A](https://dhtrawl.github.io/page/#pr2diag-1800) | 38,920 / 38,920 | 21.61 | 38.15 / 41.23 | 187.05 / 190.48 | 2,048 / 842 | 25,424 / 23,025 | 386,586 / 60,567 | 693,447 | 0 / 0 |
+
+`TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
 
 ## PR #2 · 30-minute comparison on the original benchmark host
 

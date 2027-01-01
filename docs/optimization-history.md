@@ -4,6 +4,18 @@
 
 本文记录 `bitmagnet-rs` DHT 爬虫的 11 个优化里程碑、无效/回退方向，以及测试与观测脚本用法。测试环境、标准命令与完整数据见 [benchmark.md](./benchmark.md)。
 
+## 香港机 · 40% CPU 限额诊断
+
+主线 `16ec5ef` 单独完成 30 分钟。服务 CPU 配额为单核的 40%，345 次采样的服务平均 CPU 为 39.02%。限流 16,522 / 18,047 个周期，累计 754.3 秒。最低可用内存 283.0 MiB，内存完全阻塞累计 0.000 秒。容器与服务的 OOM 杀进程计数分别增加 0 和 0。
+
+限流由本轮主动配置。上一次容器中断缺少宿主机事件记录，CPU 过载和 OOM 均未确认。本轮仅诊断受限运行，单独归档，不参与正常吞吐量比较。 表内 CPU 为进程平均值和窗口峰值，RSS 为结束值和峰值。
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [1800 A](https://dhtrawl.github.io/page/#pr2diag-1800) | 38,920 / 38,920 | 21.61 | 38.15 / 41.23 | 187.05 / 190.48 | 2,048 / 842 | 25,424 / 23,025 | 386,586 / 60,567 | 693,447 | 0 / 0 |
+
+`TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
+
 ## PR #2 · 原基准机 30 分钟复测
 
 在原基准机上，主线 A（`16ec5ef`）与修订版 B（`f9812e5`）先后各跑 30 分钟。去重均速 **114.10 → 112.88 条/秒（-1.07%）**，平均 CPU 变化 -3.17 个百分点，峰值 RSS 变化 -9.82 MiB。每 CPU 秒产出 123.87 → 126.91 条（+2.45%）。

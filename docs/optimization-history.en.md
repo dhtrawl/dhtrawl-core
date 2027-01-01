@@ -4,6 +4,18 @@
 
 This document records the 11 optimization milestones of the `bitmagnet-rs` DHT crawler, ineffective/rollback directions, and benchmark/observation script usage. See [benchmark.en.md](./benchmark.en.md) for test conditions, standard commands, and full results.
 
+## Hong Kong · 40% CPU quota diagnostic
+
+Main `16ec5ef` completed 30 minutes alone under a 40% single-core service quota. Across 345 observations, mean service CPU was 39.02%. Throttling affected 16,522 of 18,047 periods and totaled 754.3 seconds. Available memory reached a low of 283.0 MiB with 0.000 seconds of full memory pressure. Container and service OOM kill counters rose by 0 and 0 respectively.
+
+The quota was intentional. Without previous host events, CPU overload and OOM remain unconfirmed explanations for the earlier interruption. This diagnostic is excluded from normal throughput comparisons. The table shows mean and peak window process CPU, then final and peak RSS.
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [1800 A](https://dhtrawl.github.io/page/#pr2diag-1800) | 38,920 / 38,920 | 21.61 | 38.15 / 41.23 | 187.05 / 190.48 | 2,048 / 842 | 25,424 / 23,025 | 386,586 / 60,567 | 693,447 | 0 / 0 |
+
+`TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
+
 ## PR #2 · 30-minute comparison on the original benchmark host
 
 On the original benchmark host, main A (`16ec5ef`) ran first, then the revised build B (`f9812e5`), for 30 minutes each. Unique rate **114.10 → 112.88/s (-1.07%)**. Mean CPU changed by -3.17 pp and peak RSS by -9.82 MiB. Unique results per CPU second changed from 123.87 to 126.91 (+2.45%).

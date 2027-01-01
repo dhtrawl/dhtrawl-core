@@ -95,8 +95,21 @@
 | 2027-01-01 | `755de67` | 86400s | Phase 6.2 · 24h | **30.37/s** (2,624,077 unique) | 随机对照 |
 | 2027-01-01 | `16ec5ef` | 1800s | PR #2 Bench · 1800-r1 A | **114.10/s** (205,409 unique) | 主线 |
 | 2027-01-01 | `f9812e5` | 1800s | PR #2 Bench · 1800-r2 B | **112.88/s** (203,214 unique) | 修订版 |
+| 2027-01-01 | `16ec5ef` | 1800s | HK CPU 40% · 1800 A | **21.61/s** (38,920 unique) | 限额诊断 |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
+
+## 香港机 · 40% CPU 限额诊断
+
+主线 `16ec5ef` 单独完成 30 分钟。服务 CPU 配额为单核的 40%，345 次采样的服务平均 CPU 为 39.02%。限流 16,522 / 18,047 个周期，累计 754.3 秒。最低可用内存 283.0 MiB，内存完全阻塞累计 0.000 秒。容器与服务的 OOM 杀进程计数分别增加 0 和 0。
+
+限流由本轮主动配置。上一次容器中断缺少宿主机事件记录，CPU 过载和 OOM 均未确认。本轮仅诊断受限运行，单独归档，不参与正常吞吐量比较。 表内 CPU 为进程平均值和窗口峰值，RSS 为结束值和峰值。
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [1800 A](https://dhtrawl.github.io/page/#pr2diag-1800) | 38,920 / 38,920 | 21.61 | 38.15 / 41.23 | 187.05 / 190.48 | 2,048 / 842 | 25,424 / 23,025 | 386,586 / 60,567 | 693,447 | 0 / 0 |
+
+`TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
 
 ## PR #2 · 原基准机 30 分钟复测
 
