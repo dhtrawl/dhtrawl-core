@@ -73,8 +73,40 @@ This document records the conditions, methodology, results, and caveats for real
 | 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R2 | **59.12/s** (7,175 unique) | Accelerated check |
 | 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R3 | **11.28/s** (1,357 unique) | Accelerated check |
 | 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R4 | **11.72/s** (1,410 unique) | Accelerated check |
+| 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R1 · A | **49.23/s** (5,923 unique) | Same-host baseline |
+| 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R2 · B | **46.17/s** (5,555 unique) | Paired trial |
+| 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R3 · B | **42.95/s** (5,172 unique) | Paired trial |
+| 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R4 · A | **63.78/s** (7,673 unique) | Same-host baseline |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
+
+## Phase 6.4 · Merge duplicate replies during a live job
+
+[Proof, protocols, papers and reproduction](peer-merge.en.md) · [HK ABBA](https://dhtrawl.github.io/page/#phase64hk-120-r2)
+
+The two trial runs contributed 466 complete randomized pairs. Within 30 s, 18 pairs succeeded only in treatment and 0 only in control. Paired difference **+3.86 percentage points**, exact two-sided p = 7.6294e-06. Across all 593 supplemental attempts there were 22 verified successes, including incomplete follow-up.
+
+Pooled unique rates were 56.50/s in baseline A and 44.56/s in experiment B (-21.13%). The equal-weight ABBA contrast was -11.94/s. Unique results per CPU second changed from 72.17 to 56.13.
+
+B exposes roughly half the eligible jobs to rescue. The paired estimate measures local recovery. Concurrency and live network conditions can affect host throughput. Two baseline runs cannot establish daily net gain or global optimality.
+
+**Hold longer tests.** The B runs produced 2,869 fewer results than the A runs. By winning endpoint, IPv6 successes changed from 9,583 to 5,280 (−4,303), while IPv4 changed from 4,013 to 5,447 (+1,434). IPv6 successes ranged from 1,906 to 6,241 per run. This accounting describes the mix. Four runs cannot isolate the causal effects of the network and the algorithm. Both groups recorded zero hash queue drops and UDP receive buffer errors. The feature remains off by default on its experimental branch. No 30-minute acceptance run was started.
+
+Each run deduplicates independently. Total output equals the unique count. CPU shows mean and window peak. RSS shows final and peak values.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---|---|---|---|---|---|---|---|
+| R1 · A | 5,923 / 5,923 | 49.23 | 73.29 / 77.20 | 188.62 / 188.71 | 2,064 / 1,006 | 3,492 | 57,869 / 3,014 | 95,129 |
+| R2 · B | 5,555 / 5,555 | 46.17 | 78.87 / 81.42 | 192.43 / 192.43 | 2,077 / 937 | 3,684 | 59,265 / 3,006 | 106,160 |
+| R3 · B | 5,172 / 5,172 | 42.95 | 79.90 / 83.42 | 185.72 / 193.39 | 2,048 / 1,018 | 3,970 | 61,136 / 2,547 | 100,375 |
+| R4 · A | 7,673 / 7,673 | 63.78 | 83.28 / 84.64 | 194.77 / 195.42 | 2,059 / 1,099 | 3,694 | 63,744 / 4,688 | 109,426 |
+
+| Run | Live replies | Fresh on failure | Capped | Assigned T / C | Denied | TCP / verified | Pairs | T only / C only |
+|---|---|---|---|---|---|---|---|---|
+| R2 · B | 1,394 | 668 | 97 | 285 / 286 | 4 | 281 / 18 | 220 | 15 / 0 |
+| R3 · B | 1,591 | 761 | 86 | 338 / 337 | 26 | 312 / 4 | 246 | 3 / 0 |
+
+Same binary. A uses the original path. B adds `--peer-merge-trial` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase64hk-23b2548-20270101/120-r{1,2,3,4}.{summary.json,jsonl}`
 
 ## Phase 6.3 · HK accelerated checks
 
