@@ -69,8 +69,40 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-31 | `755de67` | 660s | Phase 6.2 · 660 | **114.35/s** (75,482 unique) | Throughput check |
 | 2026-12-31 | `755de67` | 1800s | Phase 6.2 · 1800 | **116.73/s** (210,139 unique) | Throughput check |
 | 2026-12-31 | `755de67` | 18000s | Phase 6.2 · 5h | **80.94/s** (1,456,868 unique) | Randomized |
+| 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R1 | **57.86/s** (6,980 unique) | Accelerated check |
+| 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R2 | **59.12/s** (7,175 unique) | Accelerated check |
+| 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R3 | **11.28/s** (1,357 unique) | Accelerated check |
+| 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R4 | **11.72/s** (1,410 unique) | Accelerated check |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
+
+## Phase 6.3 · HK accelerated checks
+
+Randomization occurs at the first failed metadata job for sampled hashes with a known source node and a recorded TCP attempt. Both arms may query once on a later eligible sample. Treatment adds timed checks even without a new signal. Each check can contact one untried peer. Success stops recovery.
+
+The original test host used a 10 s cooldown, probes at 20 and 40 s, and 60 s follow-up. Standard timings are 5, 10, 20 and 30 minutes. These checks exercise the workflow on a different host. Daily net gain remains pending validation.
+
+Totals equal unique counts. The metadata_success counter advances before delivery and may exceed output at the cutoff. CPU shows mean and window peak. RSS shows final and peak values.
+
+R1 and R2 used the default frontier capacity of 4096. All 37 budget denials occurred before lookup, leaving zero extra queries. R3 and R4 used a capacity of 2 with the same resource guards to isolate scheduling behavior. `--frontier-queue-cap 2`
+
+12 timed queries received 12 replies. One reply contained an untried peer. The subsequent TCP attempt yielded no verified metadata. This sample only verifies scheduling. **Lesson** · Check budget availability, useful replies and verified output separately before expanding retries. The reduced frontier is a diagnostic setting only.
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---|---|---|---|---|---|---|---|
+| R1 | 6,980 / 6,980 | 57.86 | 86.11 / 87.07 | 182.67 / 194.60 | 2,109 / 876 | 4,588 | 75,979 / 5,117 | 135,140 |
+| R2 | 7,175 / 7,199 | 59.12 | 85.93 / 90.48 | 200.76 / 200.76 | 2,084 / 725 | 4,744 | 76,440 / 5,959 | 137,030 |
+| R3 | 1,357 / 1,357 | 11.28 | 34.82 / 38.17 | 140.23 / 140.23 | 2,048 / 711 | 1,058 | 14,123 / 481 | 28,503 |
+| R4 | 1,410 / 1,410 | 11.72 | 40.62 / 44.33 | 148.30 / 148.30 | 2,071 / 636 | 1,128 | 15,389 / 499 | 30,415 |
+
+| Run | Assigned T / C | Treatment success / followed | Control success / followed | Denied | Timed lookups | Timed TCP | Timed verified | Before reactive attempt |
+|---|---|---|---|---|---|---|---|---|
+| R1 | 9 / 10 | 0 / 6 | 0 / 6 | 16 | 0 | 0 | 0 | 0 |
+| R2 | 14 / 14 | 0 / 8 | 0 / 8 | 21 | 0 | 0 | 0 | 0 |
+| R3 | 3 / 2 | 0 / 1 | 0 / 1 | 0 | 5 | 0 | 0 | 0 |
+| R4 | 6 / 5 | 0 / 3 | 0 / 3 | 0 | 7 | 1 | 0 | 0 |
+
+Raw files · `/var/tmp/phase63hk-f7fe0d2-20270101/120-r{1,2,3,4}.{summary.json,jsonl}` · `--scheduled-recovery-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · [HK timing patch](data/phase63-hk-smoke.patch) · [R1](https://dhtrawl.github.io/page/#phase63hk-120-r1) · [R2](https://dhtrawl.github.io/page/#phase63hk-120-r2) · [R3](https://dhtrawl.github.io/page/#phase63hk-120-r3) · [R4](https://dhtrawl.github.io/page/#phase63hk-120-r4)
 
 ## Recovery experiments
 

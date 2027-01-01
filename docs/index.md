@@ -47,6 +47,11 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
+    <h3>Phase 6.3 · HK 加速验证 / Accelerated checks</h3>
+    <div class="chart-box"><canvas id="phase63hk"></canvas></div>
+    <p class="chart-note">首次失败后第 20、40 秒主动复查，随访 60 秒。Checks at 20 and 40 seconds with 60 seconds of follow-up. <a href="https://dhtrawl.github.io/page/#phase63hk-120-r1">数据 / Data</a></p>
+  </div>
+  <div class="chart-card wide">
     <h3>Phase 6.2 · 5h · 提前查询结果 / Early lookup outcomes</h3>
     <div class="chart-box"><canvas id="phase62LookupChart"></canvas></div>
     <p class="chart-note">30 分钟随访 / 30-minute follow-up · 实验组 / Treatment 14/2223 (0.63%) · 对照组 / Control 0/2222 (0.00%) · 预算拒绝 / Budget denials 1,115</p>
@@ -90,6 +95,11 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
   const grid = 'rgba(148,163,184,0.16)';
   const text = '#cbd5e1';
+
+  new Chart(document.getElementById('phase63hk'), {
+    type:'bar',data:{labels:['入组 / Assigned','拒绝 / Denied','定时查询 / Timed','定时 TCP / TCP','定时成功 / Verified'], datasets:[{"label": "R1", "data": [19, 16, 0, 0, 0], "backgroundColor": "#2dd4bf"}, {"label": "R2", "data": [28, 21, 0, 0, 0], "backgroundColor": "#60a5fa"}, {"label": "R3", "data": [5, 0, 5, 0, 0], "backgroundColor": "#fbbf24"}, {"label": "R4", "data": [11, 0, 7, 1, 0], "backgroundColor": "#c084fc"}]},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,scales:{x:{beginAtZero:true,ticks:{precision:0}}}}
+  });
 
   new Chart(document.getElementById('phase62LookupChart'), {
     type:'bar', data:{labels:["额外查询 / Lookups", "收到回复 / Replies", "可用 Peer / Usable", "未尝试 / Untried", "TCP", "校验成功 / Verified"], datasets:[{label:'次数 / Count', data:[1267, 1247, 784, 342, 330, 17], backgroundColor:'#2dd4bf'}]},
