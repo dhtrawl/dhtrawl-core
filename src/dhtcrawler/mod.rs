@@ -1,3 +1,5 @@
+mod adaptive_peers;
+pub use adaptive_peers::AdaptiveStats;
 pub mod bootstrap;
 pub mod caches;
 pub mod config;

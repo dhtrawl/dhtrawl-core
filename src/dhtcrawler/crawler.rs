@@ -1,3 +1,4 @@
+use crate::dhtcrawler::adaptive_peers::{AdaptivePeers, AdaptiveStats, Pool};
 use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
@@ -229,6 +230,7 @@ fn valid_peer_addr(addr: SocketAddr, allow_ipv6: bool) -> bool {
 pub struct CrawlerCounters {
     recovery: Option<RecoveryProbe>,
     merge: Option<PeerMerge>,
+    adaptive: Option<AdaptivePeers>,
     node_sem_skipped: AtomicU64,
     node_sem_skipped_bootstrap: AtomicU64,
     node_sem_skipped_find_node: AtomicU64,
@@ -336,6 +338,8 @@ pub struct CrawlerStats {
     pub recovery: Option<RecoveryStats>,
     #[serde(flatten)]
     pub merge: Option<MergeStats>,
+    #[serde(flatten)]
+    pub adaptive: Option<AdaptiveStats>,
     pub node_sem_skipped: u64,
     pub node_sem_skipped_bootstrap: u64,
     pub node_sem_skipped_find_node: u64,
@@ -550,6 +554,7 @@ impl CrawlerCounters {
         CrawlerStats {
             recovery: self.recovery.as_ref().map(RecoveryProbe::snapshot),
             merge: self.merge.as_ref().map(PeerMerge::snapshot),
+            adaptive: self.adaptive.as_ref().map(AdaptivePeers::snapshot),
             node_sem_skipped: get(&self.node_sem_skipped),
             node_sem_skipped_bootstrap: get(&self.node_sem_skipped_bootstrap),
             node_sem_skipped_find_node: get(&self.node_sem_skipped_find_node),
@@ -1076,6 +1081,7 @@ impl Crawler {
             config: config.clone(),
             counters: Arc::new(CrawlerCounters {
                 merge: config.peer_merge_trial.then(PeerMerge::default),
+                adaptive: config.adaptive_peer_trial.then(AdaptivePeers::default),
                 recovery: if config.scheduled_recovery_trial {
                     Some(RecoveryProbe::scheduled())
                 } else if config.early_recovery_trial {
@@ -2188,6 +2194,9 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 }
             }
             node_sample.finish_processing();
+            if let Some(policy) = &inner.counters.adaptive {
+                policy.sampled(family, discovered_count as u64);
+            }
             inner.bandit.record_sample(
                 node.context_bucket,
                 discovered_count as u64,
@@ -2303,6 +2312,9 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
         }
         Err(ClientError::Krpc(_)) => {
             inner.frontier.mark_dead_ip(node.addr.ip());
+            if let Some(policy) = &inner.counters.adaptive {
+                policy.sampled(family, 0);
+            }
             inner.bandit.record_sample(
                 node.context_bucket,
                 0,
@@ -2323,6 +2335,9 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
         }
         Err(err) => {
             inner.frontier.mark_dead_ip(node.addr.ip());
+            if let Some(policy) = &inner.counters.adaptive {
+                policy.sampled(family, 0);
+            }
             inner.bandit.record_sample(
                 node.context_bucket,
                 0,
@@ -2432,6 +2447,9 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .sample_sem_skipped
                     .fetch_add(1, Ordering::Relaxed);
                 continue;
+            }
+            if let Some(policy) = &inner.counters.adaptive {
+                inner.bandit.set_family_weights(policy.weights());
             }
             let batch = inner
                 .frontier
@@ -2866,6 +2884,9 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                 if let Some(merge) = &inner.counters.merge {
                     merge.offer(req.info_hash, &values);
                 }
+                if let Some(policy) = &inner.counters.adaptive {
+                    policy.offer(req.info_hash, &values);
+                }
                 inner.on_blocked(req.info_hash, RecoveryEvent::BlockedValues, &values);
                 inner
                     .counters
@@ -2876,6 +2897,9 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
             if req.retries == 0 {
                 if let Some(merge) = &inner.counters.merge {
                     merge.track(req.info_hash);
+                }
+                if let Some(policy) = &inner.counters.adaptive {
+                    policy.track(req.info_hash);
                 }
             }
             let alt_nodes: Vec<SocketAddr> = res_nodes
@@ -2995,20 +3019,34 @@ async fn fetch_metadata_request(
     let planned_attempts = total_candidates.min(plan.max_peer_attempts);
 
     let mut set = tokio::task::JoinSet::new();
+    let assignment = inner.counters.adaptive.as_ref().and_then(|policy| {
+        let source = req.node.filter(|_| req.retries == 0 && !recovery)?;
+        policy.assign(info_hash, source, planned_attempts)
+    });
+    let mut pool = (assignment == Some(true)).then(|| {
+        Pool::new(info_hash, std::mem::take(&mut peers), planned_attempts, std::mem::take(&mut seen))
+    });
     let mut merged = false;
     let race = async {
         let mut iter = peers.into_iter().take(plan.max_peer_attempts);
         let mut attempt_seq = 0usize;
-        let spawn_next = |set: &mut tokio::task::JoinSet<(usize, SocketAddr, Result<_, _>)>,
+        let mut spawn_next = |set: &mut tokio::task::JoinSet<(usize, SocketAddr, Result<_, _>)>,
                           iter: &mut std::iter::Take<std::vec::IntoIter<SocketAddr>>,
                           attempt_seq: &mut usize| -> bool {
-            if let Some(peer) = iter.next() {
+            let next = match (&mut pool, &inner.counters.adaptive) {
+                (Some(pool), Some(policy)) => pool.pick(policy, |p| !inner.failed_peers.contains(p)),
+                _ => iter.next(),
+            };
+            if let Some(peer) = next {
                 *attempt_seq += 1;
                 let idx = *attempt_seq;
                 let inner = Arc::clone(&inner);
                 set.spawn(async move {
                     let guard = inner.observations.stages[PEER_ATTEMPT].begin(Some(peer));
                     let result = inner.requester.request_observed(info_hash, peer, recovery, || {
+                        if let (Some(policy), Some(arm)) = (&inner.counters.adaptive, assignment) {
+                            policy.connect(arm);
+                        }
                         if let Some(probe) = &inner.counters.recovery {
                             probe.attempted(info_hash, peer);
                         }
@@ -3068,7 +3106,7 @@ async fn fetch_metadata_request(
             }
             let can_hedge = !plan.hedge_delay.is_zero()
                 && set.len() < plan.max_parallel
-                && iter.len() > 0;
+                && attempt_seq < planned_attempts;
             let joined = if can_hedge {
                 tokio::select! {
                     res = set.join_next() => res,
@@ -3136,6 +3174,9 @@ async fn fetch_metadata_request(
                     }
                     debug!(%peer, error = %err, "metadata fetch failed for peer");
                     if !matches!(err, RequesterError::Busy) {
+                        if let (Some(policy), Some(_)) = (&inner.counters.adaptive, assignment) {
+                            policy.label(peer, false);
+                        }
                         inner.failed_peers.add(peer);
                     }
                     if set.len() < plan.max_parallel {
@@ -3191,6 +3232,12 @@ async fn fetch_metadata_request(
         return (None, planned_attempts);
     }
 
+    if let (Some(policy), Some(_)) = (&inner.counters.adaptive, assignment) {
+        policy.label(winning_peer, true);
+        if let Some(pool) = &pool {
+            pool.winner(policy, winning_peer);
+        }
+    }
     if merged {
         if let Some(merge) = &inner.counters.merge {
             merge.verified();
@@ -3282,6 +3329,11 @@ fn spawn_metadata_workers(
                 let resolution = inner.observations.stages[METADATA_RESOLUTION].begin(req.node);
                 let (result, peers_attempted) =
                     fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
+                if req.retries == 0 && req.node.is_some() {
+                    if let Some(policy) = &inner.counters.adaptive {
+                        policy.complete(req.info_hash, result.is_some());
+                    }
+                }
                 if let Some(merge) = &inner.counters.merge {
                     merge.complete(req.info_hash, req.retries == 0 && req.node.is_some(), result.is_some());
                 }
@@ -3308,6 +3360,9 @@ fn spawn_metadata_workers(
                         winning_peer,
                     ) {
                         inner.bandit.record_verified_bonus(origin_bucket);
+                        if let Some(policy) = &inner.counters.adaptive {
+                            policy.credited(origin_bucket);
+                        }
                     }
                     inner.counters.metadata_success.fetch_add(1, Ordering::Relaxed);
                     if req.retries > 0 {

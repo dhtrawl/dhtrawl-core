@@ -39,6 +39,8 @@ pub struct CrawlerConfig {
     pub scheduled_recovery_trial: bool,
     /// Reuse a fresh peer in a duplicate reply only after the first set fails.
     pub peer_merge_trial: bool,
+    /// Adaptive source allocation and paired fixed-budget endpoint selection.
+    pub adaptive_peer_trial: bool,
     pub get_peers_timeout: Duration,
     pub frontier_queue_cap: usize,
     pub frontier_lifo: bool,
@@ -74,6 +76,7 @@ impl Default for CrawlerConfig {
             early_recovery_trial: false,
             scheduled_recovery_trial: false,
             peer_merge_trial: false,
+            adaptive_peer_trial: false,
             get_peers_timeout: DEFAULT_GET_PEERS_TIMEOUT,
             frontier_queue_cap: DEFAULT_FRONTIER_QUEUE_CAP,
             frontier_lifo: DEFAULT_FRONTIER_LIFO,
