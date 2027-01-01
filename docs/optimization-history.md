@@ -38,6 +38,16 @@
 
 `/var/tmp/phase68-488189e-20270101/{660,1800}.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
 
+## Phase 6.8 · 6 小时对照
+
+每对相邻 30 秒窗口随机决定顺序。对照组使用主线评分，实验组只用首次调度的数据估计每 RPC 秒的新哈希收益。两种策略观察相同流量。分组均速按完整配对窗口的去重元数据交付时间计算，延迟可能使结果跨组。全程指标包含末尾零散时间，第 4–6 小时，首次调度每 RPC 秒新哈希为主线 0.846、实验组 0.854，去重产出为 44.29 和 43.69 条/秒。逐小时新增哈希为 1073.50、822.94、768.18、661.56、469.06、367.15 条/秒。
+
+| Run | Control / candidate unique/s | Unique / rate | CPU mean / peak % | RSS end / peak MiB | Nodes / hashes | Sample OK / new / ignored | Get peers OK / metadata OK / queue drops |
+|---|---|---|---|---|---|---|---|
+| [21600](https://dhtrawl.github.io/page/#phase68-21600) | 78.25 / 76.75 | 1673970 / 77.50 | 59.01 / 94.73 | 394.1 / 394.1 | 2050 / 1187 | 6518942 / 14984334 / 96901658 | 33517244 / 1673970 / 0 |
+
+`/var/tmp/phase68-488189e-20270101/21600.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
+
 ## Phase 6.7 · 660 秒同机对照
 
 先运行 B（`f591750`），再运行主线 A（`11050be`）。按 A → B 列示，去重均速 **115.19 → 114.11 条/秒（-0.94%）**。以最接近 120 秒的完整窗口为界，其后至结束为 119.01 → 119.10 条/秒。每 CPU 秒产出 126.84 → 132.43 条。

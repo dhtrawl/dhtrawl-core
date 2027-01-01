@@ -106,6 +106,7 @@ This document records the conditions, methodology, results, and caveats for real
 | 2027-01-01 | `a943223` | 120s | Phase 6.8 · 120-r2 | 101.22/s (12151 unique) | switchback |
 | 2027-01-01 | `a943223` | 660s | Phase 6.8 · 660 | 116.61/s (76968 unique) | switchback |
 | 2027-01-01 | `a943223` | 1800s | Phase 6.8 · 1800 | 119.15/s (214471 unique) | switchback |
+| 2027-01-02 | `a943223` | 21600s | Phase 6.8 · 21600 | 77.50/s (1673970 unique) | switchback |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
@@ -142,6 +143,16 @@ Pairs of adjacent 30-second blocks use randomized order. Control uses the main s
 | [1800](https://dhtrawl.github.io/page/#phase68-1800) | 119.42 / 118.88 | 214471 / 119.15 | 87.66 / 93.43 | 284.0 / 314.1 | 2050 / 1300 | 198351 / 2177475 / 520298 | 3580946 / 214471 / 0 |
 
 `/var/tmp/phase68-488189e-20270101/{660,1800}.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
+
+## Phase 6.8 · 6 hours
+
+Pairs of adjacent 30-second blocks use randomized order. Control uses the main scoring rule. Treatment learns only from fresh dispatches and scores new hashes per RPC second. Both policies observe the same traffic. Rates by arm use unique metadata delivery time in the complete paired blocks. Delays can carry outcomes into the next block. Whole-run figures include the tail. In hours 4–6, fresh new hashes per RPC second were 0.846 for control and 0.854 for treatment. Unique deliveries were 44.29/s and 43.69/s. Hourly new hash rates were 1073.50, 822.94, 768.18, 661.56, 469.06 and 367.15/s.
+
+| Run | Control / candidate unique/s | Unique / rate | CPU mean / peak % | RSS end / peak MiB | Nodes / hashes | Sample OK / new / ignored | Get peers OK / metadata OK / queue drops |
+|---|---|---|---|---|---|---|---|
+| [21600](https://dhtrawl.github.io/page/#phase68-21600) | 78.25 / 76.75 | 1673970 / 77.50 | 59.01 / 94.73 | 394.1 / 394.1 | 2050 / 1187 | 6518942 / 14984334 / 96901658 | 33517244 / 1673970 / 0 |
+
+`/var/tmp/phase68-488189e-20270101/21600.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
 
 ## Phase 6.7 · 660 seconds on the same host
 
