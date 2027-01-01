@@ -16,6 +16,21 @@ The quota was intentional. Without previous host events, CPU overload and OOM re
 
 `TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
 
+## Phase 6.7 · 660 seconds on the same host
+
+B (`f591750`) ran first, followed by main A (`11050be`). In A → B order, unique throughput was **115.19 → 114.11/s (-0.94%)**. From the saved boundary nearest 120 seconds until the end, the rates were 119.01 → 119.10/s. Output per CPU second went from 126.84 to 132.43.
+
+B favored IPv4 24 times and IPv6 4 times, with 27 neutral decisions. Recovery assigned 0 controls and 0 treatments, with 0 budget denials, 0 extra TCP starts and 0 direct verifications. No assignment completed 30 minutes of follow-up. Net recovery benefit is unresolved. This sequential pair is sensitive to time variation. Long-term performance is pending validation. CPU shows mean and window peak. RSS shows final and peak.
+
+The first 122 seconds averaged 98.35/s for A and 92.12/s for B. The gap was concentrated at startup. B used 4.65 percentage points less mean CPU but had 9.27 MiB higher peak RSS. With no consistent throughput win across both durations, keep the branch experimental. The next comparison should isolate startup weighting and measure delayed recovery separately.
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [660-r1 B](https://dhtrawl.github.io/page/#phase67-660-r1) | 75,314 / 75,314 | 114.11 | 86.17 / 92.29 | 277.83 / 284.35 | 2,055 / 1,155 | 69,019 / 56,624 | 809,455 / 141,869 | 1,363,077 | 0 / 74,088 |
+| [660-r2 A](https://dhtrawl.github.io/page/#phase67-660-r2) | 76,028 / 76,028 | 115.19 | 90.82 / 94.30 | 256.71 / 275.08 | 2,048 / 1,193 | 68,875 / 50,414 | 832,733 / 130,445 | 1,320,025 | 0 / 97,477 |
+
+`TOKIO_WORKER_THREADS=1` · `--duration-secs 660 --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · B `--adaptive-yield --recovery-trial` · `/var/tmp/phase67-c0b7e19-20270101/660-r{1,2}.{summary.json,jsonl}`
+
 ## Phase 6.7 · Dual-stack scheduling and targeted recovery after PR #2
 
 The original host ran serial cold starts in ABBA order. A is merged main `11050be`, B is experiment `f591750`. Total unique counts divided by total elapsed seconds per arm give **99.43 → 99.71/s (+0.28%)**.

@@ -16,6 +16,21 @@
 
 `TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
 
+## Phase 6.7 · 660 秒同机对照
+
+先运行 B（`f591750`），再运行主线 A（`11050be`）。按 A → B 列示，去重均速 **115.19 → 114.11 条/秒（-0.94%）**。以最接近 120 秒的完整窗口为界，其后至结束为 119.01 → 119.10 条/秒。每 CPU 秒产出 126.84 → 132.43 条。
+
+B 的调度决策中，偏向 IPv4、偏向 IPv6 和等权各 24、4、27 次。恢复对照组 0 个，处理组 0 个，预算拒绝 0 个，额外 TCP 连接 0 次，验证 0 个。尚无满 30 分钟的随访，无法评价恢复净增益。单轮顺序对照受网络时段影响，长期效果待验证。CPU 列为平均与窗口峰值，RSS 为结束与峰值。
+
+前约 122 秒，A 为 98.35 条/秒，B 为 92.12 条/秒，差距集中在启动阶段。B 平均 CPU 低 4.65 个百分点，峰值 RSS 高 9.27 MiB。两档对照没有一致的提速证据，保留实验分支。下一步应单独对照启动阶段的调度权重，并分开评估延迟恢复。
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [660-r1 B](https://dhtrawl.github.io/page/#phase67-660-r1) | 75,314 / 75,314 | 114.11 | 86.17 / 92.29 | 277.83 / 284.35 | 2,055 / 1,155 | 69,019 / 56,624 | 809,455 / 141,869 | 1,363,077 | 0 / 74,088 |
+| [660-r2 A](https://dhtrawl.github.io/page/#phase67-660-r2) | 76,028 / 76,028 | 115.19 | 90.82 / 94.30 | 256.71 / 275.08 | 2,048 / 1,193 | 68,875 / 50,414 | 832,733 / 130,445 | 1,320,025 | 0 / 97,477 |
+
+`TOKIO_WORKER_THREADS=1` · `--duration-secs 660 --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · B `--adaptive-yield --recovery-trial` · `/var/tmp/phase67-c0b7e19-20270101/660-r{1,2}.{summary.json,jsonl}`
+
 ## Phase 6.7 · 合并 PR #2 后的双栈调度与定向恢复
 
 原基准机按 ABBA 串行冷启动。A 为合并后的 `11050be`，B 为实验分支 `f591750`。按实际秒数合并去重均速 **99.43 → 99.71 条/秒（+0.28%）**。
