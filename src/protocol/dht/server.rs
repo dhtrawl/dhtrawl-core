@@ -993,8 +993,18 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             assert!(v4.actual_rcvbuf.unwrap_or(0) > 0);
-            assert!(diag.sysctl_rmem_max.is_some());
-            assert!(diag.sysctl_rmem_default.is_some());
+            // Linux network namespaces may omit the host-only buffer sysctls.
+            // Check exact values wherever present and require None when absent.
+            for (path, observed) in [
+                ("/proc/sys/net/core/rmem_max", diag.sysctl_rmem_max),
+                ("/proc/sys/net/core/rmem_default", diag.sysctl_rmem_default),
+            ] {
+                match std::fs::read_to_string(path) {
+                    Ok(value) => assert_eq!(observed, Some(value.trim().parse::<u64>().unwrap())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => assert_eq!(observed, None),
+                    Err(e) => panic!("cannot verify {path}: {e}"),
+                }
+            }
         }
 
         let addr = server.local_addr().unwrap();
