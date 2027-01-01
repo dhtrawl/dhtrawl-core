@@ -4,6 +4,19 @@
 
 本文记录 `bitmagnet-rs` DHT 爬虫的 11 个优化里程碑、无效/回退方向，以及测试与观测脚本用法。测试环境、标准命令与完整数据见 [benchmark.md](./benchmark.md)。
 
+## Phase 6.6 · 双栈调度需要测多久？
+
+[实验方法与时长推导](family-switchback.md) · [HK](https://dhtrawl.github.io/page/#phase66-pending)
+
+两轮检查正常结束，按后 15 秒比较，AB 顺序结果为 +13.40%，BA 为 −21.41%。这两个单对结果不并入主检验。660 秒主实验于北京时间 2027-01-01 13:25:22 开始，最后确认的完整报告窗口约在 334 秒，累计去重 17,118 条，混合均速 51.22 条/秒，窗口 CPU 75.7%，RSS 194.33 MiB，哈希队列丢弃 0。SSH 连接超时，完成状态、完整计数器与主检验均待核实。保留原调度。
+
+| 检查 | 顺序 | 去重 | 全程 /s | 平均 CPU | 峰值 RSS MiB | A /s | B /s |
+|---|---|---|---|---|---|---|---|
+| 120-r1 | AB | 6,515 | 54.19 | 79.84% | 199.11 | 61.20 | 69.40 |
+| 120-r2 | BA | 5,729 | 47.57 | 78.75% | 190.47 | 54.80 | 43.07 |
+
+[2960ae9](https://github.com/dhtrawl/dhtrawl-core/commit/2960ae9) · `--family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/{120-r1,120-r2,660}.{summary.json,jsonl}`
+
 ## Phase 6.5 · 固定预算下的在线排序与双栈调度
 
 [推导、协议、论文和复算方法](adaptive-peers.md) · [HK ABBA](https://dhtrawl.github.io/page/#phase65hk-120-r2)

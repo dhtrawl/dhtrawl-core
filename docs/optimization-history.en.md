@@ -4,6 +4,19 @@
 
 This document records the 11 optimization milestones of the `bitmagnet-rs` DHT crawler, ineffective/rollback directions, and benchmark/observation script usage. See [benchmark.en.md](./benchmark.en.md) for test conditions, standard commands, and full results.
 
+## Phase 6.6 · How long to test dual-stack scheduling?
+
+[Design and duration model](family-switchback.en.md) · [HK](https://dhtrawl.github.io/page/#phase66-pending)
+
+Both 120 s preflights finished. Comparing the final 15 s, the AB pair gave +13.40% and the BA pair −21.41%. Neither enters the main test. The 660 s primary run began at 13:25:22 UTC+8 on 2027-01-01. The last verified complete report was around 334 s with 17,118 distinct outputs, 51.22/s mixed rate, 75.7% window CPU, 194.33 MiB RSS and zero hash drops. SSH timed out. Completion, full counters and primary test remain unverified. Retain default scheduling.
+
+| Check | Order | Unique | Full /s | Mean CPU | Peak RSS MiB | A /s | B /s |
+|---|---|---|---|---|---|---|---|
+| 120-r1 | AB | 6,515 | 54.19 | 79.84% | 199.11 | 61.20 | 69.40 |
+| 120-r2 | BA | 5,729 | 47.57 | 78.75% | 190.47 | 54.80 | 43.07 |
+
+[2960ae9](https://github.com/dhtrawl/dhtrawl-core/commit/2960ae9) · `--family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/{120-r1,120-r2,660}.{summary.json,jsonl}`
+
 ## Phase 6.5 · Online ranking and dual-stack scheduling under a fixed cap
 
 [Proof, protocols, papers and reproduction](adaptive-peers.en.md) · [HK ABBA](https://dhtrawl.github.io/page/#phase65hk-120-r2)
