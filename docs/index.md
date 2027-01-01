@@ -47,6 +47,11 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
+    <h3>Phase 6.6 · 30 分钟独立复验 / Replication</h3>
+    <div class="chart-box"><canvas id="phase66rep"></canvas></div>
+    <p class="chart-note">29 对 / pairs · 每段后 15 秒 / final 15 s per block · A 57.15/s · B 60.93/s · +6.61% · p = 0.0529921 · <a href="https://dhtrawl.github.io/page/#phase66hk-1800">数据 / Data</a> · <a href="family-switchback.html">复验分析</a> · <a href="family-switchback.en.html">Analysis</a></p>
+  </div>
+  <div class="chart-card wide">
     <h3>Phase 6.6 · 每分钟随机交替 / Randomized minute pairs</h3>
     <div class="chart-box"><canvas id="phase66hk"></canvas></div>
     <p class="chart-note">660s · 每段后 15 秒 / final 15 s per block · A 50.17/s · B 60.82/s · +21.22% · p = 0.00195 · <a href="https://dhtrawl.github.io/page/#phase66hk-660">数据 / Data</a> · <a href="family-switchback.html">时长推导</a> · <a href="family-switchback.en.html">Duration model</a></p>
@@ -110,6 +115,13 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
   const grid = 'rgba(148,163,184,0.16)';
   const text = '#cbd5e1';
+
+  new Chart(document.getElementById('phase66rep'), {
+    type:'bar',data:{labels:Array.from({length:29},(_,i)=>i+1),
+      datasets:[{label:'B − A 每秒差 / Difference per s',data:[11.067, 33.267, 26.333, 11.067, -8.533, 6.2, -1.533, -10.8, 5.333, -5.933, 9.4, -4.467, 4.133, 4.2, -7.4, 2.6, 14.4, 8.333, 8.333, 0.6, 10.333, -9.6, -7.333, -0.4, -4.8, 8.067, -0.867, -1.467, 9.067],
+        backgroundColor:ctx=>ctx.raw<0?'#60a5fa':'#2dd4bf'}]},
+    options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}}}
+  });
 
   new Chart(document.getElementById('phase66hk'), {
     type:'bar',data:{labels:['1','2','3','4','5','6','7','8','9','10'],

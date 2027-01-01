@@ -2,7 +2,53 @@
 
 [中文](family-switchback.md) · [Full resource metrics](benchmark.en.md) · [Pair charts and JSON](https://dhtrawl.github.io/page/#phase66hk-660)
 
-## Results from the original Hong Kong test host
+## Phase 6.6 · Independent 30-minute replication
+
+[HK 1800s](https://dhtrawl.github.io/page/#phase66hk-1800)
+
+Using the final 15 seconds of each block over 29 new pairs, original A delivered **57.15/s** and adaptive B **60.93/s**. Relative change **+6.61%**. B led in 17 pairs. Exact two-sided randomization p = 0.0529921. This excludes the ten screening pairs.
+
+**The replication missed the predefined gate.** The primary lift exceeded +5%, but the two-sided p = 0.0530 exceeded 0.05. Full 30 s blocks showed +3.97% (p = 0.1194). The +21.22% screening effect did not replicate. Keep the scheduler opt-in. Delayed rewards, shared queues and time variation can affect this estimate. Predefine a fresh duration and use longer blocks to test for carryover. A mixed run cannot establish 30-minute acceptance for a single policy.
+
+Including settling, each policy ran for 870 s after warm-up. A had 50,671 unique results, B had 52,681 (+3.97%). Dropping 10 or 20 seconds gave +6.33% and +10.52%. IPv6 dispatch share was 24.99% in A and 49.00% in B. Descriptive differences grouped by order were AB (n=17) +6.29% · BA (n=12) +7.07%.
+
+The SD of paired differences was 10.18/s. Applying the same planning model to this replication gives 101, 26, 13 minutes for target lifts of 5%, 10%, 15% respectively. Noise varies by period. These estimates are for planning only.
+
+`2960ae9` · `--duration-secs 1800 --family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/1800.{summary.json,jsonl}`
+
+| Pair | Order | A last 15 s | B last 15 s | B − A per s | A IPv6 / starts | B IPv6 / starts |
+|---|---|---|---|---|---|---|
+| 1 | AB | 832 | 998 | +11.07 | 674 / 1,827 | 1,031 / 1,489 |
+| 2 | BA | 626 | 1,125 | +33.27 | 699 / 1,763 | 1,182 / 1,427 |
+| 3 | AB | 848 | 1,243 | +26.33 | 1,440 / 2,062 | 1,956 / 2,012 |
+| 4 | BA | 890 | 1,056 | +11.07 | 1,187 / 2,433 | 2,134 / 2,195 |
+| 5 | BA | 884 | 756 | -8.53 | 285 / 1,905 | 1,145 / 1,929 |
+| 6 | BA | 761 | 854 | +6.20 | 604 / 2,066 | 648 / 1,738 |
+| 7 | BA | 789 | 766 | -1.53 | 638 / 2,549 | 1,105 / 1,896 |
+| 8 | AB | 879 | 717 | -10.80 | 615 / 2,276 | 744 / 1,804 |
+| 9 | AB | 804 | 884 | +5.33 | 168 / 2,145 | 666 / 2,125 |
+| 10 | AB | 935 | 846 | -5.93 | 544 / 2,393 | 482 / 1,643 |
+| 11 | AB | 737 | 878 | +9.40 | 224 / 2,301 | 856 / 1,829 |
+| 12 | BA | 888 | 821 | -4.47 | 723 / 2,146 | 894 / 1,758 |
+| 13 | BA | 883 | 945 | +4.13 | 124 / 2,520 | 1,105 / 2,324 |
+| 14 | BA | 953 | 1,016 | +4.20 | 792 / 2,456 | 1,379 / 2,435 |
+| 15 | BA | 921 | 810 | -7.40 | 932 / 2,156 | 1,113 / 2,256 |
+| 16 | AB | 914 | 953 | +2.60 | 786 / 2,596 | 1,148 / 2,295 |
+| 17 | AB | 797 | 1,013 | +14.40 | 635 / 2,554 | 1,451 / 2,497 |
+| 18 | BA | 977 | 1,102 | +8.33 | 1,006 / 1,963 | 1,280 / 2,086 |
+| 19 | BA | 944 | 1,069 | +8.33 | 1,055 / 2,218 | 1,368 / 1,945 |
+| 20 | AB | 928 | 937 | +0.60 | 1,124 / 2,652 | 1,562 / 2,606 |
+| 21 | AB | 886 | 1,041 | +10.33 | 432 / 2,694 | 1,289 / 2,926 |
+| 22 | AB | 934 | 790 | -9.60 | 432 / 2,637 | 648 / 2,725 |
+| 23 | AB | 816 | 706 | -7.33 | 69 / 2,614 | 520 / 2,250 |
+| 24 | AB | 925 | 919 | -0.40 | 503 / 2,542 | 1,033 / 2,575 |
+| 25 | BA | 843 | 771 | -4.80 | 354 / 2,375 | 1,057 / 2,012 |
+| 26 | AB | 826 | 947 | +8.07 | 354 / 2,693 | 955 / 2,768 |
+| 27 | AB | 917 | 904 | -0.87 | 329 / 3,220 | 1,070 / 2,758 |
+| 28 | AB | 796 | 774 | -1.47 | 197 / 1,976 | 342 / 2,662 |
+| 29 | AB | 728 | 864 | +9.07 | 168 / 2,680 | 835 / 2,298 |
+
+## The 660 s screen and two preflights
 
 On the original HK test host only the sampling weights switched. Peer order stayed fixed. Two 120 s checks are separate. The 660 s run began with a 60 s warm-up and randomized AB or BA each minute. Across ten pairs, using the last 15 s per block, original A delivered **50.17/s** and adaptive B **60.82/s**. Difference **+21.22%**, exact two-sided randomization p = 0.00195.
 
@@ -43,7 +89,7 @@ An independent coin flip assigns AB or BA to each pair. The process continues du
 
 ## Test and decision
 
-Let Aᵢ and Bᵢ be retained unique outputs in pair i. The rate difference Dᵢ = (Bᵢ − Aᵢ) / 15. Relative change equals ΣBᵢ / ΣAᵢ − 1. Test once after the full 660 s. Both short runs check allocation, resources and logging only. Under the sharp null of no direct or delayed effect, each pair's labels are exchangeable by design. Compute the fraction of all 1,024 sign assignments with |ΣDᵢ| at least as large as observed. This randomization test addresses the sharp null. Carryover can still bias effect interpretation. Daily performance remains unverified.
+Let Aᵢ and Bᵢ be retained unique outputs in pair i. The rate difference Dᵢ = (Bᵢ − Aᵢ) / 15. Relative change equals ΣBᵢ / ΣAᵢ − 1. Test once per experiment after its full duration. Both short runs check allocation, resources and logging only. Under the sharp null of no direct or delayed effect, each pair's labels are exchangeable by design. Compute the fraction of all sign assignments (2¹⁰ in screening, 2²⁹ in replication) with |ΣDᵢ| at least as large as observed. This randomization test addresses the sharp null. Carryover can still bias effect interpretation. Daily performance remains unverified.
 
 For this screen, require at least 5% relative improvement and two-sided p ≤ 0.05 before considering expansion. Otherwise retain the default. Insufficient evidence does not establish zero benefit. A mixed 660 s run cannot replace the 1,800 s single-policy regression gate. The repository's early-stop rule still applies to an established irreversible decline.
 

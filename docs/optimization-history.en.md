@@ -4,6 +4,26 @@
 
 This document records the 11 optimization milestones of the `bitmagnet-rs` DHT crawler, ineffective/rollback directions, and benchmark/observation script usage. See [benchmark.en.md](./benchmark.en.md) for test conditions, standard commands, and full results.
 
+## Phase 6.6 · Independent 30-minute replication
+
+[Replication and methods](family-switchback.en.md) · [HK 1800s](https://dhtrawl.github.io/page/#phase66hk-1800)
+
+Using the final 15 seconds of each block over 29 new pairs, original A delivered **57.15/s** and adaptive B **60.93/s**. Relative change **+6.61%**. B led in 17 pairs. Exact two-sided randomization p = 0.0529921. This excludes the ten screening pairs.
+
+**The replication missed the predefined gate.** The primary lift exceeded +5%, but the two-sided p = 0.0530 exceeded 0.05. Full 30 s blocks showed +3.97% (p = 0.1194). The +21.22% screening effect did not replicate. Keep the scheduler opt-in. Delayed rewards, shared queues and time variation can affect this estimate. Predefine a fresh duration and use longer blocks to test for carryover. A mixed run cannot establish 30-minute acceptance for a single policy.
+
+Including settling, each policy ran for 870 s after warm-up. A had 50,671 unique results, B had 52,681 (+3.97%). Dropping 10 or 20 seconds gave +6.33% and +10.52%. IPv6 dispatch share was 24.99% in A and 49.00% in B. Descriptive differences grouped by order were AB (n=17) +6.29% · BA (n=12) +7.07%.
+
+The SD of paired differences was 10.18/s. Applying the same planning model to this replication gives 101, 26, 13 minutes for target lifts of 5%, 10%, 15% respectively. Noise varies by period. These estimates are for planning only.
+
+Full-run rates include warm-up and both policies. Total equals unique. CPU shows average and window peak. RSS shows final and peak.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| 1800 | 106,314 / 106,314 | 59.05 | 86.61 / 92.36 | 221.95 / 232.45 | 2,048 / 1,075 | 77,835 | 1,039,467 / 200,600 | 1,777,313 | 0 / 0 |
+
+`2960ae9` · `--duration-secs 1800 --family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/1800.{summary.json,jsonl}`
+
 ## Phase 6.6 · How long to test dual-stack scheduling?
 
 [Design, duration and pair counts](family-switchback.en.md) · [HK 660s](https://dhtrawl.github.io/page/#phase66hk-660)
