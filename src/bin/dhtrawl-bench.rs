@@ -88,6 +88,9 @@ struct CrawlArgs {
     recovery_trial: bool,
     #[arg(long, conflicts_with = "recovery_trial", help = "Randomize ignored samples for one bounded lookup and one new peer")]
     early_recovery_trial: bool,
+    #[arg(long, conflicts_with_all = ["recovery_trial", "early_recovery_trial"],
+          help = "Compare reactive recovery with extra lookups 10 and 20 minutes after failure")]
+    scheduled_recovery_trial: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -629,7 +632,7 @@ async fn window_interrupt() -> &'static str {
 }
 
 async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
-    let trial = args.recovery_trial || args.early_recovery_trial;
+    let trial = args.recovery_trial || args.early_recovery_trial || args.scheduled_recovery_trial;
     raise_nofile(8192);
     let duration_secs = args.duration_secs.max(1);
     let report_interval = args.report_interval_secs.max(1);
@@ -676,6 +679,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     config.observe_recovery = args.observe_recovery || trial;
     config.recovery_trial = trial;
     config.early_recovery_trial = args.early_recovery_trial;
+    config.scheduled_recovery_trial = args.scheduled_recovery_trial;
     if args.no_revisit_gate {
         config.revisit_opportunity_gate = false;
     }
@@ -708,6 +712,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                 "observe_recovery": config.observe_recovery,
                 "recovery_trial": config.recovery_trial,
                 "early_recovery_trial": config.early_recovery_trial,
+                "scheduled_recovery_trial": config.scheduled_recovery_trial,
                 "listen": config.dht_server.addr,
                 "frontier_mode": config.frontier_mode,
                 "frontier_lifo": config.frontier_lifo,
@@ -1027,6 +1032,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
         value["observe_recovery"] = (args.observe_recovery || trial).into();
         value["recovery_trial"] = trial.into();
         value["early_recovery_trial"] = args.early_recovery_trial.into();
+        value["scheduled_recovery_trial"] = args.scheduled_recovery_trial.into();
         if let Some(path) = &args.windows_jsonl {
             value["windows_jsonl"] = serde_json::json!(path.display().to_string());
             value["stop_reason"] = serde_json::json!(stop_reason);
@@ -1343,6 +1349,17 @@ async fn run_api(args: ApiArgs) -> Result<(), String> {
 mod windows_jsonl_tests {
     use super::*;
     use std::io::{self, Cursor};
+
+    #[test]
+    fn scheduled_trial_is_an_independent_opt_in() {
+        let flag = "--scheduled-recovery-trial";
+        let cli = Cli::try_parse_from(["bench", "crawl", flag]).unwrap();
+        assert!(matches!(cli.command, Command::Crawl(a) if a.scheduled_recovery_trial));
+        for other in ["--early-recovery-trial", "--recovery-trial"] {
+            let err = Cli::try_parse_from(["bench", "crawl", flag, other]).err().unwrap();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
 
     #[test]
     fn early_and_late_trials_are_distinct_opt_ins() {

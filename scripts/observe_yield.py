@@ -41,7 +41,7 @@ def metrics(seconds, counts):
     return out
 
 
-def trial_report(stats, early=False):
+def trial_report(stats, early=False, scheduled=False):
     """ITT analysis. A budget denial stays in its assigned arm."""
     def count(key):
         n = stats["recovery_trial_" + key]
@@ -58,18 +58,40 @@ def trial_report(stats, early=False):
     totals = {k: arm(dict(assigned=count(k), followed=count(k+"_followed"),
                           successful=count(k+"_success"))) for k in ("control", "treatment")}
     treatment = totals["treatment"]["assigned"]
+    if scheduled != ("recovery_trial_schedule" in stats) or (early and scheduled):
+        raise ValueError("schedule does not match trial configuration")
+    capacity = totals["control"]["assigned"] + 3 * treatment if scheduled else treatment
     if not (count("verified") <= count("tcp_starts") <= count("started") and
-            count("started") + count("stale") + count("budget_denied") <= treatment):
+            count("started") + count("stale") + count("budget_denied") <= capacity):
         raise ValueError("inconsistent trial dispatch")
     lookup = {}
-    if early:
+    if early or scheduled:
         lookup = {k: count(k) for k in ("lookups", "lookup_ok", "lookup_values", "lookup_untried")}
         if not (count("started") <= lookup["lookup_untried"] <= lookup["lookup_values"]
-                <= lookup["lookup_ok"] <= lookup["lookups"] <= treatment):
+                <= lookup["lookup_ok"] <= lookup["lookups"] <= capacity):
             raise ValueError("inconsistent early recovery funnel")
+    if scheduled:
+        rounds = stats["recovery_trial_schedule"]
+        if set(rounds) != {"control", "reactive", "after_10m", "after_20m"}:
+            raise ValueError("invalid recovery rounds")
+        for name, r in rounds.items():
+            limit = totals["control"]["assigned"] if name == "control" else treatment
+            if not (all(type(n) is int and n >= 0 for n in r.values())
+                    and r["verified_without_signal"] <= r["verified"] <= r["tcp_starts"]
+                    <= r["lookups"] <= limit and r["verified_without_signal"]
+                    <= r["lookups_without_signal"] <= r["lookups"]
+                    and (name.startswith("after_") or not r["lookups_without_signal"])):
+                raise ValueError("inconsistent recovery round")
+        for k in ("lookups", "tcp_starts", "verified"):
+            if sum(r[k] for r in rounds.values()) != count(k):
+                raise ValueError("round totals disagree")
+        if sum(r["verified"] for name, r in rounds.items() if name != "control") > treatment:
+            raise ValueError("more recoveries than treatment hashes")
+        lookup["schedule"] = rounds
     groups, weighted, weight, unsupported = [], 0.0, 0, 0
     for row in stats["recovery_trial_strata"]:
-        if (row["source"] == "ignored_sample") != early:
+        sources = {"scheduled_failure"} if scheduled else ({"ignored_sample"} if early else {"announce", "values"})
+        if row["source"] not in sources:
             raise ValueError("trial source does not match trigger")
         a, b = arm(row["control"]), arm(row["treatment"])
         if abs(a["assigned"] - b["assigned"]) > 1:
@@ -171,7 +193,8 @@ def analyze(lines, period=3600):
         if last["recovery_skips_truncated"]:
             warnings.append("endpoint_history_truncated")
     if header.get("recovery_trial"):
-        total["trial"] = trial_report(stats, header.get("early_recovery_trial", False))
+        total["trial"] = trial_report(stats, header.get("early_recovery_trial", False),
+                                      header.get("scheduled_recovery_trial", False))
         for report in [total, *windows]:
             sampled = report["sampled"]
             sampled["combined_success_share_30m"] = sampled.pop("natural_success_share_30m")

@@ -1070,7 +1070,9 @@ impl Crawler {
         let inner = Arc::new(Inner {
             config: config.clone(),
             counters: Arc::new(CrawlerCounters {
-                recovery: if config.early_recovery_trial {
+                recovery: if config.scheduled_recovery_trial {
+                    Some(RecoveryProbe::scheduled())
+                } else if config.early_recovery_trial {
                     Some(RecoveryProbe::early())
                 } else {
                     (config.observe_recovery || config.recovery_trial)
@@ -1588,13 +1590,16 @@ impl Inner {
     }
 
     fn on_ignored_sample(&self, id: Id, node: SocketAddr) {
-        if !self.config.early_recovery_trial {
+        if !self.config.early_recovery_trial && !self.config.scheduled_recovery_trial {
             return;
         }
         let Some(probe) = &self.counters.recovery else { return };
-        if !probe.ignored_sample(id) {
-            return;
+        if probe.ignored_sample(id, node) {
+            self.queue_lookup(probe, id, node);
         }
+    }
+
+    fn queue_lookup(&self, probe: &RecoveryProbe, id: Id, node: SocketAddr) {
         let request = HashRequest {
             early_lookup: true,
             info_hash: id,
@@ -1644,6 +1649,18 @@ impl Inner {
 fn start_loops(inner: Arc<Inner>, shutdown: CancellationToken) -> Vec<JoinHandle<()>> {
     let mut handles = Vec::new();
 
+    if inner.config.scheduled_recovery_trial {
+        let inner = Arc::clone(&inner);
+        let shutdown = shutdown.clone();
+        handles.push(tokio::spawn(async move {
+            let Some(probe) = &inner.counters.recovery else { return };
+            while !sleep_or_shutdown(Duration::from_millis(500), &shutdown).await {
+                for (id, node) in probe.due() {
+                    inner.queue_lookup(probe, id, node);
+                }
+            }
+        }));
+    }
     {
         let inner = Arc::clone(&inner);
         let shutdown = shutdown.clone();
@@ -2684,7 +2701,7 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
     let gp_family = if canonical_ip(node_addr.ip()).is_ipv6() { 1 } else { 0 };
     let gp_timeout = inner.adaptive_get_peers_timeout.timeout_for_family(gp_family == 1);
     if req.early_lookup {
-        // One query to the sample source. Never follow nodes, refresh metadata_seen,
+        // One query to the recorded source. Never follow nodes, refresh metadata_seen,
         // or let a trial reply enroll the hash in a different experiment.
         let Some(probe) = &inner.counters.recovery else { return };
         if !probe.start_lookup(req.info_hash, inner.recovery_idle()) {
@@ -3224,7 +3241,7 @@ fn spawn_metadata_workers(
                     } else {
                         RecoveryEvent::Failed
                     };
-                    probe.record(req.info_hash, event);
+                    probe.record(req.info_hash, event, req.node);
                 }
                 if let Some((torrent, winning_peer)) = result {
                     if let Some(origin_bucket) = inner.observations.sources.success(

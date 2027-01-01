@@ -1,7 +1,8 @@
 //! An individual is a sampled hash. Randomize once, before checking resource budgets.
 use super::{Event, History, Id, FOLLOW_UP};
-use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 const MAX_ACTIVE: usize = 4;
@@ -24,7 +25,26 @@ pub struct Stratum {
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct RoundStats {
+    lookups_without_signal: u64,
+    verified_without_signal: u64,
+    lookups: u64,
+    tcp_starts: u64,
+    verified: u64,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct ScheduleStats {
+    control: RoundStats,
+    reactive: RoundStats,
+    after_10m: RoundStats,
+    after_20m: RoundStats,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct TrialStats {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_trial_schedule: Option<ScheduleStats>,
     pub recovery_trial_control: u64,
     pub recovery_trial_treatment: u64,
     pub recovery_trial_budget_denied: u64,
@@ -54,6 +74,9 @@ struct Assignment {
     treatment: bool,
     at: Instant,
     pending: Option<Step>,
+    node: Option<SocketAddr>,
+    round: u8,
+    reactive_sent: bool,
 }
 
 struct Limiter {
@@ -69,7 +92,7 @@ impl Limiter {
         }
     }
 
-    fn take(&mut self, now: Instant, active: usize) -> bool {
+    fn take(&mut self, now: Instant, active: usize, reserve: bool) -> bool {
         self.tokens = (self.tokens
             + now
                 .saturating_duration_since(self.last_refill)
@@ -77,7 +100,7 @@ impl Limiter {
                 * REFILL_PER_SECOND)
             .min(BUCKET_CAP);
         self.last_refill = now;
-        if self.tokens < 1.0 || active >= MAX_ACTIVE {
+        if self.tokens < 1.0 + f64::from(reserve) || active + usize::from(reserve) >= MAX_ACTIVE {
             return false;
         }
         self.tokens -= 1.0;
@@ -91,6 +114,8 @@ pub(super) struct Trial {
     udp: Limiter,
     querying: HashSet<Id>,
     early: bool,
+    // Two deadlines per sampled treatment hash, bounded by the cohort limit.
+    deadlines: BTreeMap<(Instant, Id), u8>,
     assignments: HashMap<Id, Assignment>,
     running: HashMap<Id, CancellationToken>,
     stats: TrialStats,
@@ -104,6 +129,7 @@ impl Trial {
             udp: Limiter::new(now),
             querying: HashSet::new(),
             early: false,
+            deadlines: BTreeMap::new(),
             assignments: HashMap::new(),
             running: HashMap::new(),
             stats: TrialStats::default(),
@@ -117,6 +143,23 @@ impl Trial {
         }
     }
 
+    pub(super) fn scheduled(start: Instant) -> Self {
+        let mut trial = Self::early(start);
+        trial.stats.recovery_trial_schedule = Some(ScheduleStats::default());
+        trial
+    }
+
+    fn round_stats(&mut self, id: Id) -> Option<&mut RoundStats> {
+        let schedule = self.stats.recovery_trial_schedule.as_mut()?;
+        let a = self.assignments.get(&id)?;
+        Some(match (a.treatment, a.round) {
+            (false, _) => &mut schedule.control,
+            (true, 0) => &mut schedule.reactive,
+            (true, 1) => &mut schedule.after_10m,
+            (true, _) => &mut schedule.after_20m,
+        })
+    }
+
     pub(super) fn enroll(&mut self, id: Id, event: Event, now: Instant) -> bool {
         !self.early
             && self.assign(
@@ -126,8 +169,81 @@ impl Trial {
             )
     }
 
-    pub(super) fn enroll_sample(&mut self, id: Id, now: Instant) -> bool {
-        self.early && self.assign(id, 0, now)
+    // Randomize before any later sighting, including hashes never sampled again.
+    pub(super) fn enroll_failure(&mut self, id: Id, node: SocketAddr, now: Instant) {
+        if self.stats.recovery_trial_schedule.is_some() && self.assign(id, 0, now) {
+            self.assignments.get_mut(&id).unwrap().node = Some(node);
+            for round in 1..=2 {
+                let due = now + Duration::from_secs(600 * u64::from(round));
+                self.deadlines.insert((due, id), round);
+            }
+        }
+    }
+
+    pub(super) fn enroll_sample(&mut self, id: Id, node: SocketAddr, now: Instant) -> bool {
+        if !self.early {
+            return false;
+        }
+        if self.stats.recovery_trial_schedule.is_none() {
+            return self.assign(id, 0, now);
+        }
+        // Both arms retain one Phase 6.2 opportunity within the same follow-up.
+        let Some(a) = self.assignments.get_mut(&id) else {
+            return false;
+        };
+        if now >= a.at + FOLLOW_UP {
+            return false;
+        }
+        if a.treatment {
+            a.node = Some(node);
+        }
+        if a.reactive_sent
+            || a.pending.is_some()
+            || self.querying.contains(&id)
+            || self.running.contains_key(&id)
+        {
+            return false;
+        }
+        a.reactive_sent = true;
+        a.round = 0;
+        a.pending = Some(Step::Lookup);
+        true
+    }
+
+    pub(super) fn due(
+        &mut self,
+        now: Instant,
+        histories: &HashMap<Id, History>,
+    ) -> Vec<(Id, SocketAddr)> {
+        let mut jobs = Vec::new();
+        // Bound work per tick. Never replay missed slots in a burst after a pause.
+        for _ in 0..16 {
+            let Some((&(due, id), &round)) = self.deadlines.first_key_value() else {
+                break;
+            };
+            if due > now {
+                break;
+            }
+            self.deadlines.pop_first();
+            let a = self.assignments.get_mut(&id).unwrap();
+            if now.duration_since(due) >= Duration::from_secs(30)
+                || now >= a.at + FOLLOW_UP
+                || a.pending.is_some()
+                || self.querying.contains(&id)
+                || self.running.contains_key(&id)
+                || !histories.get(&id).is_some_and(|h| {
+                    h.succeeded_at.is_none() && !h.banned && !h.truncated && h.active == 0
+                })
+            {
+                continue;
+            }
+            if let Some(node) = a.node {
+                a.round = round;
+                a.pending = Some(Step::Lookup);
+                jobs.push((id, node));
+            }
+        }
+        jobs
     }
 
     fn assign(&mut self, id: Id, source: usize, now: Instant) -> bool {
@@ -135,7 +251,10 @@ impl Trial {
             return false;
         }
         // Mutually exclusive experiments, with permuted pairs in four-hour strata.
-        let sources: &[&str] = if self.early {
+        let scheduled = self.stats.recovery_trial_schedule.is_some();
+        let sources: &[&str] = if scheduled {
+            &["scheduled_failure"]
+        } else if self.early {
             &["ignored_sample"]
         } else {
             &["values", "announce"]
@@ -171,7 +290,10 @@ impl Trial {
                 stratum: index,
                 treatment,
                 at: now,
-                pending: treatment.then_some(if self.early {
+                node: None,
+                round: 0,
+                reactive_sent: false,
+                pending: (treatment && !scheduled).then_some(if self.early {
                     Step::Lookup
                 } else {
                     Step::Connect
@@ -195,6 +317,11 @@ impl Trial {
         }
         self.querying.insert(id);
         self.stats.recovery_trial_lookups += 1;
+        let without_signal = !self.assignments[&id].reactive_sent;
+        if let Some(s) = self.round_stats(id) {
+            s.lookups += 1;
+            s.lookups_without_signal += u64::from(without_signal);
+        }
         true
     }
 
@@ -222,11 +349,13 @@ impl Trial {
             self.stats.recovery_trial_stale += 1;
             return false;
         }
+        // A timed probe leaves one token and one worker for reactive recovery.
+        let reserve = a.round > 0;
         let allowed = idle
             && if step == Step::Lookup {
-                self.udp.take(now, self.querying.len())
+                self.udp.take(now, self.querying.len(), reserve)
             } else {
-                self.tcp.take(now, self.running.len())
+                self.tcp.take(now, self.running.len(), reserve)
             };
         if !allowed {
             self.stats.recovery_trial_budget_denied += 1;
@@ -250,12 +379,20 @@ impl Trial {
     pub(super) fn attempted(&mut self, id: Id) {
         if self.running.contains_key(&id) {
             self.stats.recovery_trial_tcp_starts += 1;
+            if let Some(s) = self.round_stats(id) {
+                s.tcp_starts += 1;
+            }
         }
     }
 
     pub(super) fn finish(&mut self, id: Id, success: bool) {
         if let Some(done) = self.running.remove(&id) {
             self.stats.recovery_trial_verified += u64::from(success);
+            let without_signal = !self.assignments[&id].reactive_sent;
+            if let Some(s) = self.round_stats(id) {
+                s.verified += u64::from(success);
+                s.verified_without_signal += u64::from(success && without_signal);
+            }
             done.cancel();
         }
     }

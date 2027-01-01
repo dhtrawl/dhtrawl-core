@@ -1,4 +1,4 @@
-//! Process-local hash sampling with an optional randomized one-connection trial.
+//! Process-local hash sampling with an optional randomized, bounded recovery trial.
 //! Only aggregate counters are exported.
 mod trial;
 use crate::protocol::id::Id;
@@ -165,12 +165,12 @@ impl Cohort {
             .then_some(history)
     }
 
-    fn ignored_sample(&mut self, id: Id, now: Instant) -> bool {
+    fn ignored_sample(&mut self, id: Id, node: SocketAddr, now: Instant) -> bool {
         self.eligible(id, now).is_some()
             && self
                 .trial
                 .as_mut()
-                .is_some_and(|t| t.enroll_sample(id, now))
+                .is_some_and(|t| t.enroll_sample(id, node, now))
     }
 
     fn start_lookup(&mut self, id: Id, idle: bool, now: Instant) -> bool {
@@ -233,6 +233,28 @@ impl Cohort {
             }
         }
         stats
+    }
+
+    fn record_result(&mut self, id: Id, event: Event, node: Option<SocketAddr>, now: Instant) {
+        let first_failure = matches!(event, Event::Failed) && !self.states.contains_key(&id);
+        self.observe(id, event, now, LIMIT);
+        if let Some(t) = &mut self.trial {
+            if first_failure && matches!(self.states.get(&id), Some(Some(_))) {
+                if let Some(source) = node.filter(|_| {
+                    self.histories
+                        .get(&id)
+                        .is_some_and(|h| !h.banned && !h.truncated && !h.attempted.is_empty())
+                }) {
+                    t.enroll_failure(id, source, now);
+                }
+            }
+            if matches!(event, Event::Success) && t.running(id).is_some() {
+                if let Some(h) = self.histories.get_mut(&id) {
+                    h.recovered = true;
+                }
+            }
+            t.finish(id, matches!(event, Event::Success));
+        }
     }
 
     fn observe(&mut self, id: Id, event: Event, now: Instant, limit: usize) {
@@ -320,9 +342,26 @@ impl RecoveryProbe {
         probe
     }
 
-    pub(super) fn ignored_sample(&self, id: Id) -> bool {
+    pub(super) fn scheduled() -> Self {
+        let mut probe = Self::default();
+        probe.cohort.get_mut().unwrap().trial = Some(Trial::scheduled(Instant::now()));
+        probe
+    }
+
+    pub(super) fn due(&self) -> Vec<(Id, SocketAddr)> {
+        let mut cohort = self.cohort.lock().unwrap();
+        let Cohort {
+            trial, histories, ..
+        } = &mut *cohort;
+        trial
+            .as_mut()
+            .map(|t| t.due(Instant::now(), histories))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn ignored_sample(&self, id: Id, node: SocketAddr) -> bool {
         let mut send = false;
-        self.sampled(id, |c| send = c.ignored_sample(id, Instant::now()));
+        self.sampled(id, |c| send = c.ignored_sample(id, node, Instant::now()));
         send
     }
 
@@ -423,18 +462,8 @@ impl RecoveryProbe {
         peer
     }
 
-    pub(super) fn record(&self, id: Id, event: Event) {
-        self.sampled(id, |c| {
-            c.observe(id, event, Instant::now(), LIMIT);
-            if let Some(t) = &mut c.trial {
-                if matches!(event, Event::Success) && t.running(id).is_some() {
-                    if let Some(h) = c.histories.get_mut(&id) {
-                        h.recovered = true;
-                    }
-                }
-                t.finish(id, matches!(event, Event::Success));
-            }
-        });
+    pub(super) fn record(&self, id: Id, event: Event, node: Option<SocketAddr>) {
+        self.sampled(id, |c| c.record_result(id, event, node, Instant::now()));
     }
 
     pub(super) fn snapshot(&self) -> RecoveryStats {
@@ -663,6 +692,139 @@ mod tests {
         assert_eq!(s.recovery_trial_control + s.recovery_trial_treatment, 0);
     }
 
+    fn scheduled_pair(first: Instant) -> (Cohort, SocketAddr, SocketAddr) {
+        let node = "192.0.2.7:6881".parse().unwrap();
+        let peer = "192.0.2.8:6881".parse().unwrap();
+        let mut c = Cohort {
+            trial: Some(Trial::scheduled(first)),
+            budget_until: Some(first + FOLLOW_UP),
+            ..Default::default()
+        };
+        for n in 0..2 {
+            let id = Id([n; 20]);
+            c.begin(id);
+            c.attempted(id, peer);
+            c.record_result(id, Failed, Some(node), first);
+        }
+        (c, node, peer)
+    }
+
+    #[test]
+    fn scheduled_recovery_reaches_unseen_hashes_and_never_repeats_a_peer() {
+        let first = Instant::now();
+        let (mut c, node, old) = scheduled_pair(first);
+        let next = "192.0.2.9:6881".parse().unwrap();
+        let last = "192.0.2.10:6881".parse().unwrap();
+        let ten = first + Duration::from_secs(600);
+        let twenty = first + Duration::from_secs(1200);
+        let t = c.trial.as_mut().unwrap();
+        assert!(t
+            .due(ten - Duration::from_millis(1), &c.histories)
+            .is_empty());
+        let jobs = t.due(ten, &c.histories);
+        assert_eq!(jobs.len(), 1);
+        let (id, source) = jobs[0];
+        assert_eq!(source, node);
+        assert!(t.due(ten, &c.histories).is_empty());
+        assert!(c.start_lookup(id, true, ten));
+        assert_eq!(c.finish_lookup(id, Some(&[old, next])), Some(next));
+        assert!(c.start_trial(id, next, true, ten));
+        c.attempted(id, next);
+        c.trial.as_mut().unwrap().attempted(id);
+        c.record_result(id, Failed, None, ten);
+        assert_eq!(c.trial.as_mut().unwrap().due(twenty, &c.histories), jobs);
+        assert!(c.start_lookup(id, true, twenty));
+        assert_eq!(c.finish_lookup(id, Some(&[old, next, last])), Some(last));
+        assert!(c.start_trial(id, last, true, twenty));
+        c.attempted(id, last);
+        c.trial.as_mut().unwrap().attempted(id);
+        c.record_result(id, Success, None, twenty);
+        assert!(!c.ignored_sample(id, node, twenty));
+        assert_eq!(
+            c.snapshot(twenty)
+                .trial
+                .unwrap()
+                .recovery_trial_treatment_followed,
+            0
+        );
+        let s = c.snapshot(first + FOLLOW_UP).trial.unwrap();
+        assert_eq!(
+            (
+                s.recovery_trial_treatment_success,
+                s.recovery_trial_control_success
+            ),
+            (1, 0)
+        );
+        let rounds = serde_json::to_value(s).unwrap();
+        let r = &rounds["recovery_trial_schedule"];
+        assert_eq!(r["after_10m"]["tcp_starts"], 1);
+        assert_eq!(r["after_20m"]["verified_without_signal"], 1);
+        assert_eq!(r["control"]["lookups"], 0);
+    }
+
+    #[test]
+    fn scheduled_arms_share_one_reactive_chance_and_keep_the_original_deadlines() {
+        let first = Instant::now();
+        let (mut c, node, _) = scheduled_pair(first);
+        let newer = "192.0.2.99:6881".parse().unwrap();
+        let ten = first + Duration::from_secs(600);
+        let twenty = first + Duration::from_secs(1200);
+        for i in 0..2 {
+            let id = Id([i; 20]);
+            assert!(!c.ignored_sample(id, node, first));
+            assert!(c.ignored_sample(id, node, first + COOL_DOWN));
+            assert!(c.start_lookup(id, true, first + COOL_DOWN));
+            assert!(c.finish_lookup(id, None).is_none());
+            assert!(!c.ignored_sample(id, newer, first + COOL_DOWN));
+        }
+        let jobs = c.trial.as_mut().unwrap().due(ten, &c.histories);
+        assert_eq!(jobs.len(), 1);
+        let (id, source) = jobs[0];
+        assert_eq!(source, newer);
+        assert!(!c.start_lookup(id, false, ten));
+        c.begin(id);
+        c.record_result(id, Success, None, ten);
+        assert!(c
+            .trial
+            .as_mut()
+            .unwrap()
+            .due(twenty, &c.histories)
+            .is_empty());
+        let s = c.snapshot(first + FOLLOW_UP).trial.unwrap();
+        assert_eq!(s.recovery_trial_budget_denied, 1);
+        assert_eq!(s.recovery_trial_treatment_success, 1);
+        assert_eq!(s.recovery_trial_verified, 0);
+        assert_eq!(s.recovery_trial_lookups, 2);
+    }
+
+    #[test]
+    fn scheduled_skips_missing_sources_expired_jobs_and_overlap() {
+        let first = Instant::now();
+        let (mut c, node, peer) = scheduled_pair(first);
+        let ten = first + Duration::from_secs(600);
+        let twenty = first + Duration::from_secs(1200);
+        let id = Id([9; 20]);
+        c.begin(id);
+        c.attempted(id, peer);
+        c.record_result(id, Failed, None, first);
+        assert!(!c.ignored_sample(id, node, ten));
+        let t = c.trial.as_mut().unwrap();
+        assert!(t
+            .due(ten + Duration::from_secs(31), &c.histories)
+            .is_empty());
+        for i in 0..2 {
+            assert!(c.ignored_sample(Id([i; 20]), node, twenty));
+        }
+        let t = c.trial.as_mut().unwrap();
+        assert!(t.due(twenty, &c.histories).is_empty());
+        assert_eq!(
+            t.snapshot(first + FOLLOW_UP, &c.histories)
+                .recovery_trial_control_followed,
+            1
+        );
+        assert!(!c.start_lookup(Id::ZERO, true, first + FOLLOW_UP));
+    }
+
     #[test]
     fn early_trial_randomizes_once_and_only_allows_one_fresh_peer_after_a_lookup() {
         let first = Instant::now();
@@ -677,18 +839,18 @@ mod tests {
         let mut selected = Vec::new();
         for i in 0..10 {
             let id = Id([i; 20]);
-            assert!(!c.ignored_sample(id, now));
+            assert!(!c.ignored_sample(id, old, now));
             c.begin(id);
             c.attempted(id, old);
             c.observe(id, Failed, first, LIMIT);
-            assert!(!c.ignored_sample(id, now - Duration::from_secs(1)));
+            assert!(!c.ignored_sample(id, old, now - Duration::from_secs(1)));
             assert!(c.candidate(id, BlockedValues, &[new], now).is_none());
-            if c.ignored_sample(id, now) {
+            if c.ignored_sample(id, old, now) {
                 selected.push(id);
             } else {
                 assert!(!c.start_lookup(id, true, now));
             }
-            assert!(!c.ignored_sample(id, now));
+            assert!(!c.ignored_sample(id, old, now));
             assert!(!c.start_trial(id, new, true, now));
         }
         assert_eq!(selected.len(), 5);

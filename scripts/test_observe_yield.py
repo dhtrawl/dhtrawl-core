@@ -63,6 +63,30 @@ class TestYield(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(map(json.dumps, [header, row]))
 
+    def test_scheduled_trial_includes_reactive_control_and_no_signal_recoveries(self):
+        header = dict(record_type="header", config=dict(
+            duration_secs=7200, recovery_trial=True, scheduled_recovery_trial=True))
+        row = record(7200, 2, True)
+        a = dict(assigned=2, followed=2, successful=1)
+        b = dict(assigned=2, followed=2, successful=2)
+        base = dict(lookups=1, tcp_starts=1, verified=1, lookups_without_signal=0,
+                    verified_without_signal=0)
+        rounds = dict(control=base, reactive=base,
+                      after_10m=dict(base, verified=0, lookups_without_signal=1),
+                      after_20m=dict(base, lookups_without_signal=1, verified_without_signal=1))
+        fields = dict(control=2, control_followed=2, control_success=1, treatment=2,
+                      treatment_followed=2, treatment_success=2, budget_denied=1, stale=0,
+                      started=4, tcp_starts=4, verified=3, lookups=4, lookup_ok=4,
+                      lookup_values=4, lookup_untried=4, schedule=rounds,
+                      strata=[dict(source="scheduled_failure", from_hour=0, control=a, treatment=b)])
+        row["crawl_stats"].update({"recovery_trial_"+k: v for k,v in fields.items()})
+        trial = analyze(map(json.dumps, [header, row]))["total"]["trial"]
+        self.assertEqual(trial["stratified_difference"], 0.5)
+        self.assertEqual(trial["schedule"]["after_20m"]["verified_without_signal"], 1)
+        rounds["after_20m"]["tcp_starts"] = 0
+        with self.assertRaises(ValueError):
+            analyze(map(json.dumps, [header, row]))
+
     def test_follow_up_across_boundary(self):
         initial = dict(queries=10, queries_after_success=2, skips_untried=3,
                        untried_values=1, untried_announce=1, skips_success=2)
