@@ -1,17 +1,37 @@
 # Phase 6.6 · How much evidence is enough to act?
 
-[中文](family-switchback.md) · [Full resource metrics](benchmark.en.md) · [Pair charts and JSON](https://dhtrawl.github.io/page/#phase66-pending)
+[中文](family-switchback.md) · [Full resource metrics](benchmark.en.md) · [Pair charts and JSON](https://dhtrawl.github.io/page/#phase66hk-660)
 
 ## Results from the original Hong Kong test host
 
-Both 120 s preflights finished. Comparing the final 15 s, the AB pair gave +13.40% and the BA pair −21.41%. Neither enters the main test. The 660 s primary run began at 13:25:22 UTC+8 on 2027-01-01. The last verified complete report was around 334 s with 17,118 distinct outputs, 51.22/s mixed rate, 75.7% window CPU, 194.33 MiB RSS and zero hash drops. SSH timed out. Completion, full counters and primary test remain unverified. Retain default scheduling.
+On the original HK test host only the sampling weights switched. Peer order stayed fixed. Two 120 s checks are separate. The 660 s run began with a 60 s warm-up and randomized AB or BA each minute. Across ten pairs, using the last 15 s per block, original A delivered **50.17/s** and adaptive B **60.82/s**. Difference **+21.22%**, exact two-sided randomization p = 0.00195.
 
-| Check | Order | Unique | Full /s | Mean CPU | Peak RSS MiB | A /s | B /s |
-|---|---|---|---|---|---|---|---|
-| 120-r1 | AB | 6,515 | 54.19 | 79.84% | 199.11 | 61.20 | 69.40 |
-| 120-r2 | BA | 5,729 | 47.57 | 78.75% | 190.47 | 54.80 | 43.07 |
+B led in all ten pairs. Dropping the first 10 or 20 seconds per block gave +15.88% and +18.97%. Including every second after warm-up, A and B had 300 seconds each, with 15,285 and 17,148 distinct results (+12.19%). Settling affects the magnitude of the gain. This passes the screening threshold. An independent replication uses the same 60 s warm-up, 29 randomized pairs and the last 15 s per block with a single two-sided test. It excludes screening data. A single-policy regression test is still needed.
 
-[2960ae9](https://github.com/dhtrawl/dhtrawl-core/commit/2960ae9) · `--family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/{120-r1,120-r2,660}.{summary.json,jsonl}`
+The SD of minute-pair differences was 8.83/s. Assuming independent stationary pairs, two-sided 5% significance and 80% power, the normal approximation suggests **99, 26, 12 minutes** for 5%, 10%, 15% relative effects respectively, including one warm-up. These are planning values only.
+
+| Run | Pairs | A / B per s | Main change | Skip 10 / 20 s | IPv6 share A / B |
+|---|---|---|---|---|---|
+| 120-r1 | 1 | 61.20 / 69.40 | +13.40% | +17.21% / +3.92% | 82.98% / 97.18% |
+| 120-r2 | 1 | 54.80 / 43.07 | -21.41% | -25.13% / -13.32% | 48.65% / 43.10% |
+| 660 | 10 | 50.17 / 60.82 | +21.22% | +15.88% / +18.97% | 29.65% / 55.49% |
+
+| Pair | Order | A last 15 s | B last 15 s | B − A per s | A IPv6 / starts | B IPv6 / starts |
+|---|---|---|---|---|---|---|
+| 1 | BA | 652 | 1,097 | +29.67 | 734 / 1,763 | 1,155 / 1,429 |
+| 2 | AB | 656 | 824 | +11.20 | 358 / 1,980 | 1,250 / 2,081 |
+| 3 | AB | 652 | 737 | +5.67 | 111 / 1,543 | 825 / 1,801 |
+| 4 | AB | 579 | 840 | +17.40 | 193 / 1,718 | 764 / 1,643 |
+| 5 | BA | 731 | 741 | +0.67 | 397 / 1,784 | 835 / 1,759 |
+| 6 | AB | 789 | 1,002 | +14.20 | 228 / 1,942 | 1,246 / 2,406 |
+| 7 | BA | 830 | 905 | +5.00 | 878 / 2,415 | 1,099 / 1,996 |
+| 8 | AB | 712 | 930 | +14.53 | 581 / 2,095 | 1,329 / 2,233 |
+| 9 | BA | 985 | 995 | +0.67 | 1,223 / 2,072 | 1,607 / 2,690 |
+| 10 | AB | 940 | 1,052 | +7.47 | 1,066 / 2,148 | 1,289 / 2,503 |
+
+[GitHub · 2960ae9](https://github.com/dhtrawl/dhtrawl-core/commit/2960ae9) · Git tree `5e27caf` · `/tmp/bitmagnet-bench12` · SHA-256 `b5408200a3834b21304b0e1a9486b1561d0f19216f0ebe5c3abeb2450dc48041`
+
+`--family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/{120-r1,120-r2,660}.{summary.json,jsonl}`
 
 ## Why two different clocks matter
 
@@ -50,4 +70,4 @@ There were 8,784 discordant outcomes among 24,184 pairs. Approximate the varianc
 
 These planning values assume independence and stable enrollment. Shared learning and overlapping jobs affect effective sample size. This run only tests scheduling. Measuring missed reactivations would require a distinct failure cohort, randomized revisits and complete follow-up.
 
-After the full export, run `python3 -B scripts/switchback.py` in the [page repository](https://github.com/dhtrawl/page) to reproduce results from aggregate counters.
+Run `python3 -B scripts/switchback.py` in the [page repository](https://github.com/dhtrawl/page) to reproduce results from aggregate counters.

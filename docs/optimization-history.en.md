@@ -6,16 +6,29 @@ This document records the 11 optimization milestones of the `bitmagnet-rs` DHT c
 
 ## Phase 6.6 · How long to test dual-stack scheduling?
 
-[Design and duration model](family-switchback.en.md) · [HK](https://dhtrawl.github.io/page/#phase66-pending)
+[Design, duration and pair counts](family-switchback.en.md) · [HK 660s](https://dhtrawl.github.io/page/#phase66hk-660)
 
-Both 120 s preflights finished. Comparing the final 15 s, the AB pair gave +13.40% and the BA pair −21.41%. Neither enters the main test. The 660 s primary run began at 13:25:22 UTC+8 on 2027-01-01. The last verified complete report was around 334 s with 17,118 distinct outputs, 51.22/s mixed rate, 75.7% window CPU, 194.33 MiB RSS and zero hash drops. SSH timed out. Completion, full counters and primary test remain unverified. Retain default scheduling.
+On the original HK test host only the sampling weights switched. Peer order stayed fixed. Two 120 s checks are separate. The 660 s run began with a 60 s warm-up and randomized AB or BA each minute. Across ten pairs, using the last 15 s per block, original A delivered **50.17/s** and adaptive B **60.82/s**. Difference **+21.22%**, exact two-sided randomization p = 0.00195.
 
-| Check | Order | Unique | Full /s | Mean CPU | Peak RSS MiB | A /s | B /s |
-|---|---|---|---|---|---|---|---|
-| 120-r1 | AB | 6,515 | 54.19 | 79.84% | 199.11 | 61.20 | 69.40 |
-| 120-r2 | BA | 5,729 | 47.57 | 78.75% | 190.47 | 54.80 | 43.07 |
+B led in all ten pairs. Dropping the first 10 or 20 seconds per block gave +15.88% and +18.97%. Including every second after warm-up, A and B had 300 seconds each, with 15,285 and 17,148 distinct results (+12.19%). Settling affects the magnitude of the gain. This passes the screening threshold. An independent replication uses the same 60 s warm-up, 29 randomized pairs and the last 15 s per block with a single two-sided test. It excludes screening data. A single-policy regression test is still needed.
 
-[2960ae9](https://github.com/dhtrawl/dhtrawl-core/commit/2960ae9) · `--family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/{120-r1,120-r2,660}.{summary.json,jsonl}`
+The SD of minute-pair differences was 8.83/s. Assuming independent stationary pairs, two-sided 5% significance and 80% power, the normal approximation suggests **99, 26, 12 minutes** for 5%, 10%, 15% relative effects respectively, including one warm-up. These are planning values only.
+
+Total equals unique within each run. CPU shows mean and window peak, RSS final and peak. Each full run includes both policies. Its overall rate describes that mixed run only.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| 120-r1 | 6,515 / 6,515 | 54.19 | 79.84 / 84.50 | 198.06 / 199.11 | 2,098 / 776 | 4,104 | 69,279 / 4,712 | 120,871 | 0 / 0 |
+| 120-r2 | 5,729 / 5,729 | 47.57 | 78.75 / 83.80 | 190.45 / 190.47 | 2,048 / 926 | 4,079 | 63,405 / 3,333 | 105,671 | 0 / 0 |
+| 660 | 35,781 / 35,781 | 54.20 | 82.31 / 90.10 | 198.71 / 199.50 | 2,048 / 798 | 24,193 | 362,579 / 39,591 | 617,153 | 0 / 0 |
+
+| Run | Pairs | A / B per s | Main change | Skip 10 / 20 s | IPv6 share A / B |
+|---|---|---|---|---|---|
+| 120-r1 | 1 | 61.20 / 69.40 | +13.40% | +17.21% / +3.92% | 82.98% / 97.18% |
+| 120-r2 | 1 | 54.80 / 43.07 | -21.41% | -25.13% / -13.32% | 48.65% / 43.10% |
+| 660 | 10 | 50.17 / 60.82 | +21.22% | +15.88% / +18.97% | 29.65% / 55.49% |
+
+`--family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/{120-r1,120-r2,660}.{summary.json,jsonl}`
 
 ## Phase 6.5 · Online ranking and dual-stack scheduling under a fixed cap
 

@@ -47,9 +47,9 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
-    <h3>Phase 6.6 · 流程检查 / Preflights</h3>
+    <h3>Phase 6.6 · 每分钟随机交替 / Randomized minute pairs</h3>
     <div class="chart-box"><canvas id="phase66hk"></canvas></div>
-    <p class="chart-note">120s × 2 · 单对后 15 秒 / last 15 s per block · 660s 待核实 / pending · <a href="https://dhtrawl.github.io/page/#phase66-pending">数据 / Data</a> · <a href="family-switchback.html">时长推导</a> · <a href="family-switchback.en.html">Duration model</a></p>
+    <p class="chart-note">660s · 每段后 15 秒 / final 15 s per block · A 50.17/s · B 60.82/s · +21.22% · p = 0.00195 · <a href="https://dhtrawl.github.io/page/#phase66hk-660">数据 / Data</a> · <a href="family-switchback.html">时长推导</a> · <a href="family-switchback.en.html">Duration model</a></p>
   </div>
   <div class="chart-card wide">
     <h3>Phase 6.5 · HK 同机对照 / Same-host ABBA</h3>
@@ -112,9 +112,9 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   const text = '#cbd5e1';
 
   new Chart(document.getElementById('phase66hk'), {
-    type:'bar',data:{labels:['120-r1 · AB','120-r2 · BA'],
-      datasets:[{label:'A 原调度 / Original per s',data:[61.2,54.8],backgroundColor:'#60a5fa'},
-        {label:'B 自适应 / Adaptive per s',data:[69.4,43.06666666666667],backgroundColor:'#2dd4bf'}]},
+    type:'bar',data:{labels:['1','2','3','4','5','6','7','8','9','10'],
+      datasets:[{label:'A 原调度 / Original per s',data:[43.467, 43.733, 43.467, 38.6, 48.733, 52.6, 55.333, 47.467, 65.667, 62.667],backgroundColor:'#60a5fa'},
+        {label:'B 自适应 / Adaptive per s',data:[73.133, 54.933, 49.133, 56.0, 49.4, 66.8, 60.333, 62.0, 66.333, 70.133],backgroundColor:'#2dd4bf'}]},
     options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}}}
   });
 
