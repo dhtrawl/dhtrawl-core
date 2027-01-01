@@ -91,6 +91,9 @@ struct CrawlArgs {
     #[arg(long, conflicts_with_all = ["recovery_trial", "early_recovery_trial"],
           help = "Compare reactive recovery with extra lookups 10 and 20 minutes after failure")]
     scheduled_recovery_trial: bool,
+    #[arg(long, conflicts_with_all = ["recovery_trial", "early_recovery_trial", "scheduled_recovery_trial"],
+          help = "Randomize a single untried peer from a duplicate reply within the existing attempt limit")]
+    peer_merge_trial: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -680,6 +683,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     config.recovery_trial = trial;
     config.early_recovery_trial = args.early_recovery_trial;
     config.scheduled_recovery_trial = args.scheduled_recovery_trial;
+    config.peer_merge_trial = args.peer_merge_trial;
     if args.no_revisit_gate {
         config.revisit_opportunity_gate = false;
     }
@@ -713,6 +717,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                 "recovery_trial": config.recovery_trial,
                 "early_recovery_trial": config.early_recovery_trial,
                 "scheduled_recovery_trial": config.scheduled_recovery_trial,
+                "peer_merge_trial": config.peer_merge_trial,
                 "listen": config.dht_server.addr,
                 "frontier_mode": config.frontier_mode,
                 "frontier_lifo": config.frontier_lifo,
@@ -1033,6 +1038,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
         value["recovery_trial"] = trial.into();
         value["early_recovery_trial"] = args.early_recovery_trial.into();
         value["scheduled_recovery_trial"] = args.scheduled_recovery_trial.into();
+        value["peer_merge_trial"] = args.peer_merge_trial.into();
         if let Some(path) = &args.windows_jsonl {
             value["windows_jsonl"] = serde_json::json!(path.display().to_string());
             value["stop_reason"] = serde_json::json!(stop_reason);
@@ -1349,6 +1355,17 @@ async fn run_api(args: ApiArgs) -> Result<(), String> {
 mod windows_jsonl_tests {
     use super::*;
     use std::io::{self, Cursor};
+
+    #[test]
+    fn merge_trial_preserves_baseline_and_excludes_other_interventions() {
+        let flag = "--peer-merge-trial";
+        let cli = Cli::try_parse_from(["bench", "crawl"]).unwrap();
+        assert!(matches!(cli.command, Command::Crawl(a) if !a.peer_merge_trial));
+        for other in ["--recovery-trial", "--early-recovery-trial", "--scheduled-recovery-trial"] {
+            let e = Cli::try_parse_from(["bench", "crawl", flag, other]).err().unwrap();
+            assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
 
     #[test]
     fn scheduled_trial_is_an_independent_opt_in() {

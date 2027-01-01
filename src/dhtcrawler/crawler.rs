@@ -1,6 +1,7 @@
 use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
 use crate::dhtcrawler::config::CrawlerConfig;
+use crate::dhtcrawler::peer_merge::{MergeStats, PeerMerge};
 use crate::dhtcrawler::recovery::{Event as RecoveryEvent, RecoveryProbe, RecoveryStats};
 use crate::dhtcrawler::control::{
     metadata_race_plan, revisit_expected_yield, revisit_expected_yield_with_grace,
@@ -227,6 +228,7 @@ fn valid_peer_addr(addr: SocketAddr, allow_ipv6: bool) -> bool {
 #[derive(Default)]
 pub struct CrawlerCounters {
     recovery: Option<RecoveryProbe>,
+    merge: Option<PeerMerge>,
     node_sem_skipped: AtomicU64,
     node_sem_skipped_bootstrap: AtomicU64,
     node_sem_skipped_find_node: AtomicU64,
@@ -332,6 +334,8 @@ pub struct CrawlerCounters {
 pub struct CrawlerStats {
     #[serde(flatten)]
     pub recovery: Option<RecoveryStats>,
+    #[serde(flatten)]
+    pub merge: Option<MergeStats>,
     pub node_sem_skipped: u64,
     pub node_sem_skipped_bootstrap: u64,
     pub node_sem_skipped_find_node: u64,
@@ -545,6 +549,7 @@ impl CrawlerCounters {
         let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
         CrawlerStats {
             recovery: self.recovery.as_ref().map(RecoveryProbe::snapshot),
+            merge: self.merge.as_ref().map(PeerMerge::snapshot),
             node_sem_skipped: get(&self.node_sem_skipped),
             node_sem_skipped_bootstrap: get(&self.node_sem_skipped_bootstrap),
             node_sem_skipped_find_node: get(&self.node_sem_skipped_find_node),
@@ -1070,6 +1075,7 @@ impl Crawler {
         let inner = Arc::new(Inner {
             config: config.clone(),
             counters: Arc::new(CrawlerCounters {
+                merge: config.peer_merge_trial.then(PeerMerge::default),
                 recovery: if config.scheduled_recovery_trial {
                     Some(RecoveryProbe::scheduled())
                 } else if config.early_recovery_trial {
@@ -2857,12 +2863,20 @@ async fn get_peers_request(inner: Arc<Inner>, req: HashRequest) {
                 !seen
             };
             if !should_send {
+                if let Some(merge) = &inner.counters.merge {
+                    merge.offer(req.info_hash, &values);
+                }
                 inner.on_blocked(req.info_hash, RecoveryEvent::BlockedValues, &values);
                 inner
                     .counters
                     .metadata_duplicate_skipped
                     .fetch_add(1, Ordering::Relaxed);
                 return;
+            }
+            if req.retries == 0 {
+                if let Some(merge) = &inner.counters.merge {
+                    merge.track(req.info_hash);
+                }
             }
             let alt_nodes: Vec<SocketAddr> = res_nodes
                 .iter()
@@ -2981,6 +2995,7 @@ async fn fetch_metadata_request(
     let planned_attempts = total_candidates.min(plan.max_peer_attempts);
 
     let mut set = tokio::task::JoinSet::new();
+    let mut merged = false;
     let race = async {
         let mut iter = peers.into_iter().take(plan.max_peer_attempts);
         let mut attempt_seq = 0usize;
@@ -3017,7 +3032,39 @@ async fn fetch_metadata_request(
         }
         loop {
             if set.is_empty() {
-                return None;
+                // Still under the original per-hash deadline. Never displace a primary
+                // peer, enqueue another job, or exceed the adaptive attempt cap.
+                if req.retries != 0 || req.node.is_none() || recovery {
+                    return None;
+                }
+                let merge = inner.counters.merge.as_ref()?;
+                let peer = merge.choose(info_hash, &seen, attempt_seq < plan.max_peer_attempts,
+                    |p| !inner.failed_peers.contains(p))?;
+                let Ok(_permit) = merge.slots.try_acquire() else {
+                    merge.denied();
+                    return None;
+                };
+                let at = Instant::now();
+                let guard = inner.observations.stages[PEER_ATTEMPT].begin(Some(peer));
+                let mut connected = false;
+                let response = tokio::time::timeout(
+                    budget.saturating_sub(started.elapsed()).min(Duration::from_secs(2)),
+                    inner.requester.request_observed(info_hash, peer, true, || {
+                        connected = true;
+                        merge.connect();
+                    }),
+                ).await;
+                merge.elapsed(at.elapsed());
+                if !connected {
+                    merge.denied();
+                }
+                let Ok(Ok(resp)) = response else {
+                    guard.finish(Outcome::OtherFailure);
+                    return None;
+                };
+                guard.finish(Outcome::Success);
+                merged = true;
+                return Some((peer, resp));
             }
             let can_hedge = !plan.hedge_delay.is_zero()
                 && set.len() < plan.max_parallel
@@ -3144,6 +3191,11 @@ async fn fetch_metadata_request(
         return (None, planned_attempts);
     }
 
+    if merged {
+        if let Some(merge) = &inner.counters.merge {
+            merge.verified();
+        }
+    }
     if winning_peer.is_ipv6() {
         inner
             .counters
@@ -3230,6 +3282,9 @@ fn spawn_metadata_workers(
                 let resolution = inner.observations.stages[METADATA_RESOLUTION].begin(req.node);
                 let (result, peers_attempted) =
                     fetch_metadata_request(Arc::clone(&inner), req.clone()).await;
+                if let Some(merge) = &inner.counters.merge {
+                    merge.complete(req.info_hash, req.retries == 0 && req.node.is_some(), result.is_some());
+                }
                 if result.is_none() && shutdown.is_cancelled() {
                     return;
                 }

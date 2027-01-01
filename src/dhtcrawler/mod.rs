@@ -7,6 +7,8 @@ pub mod frontier;
 pub mod ignore_hashes;
 pub mod observation;
 mod recovery;
+mod peer_merge;
+pub use peer_merge::MergeStats;
 pub use recovery::RecoveryStats;
 
 pub use config::CrawlerConfig;
