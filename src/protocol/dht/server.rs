@@ -331,6 +331,7 @@ struct Inner {
     pending: DashMap<(SocketAddr, [u8; 2]), Option<oneshot::Sender<RecvMsg>>>,
     counter: AtomicU16,
     started: AtomicBool,
+    paused: AtomicBool,
     shutdown: CancellationToken,
 }
 
@@ -424,6 +425,7 @@ impl DhtServer {
                 pending: DashMap::new(),
                 counter: AtomicU16::new(1),
                 started: AtomicBool::new(false),
+                paused: AtomicBool::new(false),
                 shutdown: CancellationToken::new(),
             }),
         })
@@ -481,8 +483,21 @@ impl DhtServer {
     }
 
     pub fn stop(&self) {
+        self.inner.paused.store(true, Ordering::Release);
+        self.inner.pending.clear();
         self.inner.shutdown.cancel();
         *self.inner.sockets.write().unwrap() = Sockets::default();
+    }
+
+    pub(crate) fn set_paused(&self, paused: bool) {
+        self.inner.paused.store(paused, Ordering::Release);
+        if paused {
+            self.inner.pending.clear();
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.inner.paused.load(Ordering::Acquire)
     }
 
     pub async fn run_until_signal(&self) -> std::io::Result<()> {
@@ -522,7 +537,10 @@ impl DhtServer {
         args: MsgArgs,
         timeout: Duration,
     ) -> Result<RecvMsg, ClientError> {
-        if self.inner.shutdown.is_cancelled() || !self.inner.started.load(Ordering::SeqCst) {
+        if self.inner.shutdown.is_cancelled()
+            || !self.inner.started.load(Ordering::SeqCst)
+            || self.inner.paused.load(Ordering::Acquire)
+        {
             return Err(ClientError::NotStarted);
         }
         let addr = canonical_socket_addr(addr);
@@ -546,10 +564,12 @@ impl DhtServer {
         self.inner
             .shutdown
             .run_until_cancelled(async {
-                self.inner.socket_for(addr)?
-                    .send_to(&encoded, addr)
-                    .await
-                    .map_err(ClientError::Io)?;
+                // Pause may have cleared pending between the entry check and insert.
+                let socket = self.inner.socket_for(addr)?;
+                if self.is_paused() {
+                    return Err(ClientError::NotStarted);
+                }
+                socket.send_to(&encoded, addr).await.map_err(ClientError::Io)?;
                 match tokio::time::timeout(timeout, rx).await {
                     Ok(Ok(res)) => Ok(res),
                     Ok(Err(_)) => Err(ClientError::NotStarted),
@@ -672,6 +692,9 @@ async fn udp_reader_loop(
             match socket.try_recv_from(&mut buf) {
                 Ok((n, from)) => {
                     batch_count += 1;
+                    if inner.paused.load(Ordering::Acquire) {
+                        continue;
+                    }
                     inner
                         .udp_stats
                         .packets_received
@@ -751,6 +774,9 @@ async fn run_server(inner: Arc<Inner>) -> std::io::Result<()> {
                 if n == 0 {
                     break;
                 }
+                if inner.paused.load(Ordering::Acquire) {
+                    continue;
+                }
                 for pkt in batch.drain(..) {
                     dispatch_udp_packet(inner.as_ref(), &tx, &pkt.data, pkt.from);
                 }
@@ -777,6 +803,9 @@ async fn run_server(inner: Arc<Inner>) -> std::io::Result<()> {
 }
 
 async fn handle_query(inner: &Inner, recv: RecvMsg, encode_buf: &mut Vec<u8>) {
+    if inner.paused.load(Ordering::Acquire) {
+        return;
+    }
     let t = recv.msg.t.clone();
     let result = inner.responder.respond(&recv);
     let res = match result {
@@ -802,6 +831,9 @@ async fn handle_query(inner: &Inner, recv: RecvMsg, encode_buf: &mut Vec<u8>) {
         debug!(%target, "no socket for dht response");
         return;
     };
+    if inner.paused.load(Ordering::Acquire) {
+        return;
+    }
     if let Err(err) = socket.send_to(encode_buf, target).await {
         debug!(error = %err, "could not send dht response");
     }
@@ -860,6 +892,48 @@ mod tests {
         assert_eq!(res.t, b"aa");
         assert_eq!(res.r.unwrap().id, node_id);
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn pause_clears_pending_and_mutes_udp_until_resumed() {
+        let id = Id::random();
+        let server = DhtServer::bind(
+            &ServerConfig {
+                addr: "127.0.0.1:0".parse().unwrap(),
+                query_workers: 1,
+                query_timeout: Duration::from_secs(15),
+                ..Default::default()
+            },
+            Arc::new(Responder::new(id, Arc::new(KTable::new(id)))),
+        ).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let handle = server.start().unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer.local_addr().unwrap();
+        let client = server.clone();
+        let request = tokio::spawn(async move {
+            client.query(peer_addr, Q_PING, MsgArgs { id, ..Default::default() }).await
+        });
+        let mut buf = [0u8; 2048];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buf))
+            .await.unwrap().unwrap();
+        let ping = buf[..n].to_vec();
+        server.set_paused(true);
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(1), request)
+            .await.unwrap().unwrap(), Err(ClientError::NotStarted)));
+        assert!(server.inner.pending.is_empty());
+        assert!(matches!(server.query(peer_addr, Q_PING, MsgArgs::default()).await,
+            Err(ClientError::NotStarted)));
+        peer.send_to(&ping, addr).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(100), peer.recv_from(&mut buf))
+            .await.is_err());
+        server.set_paused(false);
+        peer.send_to(&ping, addr).await.unwrap();
+        let (size, _) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buf))
+            .await.unwrap().unwrap();
+        assert_eq!(Msg::decode(&buf[..size]).unwrap().y, Y_RESPONSE);
+        server.stop();
+        handle.await.unwrap().unwrap();
     }
 
     #[tokio::test]

@@ -43,9 +43,24 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 </style>
 ## 可视化总览 / Charts
 
-[完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-5h)
+[完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-24h)
 
 <div class="chart-grid" markdown="0">
+  <div class="chart-card wide">
+    <h3>PR #2 · 原基准机 / Original benchmark host · 30 min</h3>
+    <div class="chart-box"><canvas id="pr2main"></canvas></div>
+    <p class="chart-note">A main 114.10/s · B PR 112.88/s · -1.07% · <a href="https://dhtrawl.github.io/page/#pr2main-1800-r2">数据 / Data</a></p>
+  </div>
+  <div class="chart-card wide">
+    <h3>Phase 6.2 · 24h · 提前查询结果 / Early lookup outcomes</h3>
+    <div class="chart-box"><canvas id="phase62day"></canvas></div>
+    <p class="chart-note">30 分钟随访 / 30 min follow-up · 实验组 / Treatment 50/5,454 (0.92%) · 对照组 / Control 0/5,454 (0.00%) · <a href="https://dhtrawl.github.io/page/#phase62-24h">全天数据 / Full day</a></p>
+  </div>
+  <div class="chart-card wide">
+    <h3>PR #2 · 正常抓取 / Normal crawling</h3>
+    <div class="chart-box"><canvas id="pr2hk"></canvas></div>
+    <p class="chart-note">HK · 120s +9.17% · 660s +17.58% · 1800s B 62.24/s · <a href="https://dhtrawl.github.io/page/#pr2hk-120-r2">数据 / Data</a></p>
+  </div>
   <div class="chart-card wide">
     <h3>Phase 6.6 · 30 分钟独立复验 / Replication</h3>
     <div class="chart-box"><canvas id="phase66rep"></canvas></div>
@@ -116,6 +131,20 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   const grid = 'rgba(148,163,184,0.16)';
   const text = '#cbd5e1';
 
+  new Chart(document.getElementById('pr2main'), {
+    type:'bar',data:{labels:['A · main','B · PR #2'],
+      datasets:[{label:'去重每秒 / Unique per s',data:[114.104, 112.883],
+        backgroundColor:['#60a5fa','#2dd4bf']}]},
+    options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}}}
+  });
+
+  new Chart(document.getElementById('pr2hk'), {
+    type:'bar',data:{labels:['R1 · A','R2 · B','R3 · B','R4 · A','660 · B','660 · A','1800 · B' ],
+      datasets:[{label:'去重每秒 / Unique per s',data:[55.353, 59.712, 78.202, 70.975, 67.698, 57.574, 62.244],
+        backgroundColor:['#60a5fa','#2dd4bf','#2dd4bf','#60a5fa','#2dd4bf','#60a5fa','#2dd4bf']}]},
+    options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}}}
+  });
+
   new Chart(document.getElementById('phase66rep'), {
     type:'bar',data:{labels:Array.from({length:29},(_,i)=>i+1),
       datasets:[{label:'B − A 每秒差 / Difference per s',data:[11.067, 33.267, 26.333, 11.067, -8.533, 6.2, -1.533, -10.8, 5.333, -5.933, 9.4, -4.467, 4.133, 4.2, -7.4, 2.6, 14.4, 8.333, 8.333, 0.6, 10.333, -9.6, -7.333, -0.4, -4.8, 8.067, -0.867, -1.467, 9.067],
@@ -147,6 +176,12 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   new Chart(document.getElementById('phase63hk'), {
     type:'bar',data:{labels:['入组 / Assigned','拒绝 / Denied','定时查询 / Timed','定时 TCP / TCP','定时成功 / Verified'], datasets:[{"label": "R1", "data": [19, 16, 0, 0, 0], "backgroundColor": "#2dd4bf"}, {"label": "R2", "data": [28, 21, 0, 0, 0], "backgroundColor": "#60a5fa"}, {"label": "R3", "data": [5, 0, 5, 0, 0], "backgroundColor": "#fbbf24"}, {"label": "R4", "data": [11, 0, 7, 1, 0], "backgroundColor": "#c084fc"}]},
     options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,scales:{x:{beginAtZero:true,ticks:{precision:0}}}}
+  });
+
+  new Chart(document.getElementById('phase62day'), {
+    type:'bar', data:{labels:["额外查询 / Lookups", "收到回复 / Replies", "可用 Peer / Usable", "未尝试 / Untried", "TCP", "校验成功 / Verified"], datasets:[{label:'次数 / Count', data:[3934, 3866, 2455, 1035, 1026, 50], backgroundColor:'#2dd4bf'}]},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,
+      scales:{x:{beginAtZero:true,ticks:{precision:0}}},plugins:{legend:{display:false}}}
   });
 
   new Chart(document.getElementById('phase62LookupChart'), {

@@ -4,6 +4,64 @@
 
 This document records the 11 optimization milestones of the `bitmagnet-rs` DHT crawler, ineffective/rollback directions, and benchmark/observation script usage. See [benchmark.en.md](./benchmark.en.md) for test conditions, standard commands, and full results.
 
+## PR #2 · 30-minute comparison on the original benchmark host
+
+On the original benchmark host, main A (`16ec5ef`) ran first, then the revised build B (`f9812e5`), for 30 minutes each. Unique rate **114.10 → 112.88/s (-1.07%)**. Mean CPU changed by -3.17 pp and peak RSS by -9.82 MiB. Unique results per CPU second changed from 123.87 to 126.91 (+2.45%).
+
+Both builds started automatically and crawled continuously without a pause. Network conditions and swarm activity vary over time. One sequential comparison cannot establish zero overhead. Historical 4.3 delivered 121.53/s on an earlier date. Hong Kong results are separate. CPU shows mean and window peak. RSS shows final and peak.
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [1800-r1 A](https://dhtrawl.github.io/page/#pr2main-1800-r1) | 205,409 / 205,409 | 114.10 | 92.12 / 96.63 | 297.25 / 312.16 | 2,048 / 1,465 | 193,319 / 153,847 | 2,124,034 / 506,806 | 3,693,519 | 0 / 295,397 |
+| [1800-r2 B](https://dhtrawl.github.io/page/#pr2main-1800-r2) | 203,214 / 203,225 | 112.88 | 88.95 / 94.69 | 295.12 / 302.34 | 2,052 / 1,519 | 191,146 / 153,887 | 2,085,518 / 509,970 | 3,600,658 | 0 / 236,920 |
+
+`TOKIO_WORKER_THREADS=1` · `--duration-secs 1800 --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/pr2main-fa9e286-20270101/1800-r{1,2}.{summary.json,jsonl}`
+
+## PR #2 · Impact of pause support on normal crawling
+
+Four serial 120 s cold starts on the original Hong Kong host in A–B–B–A order. A is main `16ec5ef` and B is the revised patch `f9812e5`. Both started automatically and ran without pausing. Each rate divides the sum of within-run unique counts by total elapsed time for that version.
+
+Unique rate **63.16 → 68.96/s (+9.17%)**. Mean CPU 87.59% → 88.11% (+0.52 pp), approximately 72.11 → 78.26 unique results per CPU second. Maximum RSS 206.48 → 196.68 MiB.
+
+The 660 s runs used B then A. In main → revised order the unique rate was **57.57 → 67.70/s (+17.58%)**. Mean CPU was 87.56% → 89.01%, for approximately 65.75 → 76.05 results per CPU second.
+
+The revised build delivered **112,047** unique results in 30 minutes at **62.24/s**, meeting the project floor of 22.12/s. The Hong Kong main run was interrupted. No relative change is reported for this duration.
+
+**The two completed short comparisons in Hong Kong showed no slowdown.** In the 660 s comparison the revised build used 1.45 percentage points more CPU and 2.85 MiB more peak RSS, with higher unique output per CPU second. Its two short runs alone differed by 18.49/s. Public peers, swarm activity and cold starts vary, so these differences cannot be attributed entirely to pause support or establish zero overhead. The benchmark covers pure crawling with automatic startup. Separate local regression tests cover HTTP pause and resume, TCP cancellation, UDP silence and output backpressure.
+
+30-minute pipeline. Historical 4.3 used a different host and gives context for absolute rates. The current builds used one Hong Kong host at different times. Conversion divides unique output by completed metadata tasks.
+
+| Version | New hashes/s | get_peers OK/s | Metadata tasks/s | Conversion | Unique/s |
+|---|---:|---:|---:|---:|---:|
+| 4.3 · c00cfff | 1,269.56 | 2,135.87 | 646.70 | 18.79% | 121.53 |
+| HK · PR #2 | 623.04 | 1,059.15 | 294.13 | 21.16% | 62.24 |
+
+Each worker subscribes once to pause notifications. Normal requests avoid an extra mutex and cancellation-token clone. Pausing cancels in-flight TCP work and clears pending UDP queries. Queues and verified output awaiting delivery survive a pause. Sampling cadence, concurrency limits and retries follow main.
+
+Total equals unique. CPU shows mean and window peak. RSS shows final and peak.
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [120-r1 A](https://dhtrawl.github.io/page/#pr2hk-120-r1) | 6,658 / 6,658 | 55.35 | 85.69 / 88.79 | 194.97 / 194.97 | 2,051 / 802 | 4,728 / 4,222 | 73,957 / 4,077 | 126,180 | 0 / 0 |
+| [120-r2 B](https://dhtrawl.github.io/page/#pr2hk-120-r2) | 7,176 / 7,176 | 59.71 | 87.56 / 90.08 | 181.92 / 190.25 | 2,048 / 1,044 | 5,075 / 3,735 | 77,261 / 4,197 | 128,567 | 0 / 0 |
+| [120-r3 B](https://dhtrawl.github.io/page/#pr2hk-120-r3) | 9,396 / 9,396 | 78.20 | 88.66 / 91.72 | 193.78 / 196.68 | 2,048 / 937 | 4,375 / 2,764 | 76,616 / 7,433 | 129,185 | 0 / 0 |
+| [120-r4 A](https://dhtrawl.github.io/page/#pr2hk-120-r4) | 8,535 / 8,535 | 70.97 | 89.49 / 91.06 | 195.60 / 206.48 | 2,048 / 750 | 5,105 / 5,782 | 86,549 / 8,612 | 157,274 | 0 / 0 |
+| [660-r1 B](https://dhtrawl.github.io/page/#pr2hk-660-r1) | 44,693 / 44,693 | 67.70 | 89.01 / 93.49 | 198.98 / 215.70 | 2,048 / 1,067 | 27,201 / 22,395 | 418,562 / 59,649 | 726,994 | 0 / 0 |
+| [660-r2 A](https://dhtrawl.github.io/page/#pr2hk-660-r2) | 38,022 / 38,022 | 57.57 | 87.56 / 91.04 | 202.79 / 212.85 | 2,048 / 929 | 28,354 / 21,228 | 401,790 / 45,769 | 686,948 | 0 / 0 |
+| [1800 B](https://dhtrawl.github.io/page/#pr2hk-1800) | 112,047 / 112,047 | 62.24 | 88.49 / 93.32 | 212.88 / 220.57 | 2,048 / 1,226 | 86,441 / 63,487 | 1,121,547 / 205,540 | 1,906,594 | 0 / 0 |
+
+[PR #2](https://github.com/dhtrawl/dhtrawl-core/pull/2) · `TOKIO_WORKER_THREADS=1` · `--duration-secs <120|660|1800> --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/pr2hk-fa9e286-20270101/{120-r1,120-r2,120-r3,120-r4,660-r1,660-r2,1800,1800-r2}.{summary.json,jsonl}`
+
+### Interrupted Hong Kong main run
+
+Main `16ec5ef` (`/tmp/bitmagnet-bench13`, PID 143383) was scheduled for 1,800 s. It started on 2027-01-01 at 15:31:41 UTC+8. The last write at 15:50:07 captured the 36th complete window at 1,105.24 s. The actual stop time is unknown. The container restarted at 16:18:32. The summary was empty and no final record exists. No OOM kill appeared in the previous container journal. Host kernel logs were unavailable. The cause remains unknown and process RSS does not measure total container memory. These windows are excluded from completed runs, relative changes and acceptance.
+
+| Observed seconds | Total = unique = metadata_success | /s | CPU mean / window peak % | RSS last / peak MiB | KTable nodes / hashes | sample_ok / fail | New / ignored | get_peers_ok | Queue drops |
+|---|---|---|---|---|---|---|---|---|---|
+| 1,105.24 | 63,957 | 57.87 | 86.66 / 91.94 | 211.60 / 218.00 | 2,048 / 984 | 47,604 / 33,729 | 652,506 / 88,254 | 1,097,166 | 0 |
+
+[36 windows and JSON](https://dhtrawl.github.io/page/#pr2hk-1800) · `/var/tmp/pr2hk-fa9e286-20270101/1800-r2.jsonl`. Collect host memory events alongside container metrics in future runs. An SSH disconnect alone cannot establish OOM.
+
 ## Phase 6.6 · Independent 30-minute replication
 
 [Replication and methods](family-switchback.en.md) · [HK 1800s](https://dhtrawl.github.io/page/#phase66hk-1800)
@@ -134,9 +192,13 @@ Raw files · `/var/tmp/phase63hk-f7fe0d2-20270101/120-r{1,2,3,4}.{summary.json,j
 
 ## Recovery experiments
 
-[Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-5h) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
+[Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-24h) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
 
 In the 660-second run the budget blocked all five treatment assignments. Phase 6.2 averaged 116.73/s over 30 minutes, above the 22.12/s regression threshold and 0.94% below the single Phase 6.1 run of equal duration. Of 23 assignments per arm, 22 treatment attempts were denied by the budget. The sole extra lookup received a reply with no usable peer. Neither run had extra TCP connections or complete 30-minute follow-up. Recovery rates are pending validation.
+
+**Phase 6.2 · 24 hours**　Treatment and control enrolled 5,515 and 5,513 hashes. Recovery with 30 minutes of follow-up was **50/5,454 (0.92%)** and **0/5,454 (0.00%)** respectively. The 1,590 budget denials kept their original assignments. Of 3,934 extra lookups, 3,866 received replies, 2,455 returned usable peers and 1,035 included untried peers. The 1,026 extra TCP attempts yielded 50 verified results including incomplete follow-up. Hash queue drops 0, UDP buffer errors 954,191.
+
+Per 100 extra TCP attempts, Phase 6.2 verified 4.87 results and Phase 6.1 verified 6.90. Full-day unique rates were 30.37/s and 31.18/s respectively. Eligibility and dates differ. This does not establish a host-wide gain from earlier queries. Recovery counts refer only to sampled hashes with full follow-up.
 
 **Phase 6.2 · 5 hours**　Treatment and control received 2,370 and 2,369 hashes. Recovery among hashes with full 30-minute follow-up was 14/2223 (0.63%) and 0/2222 (0.00%), respectively. The 1,115 budget denials retained their original assignments. Of 1,267 extra lookups, 1,247 received replies, 784 returned usable peers and 342 included an untried peer. The 330 extra TCP attempts yielded 17 verified results regardless of follow-up.
 
@@ -146,7 +208,7 @@ Phase 6 Detail observed 1,876 sampled hashes with an untried peer after failure.
 
 Phase 6.1 randomized hashes at metadata deduplication by source and runtime block. Among hashes with complete 30-minute follow-up, treatment recovered 61/957 (6.37%) and control recovered 0/963. Of the 1,008 / 1,012 assignments, 51 / 49 lacked full follow-up. The 95 budget denials retained their original assignments. The 913 extra TCP attempts yielded 63 verified results regardless of follow-up. Cross-day throughput differences cannot establish a causal gain.
 
-Phase 6.2 randomizes at sample deduplication, retaining 1/1024 sampling and a 300-second cooldown. Treatment queries the sample source once and tries at most one untried peer. Control follows the ordinary path. Eligibility differs between trials, so compare 30-minute recovery within each run. Full-day impact is pending validation.
+Phase 6.2 randomizes at sample deduplication, retaining 1/1024 sampling and a 300-second cooldown. Treatment queries the sample source once and tries at most one untried peer. Control follows the ordinary path. Eligibility differs between trials, so compare 30-minute recovery within each run. Full-day net impact still requires a concurrent control.
 
 | Phase · run | Total = unique = metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -161,6 +223,7 @@ Phase 6.2 randomizes at sample deduplication, retaining 1/1024 sampling and a 30
 | 6.2 · 660 | 75,482 | 114.35 | 86.40 / 94.23 | 260.44 / 263.08 | 2,065 / 1,207 | 71,278 | 847,163 / 153,802 | 1,496,382 |
 | 6.2 · 1800 | 210,139 | 116.73 | 86.87 / 94.40 | 294.51 / 294.51 | 2,048 / 1,211 | 201,038 | 2,189,907 / 571,888 | 3,926,529 |
 | 6.2 · 5h | 1,456,868 | 80.94 | 60.00 / 95.34 | 359.89 / 364.68 | 2,048 / 1,185 | 4,806,871 | 12,604,935 / 72,855,458 | 28,079,692 |
+| 6.2 · 24h | 2,624,077 | 30.37 | 38.50 / 95.80 | 426.07 / 460.49 | 2,048 / 1,285 | 28,074,855 | 30,574,965 / 470,237,301 | 92,939,216 |
 
 [Conditions and raw file locations](./benchmark.en.md)
 

@@ -23,6 +23,8 @@ docker compose up -d
 
 外部服务和刮削器可通过核心 HTTP API（支持静态 `API_TOKEN` 鉴权）或只读账号直接消费 PostgreSQL。部署与配置见 [deployment.md](./docs/deployment.md)，接口与数据契约见 [契约文档](./docs/contracts/architecture.md)。
 
+使用 `dhtrawl worker run --start-paused` 或设置 `DHTRAWL_START_PAUSED=true` 可让爬虫以暂停状态启动。保留 `http_server` 和 `dht_crawler` 两个服务，通过 `POST /api/v1/crawler/resume` 开始抓取。默认仍自动抓取。
+
 ## 契约
 
 - [架构契约](./docs/contracts/architecture.md)

@@ -116,6 +116,8 @@ Returns the current crawler observation snapshot:
 
 Read-only subset of non-sensitive runtime configuration (e.g. `scalingFactor`, `allowIpv6`, `dhtListen`, timeout parameters). v1 provides no HTTP endpoint to mutate crawler algorithm parameters at runtime; configuration changes happen via deployment config/restart.
 
+The boolean `startPaused` records the startup option. Its default is false. Read `GET /api/v1/crawler/status` for the current state. With `--start-paused` or `DHTRAWL_START_PAUSED=true`, the worker binds UDP sockets and serves HTTP. Crawling begins after `POST /api/v1/crawler/resume`. Pausing keeps bound ports, queues and routing state, cancels active metadata connections and pending DHT requests, and suppresses UDP replies. Work already in flight may be discarded. Only stop releases the ports.
+
 ## 5. Runtime control / 运行控制
 
 This section defines crawler process lifecycle controls. These `/api/v1/*` endpoints use the instance's existing Bearer or cookie authentication unless deployment explicitly disables authentication. Examples use placeholders and contain no real token.

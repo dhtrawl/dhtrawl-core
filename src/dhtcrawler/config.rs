@@ -34,6 +34,7 @@ pub struct CrawlerConfig {
     pub get_peers_timeout: Duration,
     pub frontier_queue_cap: usize,
     pub frontier_lifo: bool,
+    pub start_paused: bool,
 }
 
 impl Default for CrawlerConfig {
@@ -65,6 +66,7 @@ impl Default for CrawlerConfig {
             get_peers_timeout: DEFAULT_GET_PEERS_TIMEOUT,
             frontier_queue_cap: DEFAULT_FRONTIER_QUEUE_CAP,
             frontier_lifo: DEFAULT_FRONTIER_LIFO,
+            start_paused: false,
         }
     }
 }
