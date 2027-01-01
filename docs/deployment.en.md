@@ -70,6 +70,18 @@ Use `docker compose down -v` only when you want to delete the PostgreSQL data vo
 | `--allow-ipv6` | off | Enable IPv6 nodes/peers |
 | `--bootstrap` | built-in list | Comma-separated bootstrap nodes overriding defaults |
 
+### Phase 6 passive recovery observations
+
+The benchmark flag `--observe-recovery` enables `CrawlerConfig.observe_recovery` (off by default). The probe samples about 1 in 1,024 hashes, retaining up to 32,768. It counts blocks at least 300 seconds after first failure without issuing extra requests. The JSONL header and final JSON record the flag. See `crawl_stats.recovery_*` for counters.
+
+Use a fresh output directory on an idle bench-host.
+
+```bash
+TOKIO_WORKER_THREADS=1 dhtrawl-bench crawl --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --observe-recovery --duration-secs 86400 --report-interval-secs 60 --windows-jsonl 24h.jsonl --json > 24h.summary.json
+```
+
+[Configuration and results](./data/phase6.json) · [Benchmark](./benchmark.en.md)
+
 ## Build from Source
 
 Prerequisites: Rust stable, Bun, and optionally Docker or PostgreSQL for local runs.

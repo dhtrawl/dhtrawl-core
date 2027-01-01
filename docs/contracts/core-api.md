@@ -116,6 +116,8 @@ Core 支持：
 
 只读返回非敏感运行配置子集（如 `scalingFactor`、`allowIpv6`、`dhtListen`、超时参数等）。v1 不提供运行时修改爬虫算法参数的 HTTP 接口；参数调整通过部署配置/重启完成。
 
+布尔字段 `startPaused` 记录启动选项，默认值为 false。当前状态见 `GET /api/v1/crawler/status`。启用 `--start-paused` 或 `DHTRAWL_START_PAUSED=true` 后，worker 绑定 UDP 端口并提供 HTTP 服务，收到 `POST /api/v1/crawler/resume` 后开始抓取。暂停时保留端口、队列和路由状态，取消活动的元数据连接和待处理 DHT 请求，停止 UDP 回复。已在执行的任务可能被丢弃。只有停止才释放端口。
+
 ## 5. 运行控制 / Runtime control
 
 本节定义爬虫进程的生命周期控制接口。除部署明确关闭认证的情况外，这些 `/api/v1/*` 接口沿用实例已有的 Bearer 或 Cookie 认证。示例使用占位符，不包含真实 token。

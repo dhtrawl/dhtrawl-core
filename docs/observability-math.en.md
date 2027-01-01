@@ -111,3 +111,31 @@ Window path `transitions.address_family.metadata_source`, HTTP path `observation
 Individual sampling adds a keyed hash and bounded ordered-table lookup at dispatch, one locked RPC terminal update, and one locked aggregate yield update at processing end or cancellation. Per-hash increments in this sample are request-local. The live table has at most 256 entries, plus up to 4096 retired snapshots and 4096 recent events, independent of run duration. Snapshot copies and JSON serialization are bounded by those limits; output volume increases. The 32 compatibility buckets remain. Every sample hash adds one short locked hash lookup. The cache holds a fixed 65536 slots independent of run duration, and business requests carry one generation token. JSONL adds serialization, writing and flushing per window, with no in-memory window history. The existing bench unique-hash set still grows with unique count. Actual CPU, RSS and throughput overhead of the migrated branch are pending validation.
 
 This change edits source and documentation and uses `git diff --check` and offline `cargo check --locked --offline --tests` (type checking only). Added unit test code covers family conservation, histogram window deltas/reset, BEP-51 parsing and zero/missing intervals, cache collisions/generations/repetition/rotations/cross-window labels, timeout/cancel, queue capacity, split frontier/revisit accounting and missing/reset window counts, JSONL complete-line recovery and write/flush failures. Ported individual-node test code covers rank collisions, bottom-k retention, canonical families, cross-window raw intervals/yield, cancellation, within-window eviction, late events, ring overflow and resets. No tests, DHT, simulations or benchmarks were executed. Runtime correctness and performance overhead are pending validation.
+
+## Yield diagnostics and recovery probe
+
+The previous two runs lack detailed state at deduplication. The extended probe uses the existing opt-in `--observe-recovery` flag. Collect into a fresh directory on the designated idle bench-host per [configuration](./deployment.en.md). Copy the completed `24h.jsonl` to the analysis machine and run offline from the repository root.
+
+```bash
+python3 scripts/observe_yield.py 24h.jsonl --reference docs/data/yield-24h.json > yield.json
+python3 scripts/observe_yield.py 24h.jsonl --interval-secs 14400 > yield-4h.json
+python3 -B scripts/test_observe_yield.py
+```
+
+The reader streams one process log and differences cumulative counts at the reports nearest interval boundaries using actual elapsed time. Inspect `warnings`, `total` and `windows`. Missing detailed telemetry gives a null `sampled` object. Ratios with zero denominators are null. Counter resets and malformed JSON lines raise errors. Early termination with complete lines sets `incomplete_run`. Use `--reference` only for a complete day with reports near each hour. It returns fractional `phase43_wape` scores using fixed Phase 4.3 coefficients and observed task completions. This cannot estimate policy gain.
+
+### Metrics and denominators
+
+Each process consistently samples about one in 1,024 hashes. All raw counters below use the `recovery_` prefix in `crawl_stats`.
+
+| Counter | Unit and interpretation |
+|---|---|
+| `queries_after_success / queries` | Share of get_peers calls started after success, including calls that fail. A hash can contribute many calls. |
+| `skips_*` | One category per sampled dedup event, in priority order of success, active metadata work, unknown status, cooldown under 300 seconds, truncated history, any untried endpoint, then all repeated. Queued work is outside the active count. |
+| `untried_values + untried_announce` | Count each unresolved hash once by the first blocked source offering an untried endpoint at least 300 seconds after first failure with no active processing. |
+| `untried_followed_success / untried_followed` | Natural success within 30 minutes among hashes followed for the full 30 minutes after first eligibility. Windows count at follow-up maturity. Short follow-up is excluded. |
+| `history_overflow`, `overflow_events` | Either nonzero signals capacity truncation. Avoid extrapolation. |
+
+`total.sampled.short_follow_up` counts candidates with less than 30 minutes of follow-up. History retains up to 32,768 hashes with up to 16 distinct canonical IP and port combinations per hash at requester invocation. A seventeenth distinct endpoint moves subsequent eligible events to `skips_truncated`. Addresses stay in process. Untried endpoints may be offline. Query results pass failed-peer filtering while announcements have only passed entry validation. Sampling, memory and snapshot scanning overhead await measurement.
+
+Use the post-success query share and distinct untried candidates to prioritize a single-variable comparison. No natural success within 30 minutes does not establish that another attempt would succeed. Judge retention by global unique yield in independent paired long runs.

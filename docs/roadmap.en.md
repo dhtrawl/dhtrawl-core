@@ -2,7 +2,7 @@
 
 [简体中文](./roadmap.md) | English
 
-This roadmap defines the next-stage (Phase 3.5 / Phase 4) **four-layer near-optimal engineering model** and **phased implementation plan** for `dhtrawl-core`, grounded in live public-DHT run data (12-hour crawl record and Phase 0–Phase 3 Step 1 benchmarks; see [benchmark.en.md](./benchmark.en.md) and [optimization-history.en.md](./optimization-history.en.md)) and a source-level quantitative audit.
+This roadmap defines the next-stage (Phase 3.5 / Phase 4) **four-layer near-optimal engineering model** and **phased implementation plan** for `dhtrawl-core`, grounded in live public-DHT run data (12-hour crawl record and Phase 0–Phase 3 Step 1 benchmarks; see [benchmark.en.md](./benchmark.en.md) and [optimization-history.en.md](./optimization-history.en.md)) and a source-level quantitative audit. For full mathematical derivations, proof audits, and theorem statements, see [math-model-and-optimization.en.md](./math-model-and-optimization.en.md).
 
 > [!IMPORTANT]
 > This document strictly separates **measured facts / conservation-proven bounds** from **hypotheses pending validation**. Every optimization must follow the single-variable A/B workflow in `AGENTS.md` on `bench-host` (1 vCPU / 512 MiB) and pass regression gates before retention; regressions must be reverted and documented.
@@ -31,7 +31,9 @@ Combining the 12h counters with the current implementation (`src/dhtcrawler/craw
 - Code limits: `sample_sem = clamp(20 * scaling, 32, 200) = 200`; `frontier_sample_timeout` $\tau_S = 2.0\text{ s}$.
 - 12h measurements: `sample_dispatched_total = 5,808,768` (134.5/s), `sample_fail_timeout = 3,939,771` (67.82%), `sample_ok = 1,813,469` (42.0/s).
 - **Sample-path Little's Law lower bound**: Timeout requests alone lock up at least:
+
   $$\bar{I}_{S,\text{timeout}} \ge \frac{3{,}939{,}771 \times 2.0}{43{,}200.0015} = \mathbf{182.40\text{ / }200\text{ (91.20\%)}}$$
+
   Adding $43.26\text{ /s}$ responding requests (6.5–15.1 permits at 0.15–0.35s RTT) puts `sample_sem` utilization at **94.4%–98.8%** (consistent with the 187/200 in-flight residual at termination).
 - **Downstream headroom**:
   - `get_peers` (850 workers): 586.4/s total (74.1/s fails $\le 148$ workers at 2s; 512.3/s ok $\approx 128$ workers at 0.25s) $\implies$ only **~32.5%** utilized;
@@ -77,7 +79,9 @@ flowchart TD
    Model novelty depletion via $\nu(M_t) = \nu_\infty + (1 - \nu_\infty)(1 + M_t/\kappa)^{-\alpha}$. Use a demand-pull Kanban controller to scale `sample` concurrency $L_S$ upward when downstream queues are starved and CPU/RSS/UDP guardrails are green, and step down rapidly on backlog, high CPU, or UDP drops.
 2. **Layer 1 (Truncated Renewal-Reward Optimal Timeout)**:
    For each address family $f \in \{\text{v4}, \text{v6}\}$, maximize effective responses per slot-second:
+
    $$\tau_f^* = \arg\max_{\tau \in [\tau_{\min}, \tau_{\max}]} \frac{\hat{F}_f(\tau)}{\int_0^\tau (1 - \hat{F}_f(t))\,dt + c_{\text{overhead}}}$$
+
    The optimum satisfies hazard rate = average yield $h_f(\tau_f^*) = \Phi_f(\tau_f^*)$, solved directly on the existing 35-bucket `LiveObservations::sample_rtt` histograms.
 3. **Layer 2 (Frontier Admission, Knapsack-Bandit & Revisit Threshold)**:
    - Switch to **Drop-Oldest Ring-LIFO** (evict oldest front entry on overflow; write `visited_ips` on pop/dispatch rather than push);
@@ -144,7 +148,7 @@ flowchart TD
 
 ## 5. Validation Gates, Protocol, and Rollback Rules
 
-All work must strictly follow [AGENTS.md](../AGENTS.md):
+All work must strictly follow [AGENTS.md](https://github.com/dhtrawl/dhtrawl-core/blob/main/AGENTS.md):
 
 1. **Environment isolation**: Build only on `build-host`; benchmark only on `bench-host` (1 vCPU / 512 MiB). Never run concurrent benches or kill an active long run; use uniquely numbered binaries and raw JSON/JSONL artifacts.
 2. **Pre-commit checks**:
@@ -174,14 +178,25 @@ Branch `docs/dht-optimization-roadmap` now implements **P0, P1, P2, P3 (includin
 | P3c #1 (`2c69130`) | Three-stage fluid balance: `get_peers_workers` 850 → 1400 + verified bonus 10.0 (consecutive #1) | **102.46** | **12,312** | 66.6% | 269.6 MiB | 57.3% | 140,605 | 0 | `/tmp/bench_rm5_full_120_1.json` |
 | P3c #2 (`2c69130`) | Same binary (consecutive #2; peak 30s window 116.2/s) | **100.38** | **12,056** | 67.6% | 266.8 MiB | 58.7% | 147,795 | 0 | `/tmp/bench_rm5_full_120_2.json` |
 | **P3c 30min (`2c69130`)** | **1800s regression gate (58-window JSONL; 5m buckets 114.3→121.6→115.4→119.9→121.9→112.8)** | **117.95** | **212,319** | 63.2% (pk 78.4%) | 273.0 MiB | 55.9% | 1,923,380 | 0 | `/tmp/bench_rm5_full_1800*.json*` |
+| **P3c 4h (`2c69130`)** | **14400s long run (237 windows; hourly 102.8→59.1→54.7→50.8, last 5m 51.84; Kanban 100→210)** | **66.66** | **959,927** | 35.2% (pk 77.3%) | 312.3 MiB | 38.0% | 7,700,113 | 0 | `/tmp/bench_rm5_full_4h*.json*`, `docs/data/phase4-4h.json` |
+| Phase 4.1 #1 (`ff64fe2`) | Kanban drop-rate guardrail + 200k value-aware revisit pool + asymmetric 45m/6h IP cooldown (120s #1) | **116.17** | **13,955** | 75.0% (pk 75.9%) | 241.5 MiB | 58.1% | 165,193 | 0 | `/tmp/bench_rm6_p41_120_r1*.json*` |
+| Phase 4.1 #2 (`ff64fe2`) | Same binary (120s consecutive #2) | **108.74** | **13,059** | 73.2% (pk 83.6%) | 244.6 MiB | 57.7% | 153,030 | 0 | `/tmp/bench_rm6_p41_120_r2*.json*` |
+| **Phase 4.1 30min (`ff64fe2`)** | **1800s regression gate (59 windows; 5m buckets 118.8→124.7→122.1→129.0→116.2→121.8; `rev_q=117,814/200k`)** | **122.17** | **219,920** | 70.5% (pk 87.5%) | 293.5 MiB | 58.5% | 2,061,610 | 0 | `/var/tmp/bench-archive/bench_rm6_p41_1800*.json*` |
+| **Phase 4.1 4h (`ff64fe2`)** | **14400s long run (238 windows; hourly 112.1→97.3→96.4→77.1, last 5m 64.68; Kanban 103→578; `rev_pop=918k`)** | **95.73** | **1,378,592** | 53.0% (pk 83.2%) | 360.1 MiB | 44.0% | 11,452,924 | 1 | `/var/tmp/bench_rm6_p41_4h_r2*.json*`, `docs/data/phase41-4h.json` |
+| Phase 4.2 #1/#2 (`e5774a1`) | Kanban `L_max=1000` + `100ms` pacing + low-water `find_node` + 16M `metadata_seen` (120s ×2) | **104.90 / 104.41** | **12,605 / 12,537** | 75.0% / 74.3% | 263.9 / 247.9 MiB | 52.7% / 54.3% | 149k / 156k | 0 | `/var/tmp/bench_rm7_p42_120_r{1,2}*.json*` |
+| **Phase 4.2 30min (`e5774a1`)** | **1800s regression gate (59 windows; 5m buckets 121.0→127.8→127.1→125.7→122.1→126.2; `infS/kb` 82–87%; `rev_q=132k`)** | **124.82** | **224,693** | 75.5% (pk 86.3%) | 315.2 MiB | 54.1% | 2,250,437 | 0 | `/var/tmp/bench_rm7_p42_1800*.json*` |
+| Phase 4.2 4h (`e5774a1`) | 14400s (H1–H2 119.8/110.0, H4 sawtooth starvation 42.2 under 45m cooldown; superseded by 4.2b) | 90.69 | 1,305,901 | 55.9% (pk 83.6%) | 377.8 MiB | 36.6% | 11,398,462 | 1 | `/var/tmp/bench_rm7_p42_4h*.json*` |
+| Phase 4.2b 120s/30m (`5af6fa3`) | `visited_ips` 15m/1M + Kanban `L_max=800` & `fq>=25%` gate (120s: 100.0/107.6; 30m: 118.96) | **118.96** | **214,150** | 76.7% (pk 86.9%) | 295.2 MiB | 56.7% | 2,283,516 | 0 | `/var/tmp/bench_rm8_p42b_1800*.json*` |
+| **Phase 4.2b 4h (`5af6fa3`)** | **14400s long run (238 windows; hourly 118.2→110.6→92.5→72.5; Kanban 106→652; `rev_q=151k`; `meta_rot=0`)** | **98.36** | **1,416,380** | 60.5% (pk 90.2%) | 387.1 MiB | 45.0% | 12,299,723 | 2 | `/var/tmp/bench_rm8_p42b_4h*.json*`, `docs/data/phase42b-4h.json` |
 
-**Empirical Refinements During Probing**:
+**Empirical Refinements & Phase 4.1 Validation**:
 - Unthrottled Ring-LIFO overwrite in P1 added +3.1% CPU and raised `udp_err` to 1,158 under 10k/s arrival churn; gating eviction on **5s oldest-entry age** restored CPU to 36.7% and `udp_err` to 461 while bounding `fresh_wait` to 24/128ms.
 - 96 context buckets in P3 over-explored sparse `FindNode`/IPv6 buckets during 120s cold start; collapsing to **32 buckets** (`2 source classes × 2 families × 8 keyspace sectors`, 128 slots/bucket = 4,096 total) with a 5% floor lifted `sample_ok` to 58.7% and lowered peak RSS to 232.7 MiB.
-- Once Stage M was uncorked and Stage S yield jumped, `get_peers` (850 workers) became the sole 100%-saturated bottleneck; scaling `get_peers_workers` to 1,400 (shared single UDP socket, zero extra FDs) pushed consecutive 120s runs to **102.46 / 100.38 /s** and **30-minute (1800s) average to 117.95 torrents/s (212,319 unique, 5.33× `b57dc31` 22.12 gate, 2.15× Phase 2.5's 54.92, flat across all six 5-minute buckets)**.
+- Once Stage M was uncorked and Stage S yield jumped, `get_peers` (850 workers) became the sole 100%-saturated bottleneck; scaling `get_peers_workers` to 1,400 (shared single UDP socket, zero extra FDs) yielded **102.46 / 100.38 /s** (120s ×2), **117.95 /s** (30m), and **66.66 /s (4h, 959,927 unique, +20.5% vs Phase 3 Step 1, half the CPU at 35.24%, last 5m 51.84/s)**.
+- **Phase 4.1 (`ff64fe2`) passed 120s ×2, 30m, and 4h validation**: Addressed the 8,192 revisit heap lockup at minute 20, 6–12h alive-node self-ban, and Kanban single-packet UDP over-braking via a 200k dual-heap value-aware revisit pool (60% share cap), asymmetric 45m/6h IP cooldown, and a kernel UDP drop-rate guardrail (`>= 25 & > 0.5%`). 120s ×2 rose to **116.17 / 108.74 /s**, 30m set a new record at **122.17 /s (219,920 unique)**, and **4h surged to 95.73 /s (1,378,592 unique, +43.6% vs Phase 4, hourly 112.1→97.3→96.4→77.1, last 5m 64.68/s, avg CPU 53.04%, Kanban smoothly climbing 103→578)**.
 
 > [!NOTE]
-> Both **120s ×2 stability** and the **30-minute (1800s) regression gate** have passed (`duplicate_torrents=0`). **4h / 5h / 24h long-horizon runs remain pending validation.** Note also that host `udp_rcvbuf_errors_delta` was `61,035` (~33.9/s) over 1800s, keeping Kanban at its floor (100); UDP receive buffer headroom should be monitored closely during 4h/24h runs.
+> Phase 4.1 (`ff64fe2`) has passed **120s ×2, 30-minute (1800s), and 4-hour (14400s)** validation (`duplicate_torrents=0`). **24-hour runs remain pending validation.** Note that in Hour 4 Kanban approached `L_max=600` while CPU averaged only 41.4%, leaving room to evaluate a higher `L_max` in future 24h work.
 
 ---
 
@@ -190,3 +205,36 @@ Branch `docs/dht-optimization-roadmap` now implements **P0, P1, P2, P3 (includin
 - **No exact global POMDP or game-theoretic equilibrium solver**: The global DHT graph and dedup state are unobservable, and public-DHT observations provide no evidence of strategic adversarial equilibrium;
 - **No proxy-metric optimization**: Reducing `frontier_dropped_full`, lowering `sample_timeout_rate`, or increasing `sample_hashes_new` is never an end goal—only **exact unique metadata / s** under identical resource constraints counts;
 - **No bundled multi-variable changes**: P0–P3 must never be merged in one untested bundle; every change must remain independently attributable and revertible.
+
+## 8. Phase 6 · Recovery after metadata failure (retry yield pending validation)
+
+Use distinct torrents delivered in 24h as the primary outcome. Comparing the first and last four hours of both runs, lower metadata completions per second account for about 81–82% of the log throughput decline. See [yield accounting and cross-run replay](./math-model-and-optimization.en.md), §1.1.
+
+Which hashes receive another usable peer signal after an initial failure and then hit metadata deduplication? How many would yield unique metadata with one additional attempt?
+
+### 6.0 Passive observation
+
+Append `--observe-recovery` to the existing crawl arguments. The probe is off by default and leaves requests, deduplication and scheduling unchanged. A process randomly samples about one hash in 1,024 with consistent membership throughout the run. It tracks the first completed metadata outcome and retains up to 32,768 full hashes. Only aggregate counts are exported.
+
+| crawl_stats field | Meaning |
+|---|---|
+| `recovery_sampled_hashes` | Distinct sampled hashes with a completed outcome, including initial successes |
+| `recovery_first_failed` | Distinct hashes whose first outcome was failure |
+| `recovery_later_success` | First failure followed by success under the original policy, including immediate retries |
+| `recovery_blocked` | Distinct hashes skipped by metadata deduplication at least 300 seconds after first failure and before success |
+| `recovery_blocked_announce` / `recovery_blocked_values` | Valid announcements and query results surviving address and failed-peer filtering. These sets can overlap |
+| `recovery_blocked_then_success` | Distinct blocked hashes later recovered under the original policy |
+| `recovery_overflow_events` | Outcome events excluded at capacity. Flag truncation if positive |
+
+Within a cumulative snapshot, `recovery_blocked - recovery_blocked_then_success` counts unresolved candidates. Window differences can be negative when events span windows. Peers can repeat, late arrivals have shorter follow-up, and upstream hash suppression is invisible. Do not interpret the count as lost output or extrapolate by multiplying by 1,024.
+
+**[2026-12-28 · 24h](./benchmark.en.md)** · Of 12,651 sampled hashes that failed initially over 24h, 2,840 (22.45%) hit metadata deduplication at least 300 seconds later. Query results accounted for 2,802 and announcements for 42, with four in both groups. None succeeded after a block during the run. The 158 later successes after initial failure include immediate retries. Candidates can include previously seen peers. Late arrivals had shorter follow-up. Net gains from extra retries need a controlled test.
+
+Next, use the [detailed reader](./observability-math.en.md) to separate post-success lookups from failed hashes with untried endpoints. Net yield for both interventions remains unverified.
+
+### 6.1 Randomized comparison (planned)
+
+1. Randomize each eligible hash once within its first-source and enrollment-time stratum. Report announcements and query responses separately. Keep the original policy in control and allow at most one extra attempt in treatment. Exclude successful, in-flight and banned hashes and invalid peers. Honor the existing failed-peer cache and backpressure.
+2. Use only idle capacity. Count assignments, budget denials, actual attempts and successes separately. Analyze by assignment including budget denials. Follow both arms for 30 minutes and report incomplete observations separately.
+3. Compare unique success proportions, extra TCP/UDP costs and overall unique throughput. Run separate sequential on/off comparisons to check net benefit under shared capacity. Require zero duplicates and check peak memory and packet loss.
+4. Run sequentially on the designated benchmark host only. Two 120-second runs check overhead. The 300-second gate requires a longer run such as 660 seconds. Use 30 minutes for regression checks and longer runs for full follow-up and sustained yield.

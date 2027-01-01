@@ -29,6 +29,8 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 - [Optimization History & Benchmark Scripts (English)](./optimization-history.en.md) — optimization milestones, ineffective/rollback directions, bench and observation script usage
 - [优化路线图（简体中文）](./roadmap.md) — 定量瓶颈诊断、四层近似最优工程模型、P0–P4 分阶段路线图与验收门槛
 - [Optimization Roadmap (English)](./roadmap.en.md) — quantitative bottleneck diagnosis, four-layer near-optimal model, P0–P4 phased roadmap and validation gates
+- [数学建模与工程近似最优方法（简体中文）](./math-model-and-optimization.md) — POMDP 核查、样本路径 Little 定律证明、截断更新回报定理、背包 Bandit、贝叶斯最优停止与源码映射
+- [Mathematical Formulation & Near-Optimal Control (English)](./math-model-and-optimization.en.md) — POMDP proof audit, sample-path Little's Law bounds, Marginal Value Theorem, Knapsack-Bandit, Bayesian optimal stopping and code mapping
 
 <style>
 .chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin:20px 0}
@@ -41,21 +43,63 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 </style>
 ## 可视化总览 / Charts
 
+[完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-5h)
+
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
-    <h3>优化里程碑 / Optimization milestones (torrents/s)</h3>
+    <h3>Phase 6.6 · 每分钟随机交替 / Randomized minute pairs</h3>
+    <div class="chart-box"><canvas id="phase66hk"></canvas></div>
+    <p class="chart-note">660s · 每段后 15 秒 / final 15 s per block · A 50.17/s · B 60.82/s · +21.22% · p = 0.00195 · <a href="https://dhtrawl.github.io/page/#phase66hk-660">数据 / Data</a> · <a href="family-switchback.html">时长推导</a> · <a href="family-switchback.en.html">Duration model</a></p>
+  </div>
+  <div class="chart-card wide">
+    <h3>Phase 6.5 · HK 同机对照 / Same-host ABBA</h3>
+    <div class="chart-box"><canvas id="phase65hk"></canvas></div>
+    <p class="chart-note">A 基线 / baseline · B 配对实验 / paired trial · 24184 对 / pairs · 仅实验成功 / treatment only 4425 · 仅对照成功 / control only 4359 · <a href="https://dhtrawl.github.io/page/#phase65hk-120-r2">数据 / Data</a> · <a href="adaptive-peers.html">推导</a> · <a href="adaptive-peers.en.html">Proof</a></p>
+  </div>
+  <div class="chart-card wide">
+    <h3>Phase 6.4 · HK 同机对照 / Same-host ABBA</h3>
+    <div class="chart-box"><canvas id="phase64hk"></canvas></div>
+    <p class="chart-note">A 基线 / baseline · B 配对实验 / paired trial · 466 对 / pairs · 仅实验成功 / treatment only 18 · 仅对照成功 / control only 0 · <a href="https://dhtrawl.github.io/page/#phase64hk-120-r2">数据 / Data</a> · <a href="peer-merge.html">推导</a> · <a href="peer-merge.en.html">Proof</a></p>
+  </div>
+  <div class="chart-card wide">
+    <h3>Phase 6.3 · HK 加速验证 / Accelerated checks</h3>
+    <div class="chart-box"><canvas id="phase63hk"></canvas></div>
+    <p class="chart-note">首次失败后第 20、40 秒主动复查，随访 60 秒。Checks at 20 and 40 seconds with 60 seconds of follow-up. <a href="https://dhtrawl.github.io/page/#phase63hk-120-r1">数据 / Data</a></p>
+  </div>
+  <div class="chart-card wide">
+    <h3>Phase 6.2 · 5h · 提前查询结果 / Early lookup outcomes</h3>
+    <div class="chart-box"><canvas id="phase62LookupChart"></canvas></div>
+    <p class="chart-note">30 分钟随访 / 30-minute follow-up · 实验组 / Treatment 14/2223 (0.63%) · 对照组 / Control 0/2222 (0.00%) · 预算拒绝 / Budget denials 1,115</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>优化里程碑（按相同测试时长分线对比） / Optimization milestones by duration (torrents/s)</h3>
     <div class="chart-box"><canvas id="indexMilestoneChart"></canvas></div>
-    <p class="chart-note">2.16 → 117.95 torrents/s (Phase 4 30min, 4-layer control + fluid balance, 212,319 unique; latest 4h: 55.31/s Phase 3 Step 1, 796,483 unique) on 1 vCPU; details in benchmark docs.</p>
+    <p class="chart-note">相同测试时长严格分线展示（120s 短测 / 30min 回归 / 4h 长跑），不再混画；点击图例可单独隐藏或对比任意时长。120s 曲线取同阶段连续两次实测均值；Phase 4.2 4h（90.69/s）为中间态，已由 Phase 4.2b 修复。</p>
   </div>
   <div class="chart-card wide">
     <h3>最新 4 小时长跑对比（15 分钟滑动平均） / Latest 4-hour long-run comparison (15-min MA, torrents/s)</h3>
     <div class="chart-box"><canvas id="indexLong4hChart"></canvas></div>
-    <p class="chart-note">Phase 2 (39.35/s, 566,650 unique) → Phase 2.5 (50.91/s, 733,125 unique) → Phase 3 Step 1 IPv6+gp2s (55.31/s, 796,483 unique); loaded live from docs/data/*.json.</p>
+    <p class="chart-note">Phase 2 (39.35/s) → Phase 2.5 (50.91/s) → Phase 3 Step 1 (55.31/s) → Phase 4 (66.66/s) → Phase 4.1 (95.73/s) → Phase 4.2b (98.36/s) → Phase 4.3 (99.51/s, 1,433,024 unique, last 5m 69.50/s); loaded live from docs/data/*.json.</p>
   </div>
   <div class="chart-card wide">
     <h3>24 小时长跑对比：每小时平均吞吐 / 24-hour long-run comparison: hourly average (torrents/s)</h3>
     <div class="chart-box"><canvas id="indexLong24hChart"></canvas></div>
-    <p class="chart-note">Latest 24h run: Phase 2 (19.75/s, 1,706,336 unique, last hour 9.58/s) vs v0.2.9 baseline (6.78/s, 585,936 unique, last hour 4.25/s) — 2.91×; Phase 2.5 / Phase 3 24h runs pending validation.</p>
+    <p class="chart-note">Phase 6 · 2,714,664 unique · 31.42/s · 0 duplicates · peak RSS 463.86 MiB. 按最接近整点的报告边界计算区间均速。 Rates use elapsed time between reports nearest each hour.</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>每秒完成的元数据任务与新增种子 / Metadata completions and distinct torrents per second</h3>
+    <div class="chart-box"><canvas id="indexYieldChart"></canvas></div>
+    <p class="chart-note">Phase 6 · 首末约 4 小时，新增种子从 100.65/s 降至 13.53/s。 Hourly rates use actual snapshot intervals. Both series share the same scale.</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>首次失败后被去重拦截的 Hash / Distinct hashes blocked after failure</h3>
+    <div class="chart-box"><canvas id="indexRecoveryChart"></canvas></div>
+    <p class="chart-note">第 12 小时累计 340 个，结束时为 2,840 个。候选可能包含旧 Peer。 Counts include possible repeat peers. Phase 6.1 measured recovery separately below.</p>
+  </div>
+  <div class="chart-card wide">
+    <h3>Phase 6.1 · 30 分钟恢复率 / Recovery within 30 minutes</h3>
+    <div class="chart-box"><canvas id="phase61RecoveryRate"></canvas></div>
+    <p class="chart-note">分组时段按进程运行小时计，包含所有来源。实验组 61/957，对照组 0/963。 All sources by enrollment hour, complete follow-up only. First two treatment groups contain 1 and 0 observations.</p>
   </div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -67,16 +111,104 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   const grid = 'rgba(148,163,184,0.16)';
   const text = '#cbd5e1';
 
+  new Chart(document.getElementById('phase66hk'), {
+    type:'bar',data:{labels:['1','2','3','4','5','6','7','8','9','10'],
+      datasets:[{label:'A 原调度 / Original per s',data:[43.467, 43.733, 43.467, 38.6, 48.733, 52.6, 55.333, 47.467, 65.667, 62.667],backgroundColor:'#60a5fa'},
+        {label:'B 自适应 / Adaptive per s',data:[73.133, 54.933, 49.133, 56.0, 49.4, 66.8, 60.333, 62.0, 66.333, 70.133],backgroundColor:'#2dd4bf'}]},
+    options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}}}
+  });
+
+  new Chart(document.getElementById('phase65hk'), {
+    type:'bar',data:{labels:['A · R1','B · R2','B · R3','A · R4'],
+      datasets:[{label:'唯一产出 / Unique per second',data:[53.836, 61.892, 60.369, 75.693],
+        backgroundColor:['#60a5fa','#2dd4bf','#2dd4bf','#60a5fa']}]},
+    options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}}}
+  });
+
+  new Chart(document.getElementById('phase64hk'), {
+    type:'bar',data:{labels:['A · R1','B · R2','B · R3','A · R4'],
+      datasets:[{label:'唯一产出 / Unique per second',data:[49.225, 46.173, 42.947, 63.776],
+        backgroundColor:['#60a5fa','#2dd4bf','#2dd4bf','#60a5fa']}]},
+    options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}}}
+  });
+
+  new Chart(document.getElementById('phase63hk'), {
+    type:'bar',data:{labels:['入组 / Assigned','拒绝 / Denied','定时查询 / Timed','定时 TCP / TCP','定时成功 / Verified'], datasets:[{"label": "R1", "data": [19, 16, 0, 0, 0], "backgroundColor": "#2dd4bf"}, {"label": "R2", "data": [28, 21, 0, 0, 0], "backgroundColor": "#60a5fa"}, {"label": "R3", "data": [5, 0, 5, 0, 0], "backgroundColor": "#fbbf24"}, {"label": "R4", "data": [11, 0, 7, 1, 0], "backgroundColor": "#c084fc"}]},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,scales:{x:{beginAtZero:true,ticks:{precision:0}}}}
+  });
+
+  new Chart(document.getElementById('phase62LookupChart'), {
+    type:'bar', data:{labels:["额外查询 / Lookups", "收到回复 / Replies", "可用 Peer / Usable", "未尝试 / Untried", "TCP", "校验成功 / Verified"], datasets:[{label:'次数 / Count', data:[1267, 1247, 784, 342, 330, 17], backgroundColor:'#2dd4bf'}]},
+    options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,
+      scales:{x:{beginAtZero:true,ticks:{precision:0}}},plugins:{legend:{display:false}}}
+  });
+
+  const recoveryArms = [
+    {label:'实验组 / Treatment', color:'#2dd4bf', recovered:[0,0,8,14,19,20], followed:[1,0,94,210,297,355]},
+    {label:'对照组 / Control', color:'#fbbf24', recovered:[0,0,0,0,0,0], followed:[1,1,95,211,298,357]}
+  ];
+  new Chart(document.getElementById('phase61RecoveryRate'), {
+    type: 'line',
+    data: {labels:['0–4h','4–8h','8–12h','12–16h','16–20h','20–24h'],
+      datasets: recoveryArms.map(a => ({label:a.label, borderColor:a.color, backgroundColor:a.color,
+        data:a.followed.map((n,i) => n ? 100*a.recovered[i]/n : null), pointRadius:4}))},
+    options: {responsive:true, maintainAspectRatio:false, interaction:{mode:'index',intersect:false},
+      scales:{y:{beginAtZero:true, ticks:{callback:v=>v+'%'}}},
+      plugins:{tooltip:{callbacks:{label:ctx=>{
+        const a=recoveryArms[ctx.datasetIndex], i=ctx.dataIndex;
+        return a.label+' '+a.recovered[i]+'/'+a.followed[i]+' ('+ctx.parsed.y.toFixed(2)+'%)';
+      }}}}}
+  });
+
   new Chart(document.getElementById('indexMilestoneChart'), {
     type: 'line',
     data: {
-      labels: ['2.16 original','5.74 send_hash/concurrency','6.18 sample sem/dedup','13.44 full concurrency','17.00 concurrency 850','17.45 peer filter','19.61 cache/NODES_K320','23.87 metadata retry','28.13 UDP rcvbuf 8MB','31.25 NODES_K640','32.95 120s run','43.14 Phase 2 120s','46.66 Phase 2 30m','54.92 Phase 2.5 30m','50.91 Phase 2.5 4h','55.31 Phase 3 Step 1 4h','117.95 Phase 4 30m'],
-      datasets: [{ label: 'torrents/s', data: [2.16,5.74,6.18,13.44,17.00,17.45,19.61,23.87,28.13,31.25,32.95,43.14,46.66,54.92,50.91,55.31,117.95], borderColor: '#38bdf8', backgroundColor: 'rgba(56,189,248,0.18)', pointBackgroundColor: '#38bdf8', pointRadius: 4, tension: 0.25, fill: false }]
+      labels: ['Original', 'v0.2.x Opt', 'b57dc31 / v0.2.12', 'Phase 1b-v2', 'Phase 2', 'Phase 2.5', 'Phase 3 Step 1', 'Phase 4', 'Phase 4.1', 'Phase 4.2', 'Phase 4.2b', 'Phase 4.3', 'Phase 6', 'Phase 6.1', 'Phase 6.2'],
+      datasets: [
+        {
+          label: '30min (1800s)',
+          data: [null, null, 22.12, 23.90, 46.66, 54.92, null, 117.95, 122.17, 124.82, 118.96, 121.53, null, 117.84, 116.73],
+          borderColor: '#38bdf8',
+          backgroundColor: 'rgba(56,189,248,0.18)',
+          pointBackgroundColor: '#38bdf8',
+          pointRadius: 4,
+          borderWidth: 2.5,
+          spanGaps: true,
+          tension: 0.2,
+          fill: false
+        },
+        {
+          label: '4h (14400s)',
+          data: [null, null, 12.83, null, 39.35, 50.91, 55.31, 66.66, 95.73, 90.69, 98.36, 99.51, null, null, null],
+          borderColor: '#f59e0b',
+          backgroundColor: 'rgba(245,158,11,0.18)',
+          pointBackgroundColor: '#f59e0b',
+          pointRadius: 4,
+          borderWidth: 2.5,
+          spanGaps: true,
+          tension: 0.2,
+          fill: false
+        },
+        {
+          label: '120s (short run)',
+          data: [2.16, 32.95, null, 37.57, 42.61, 50.06, 49.89, 101.42, 112.46, 104.66, 103.81, 104.44, 106.25, 87.54, 100.68],
+          borderColor: '#34d399',
+          backgroundColor: 'rgba(52,211,153,0.15)',
+          pointBackgroundColor: '#34d399',
+          pointRadius: 3.5,
+          borderWidth: 2,
+          borderDash: [5, 4],
+          spanGaps: true,
+          tension: 0.2,
+          fill: false
+        }
+      ]
     },
     options: {
       responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { labels: { color: text } }, tooltip: { callbacks: { label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; } } } },
-      scales: { x: { ticks: { color: text, maxRotation: 45 }, grid: { color: grid } }, y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } } }
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { labels: { color: text } }, tooltip: { callbacks: { label: function (ctx) { return ctx.parsed.y === null ? null : ctx.dataset.label + ': ' + ctx.parsed.y.toFixed(2) + ' torrents/s'; } } } },
+      scales: { x: { ticks: { color: text, maxRotation: 35 }, grid: { color: grid } }, y: { beginAtZero: true, title: { display: true, text: 'torrents/s', color: text }, ticks: { color: text }, grid: { color: grid } } }
     }
   });
 
@@ -112,11 +244,19 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
   (async function () {
     try {
-      const [p2, p25, s1] = await Promise.all([
+      const [p2, p25, s1, p4, p41, p42b, p43] = await Promise.all([
         fetchJson('./data/phase2-4h.json'),
         fetchJson('./data/phase25-4h.json'),
-        fetchJson('./data/step1-v6-4h.json')
+        fetchJson('./data/step1-v6-4h.json'),
+        fetchJson('./data/phase4-4h.json'),
+        fetchJson('./data/phase41-4h.json'),
+        fetchJson('./data/phase42b-4h.json'),
+        fetchJson('./data/phase43-4h.json')
       ]);
+      const p43Samples = p43.samples || [];
+      const p42bSamples = p42b.samples || [];
+      const p41Samples = p41.samples || [];
+      const p4Samples = p4.samples || [];
       const s1Samples = s1.samples || [];
       const p25Samples = p25.samples || [];
       const p2Samples = p2.samples || [];
@@ -125,22 +265,62 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
         data: {
           datasets: [
             {
-              label: 'Phase 3 Step 1 IPv6+gp2s (avg 55.31/s, 15m MA)',
-              data: movingAverage(s1Samples, 900),
-              borderColor: '#34d399',
-              backgroundColor: 'rgba(52,211,153,0.15)',
-              borderWidth: 2.5,
+              label: 'Phase 4.3 passive get_peers+Stage G (avg 99.51/s, 15m MA)',
+              data: movingAverage(p43Samples, 900),
+              borderColor: '#f59e0b',
+              backgroundColor: 'rgba(245,158,11,0.16)',
+              borderWidth: 3,
               pointRadius: 0,
               tension: 0.2,
               fill: false
             },
             {
-              label: 'Phase 3 Step 1 (1m raw)',
-              data: s1Samples.map(function (s) { return { x: +(s.elapsed_s / 3600).toFixed(4), y: s.interval_torrents_per_sec }; }),
-              borderColor: 'rgba(52,211,153,0.28)',
+              label: 'Phase 4.3 (1m raw)',
+              data: p43Samples.map(function (s) { return { x: +(s.elapsed_s / 3600).toFixed(4), y: s.interval_torrents_per_sec }; }),
+              borderColor: 'rgba(245,158,11,0.22)',
               borderWidth: 1,
               pointRadius: 0,
               tension: 0,
+              fill: false
+            },
+            {
+              label: 'Phase 4.2b 100ms+15m cooldown (avg 98.36/s, 15m MA)',
+              data: movingAverage(p42bSamples, 900),
+              borderColor: '#22d3ee',
+              backgroundColor: 'rgba(34,211,238,0.16)',
+              borderWidth: 2.2,
+              pointRadius: 0,
+              tension: 0.2,
+              fill: false
+            },
+            {
+              label: 'Phase 4.1 anti-decay (avg 95.73/s, 15m MA)',
+              data: movingAverage(p41Samples, 900),
+              borderColor: '#a78bfa',
+              backgroundColor: 'rgba(167,139,250,0.16)',
+              borderWidth: 2.2,
+              pointRadius: 0,
+              tension: 0.2,
+              fill: false
+            },
+            {
+              label: 'Phase 4 4-layer control (avg 66.66/s, 15m MA)',
+              data: movingAverage(p4Samples, 900),
+              borderColor: '#f472b6',
+              backgroundColor: 'rgba(244,114,182,0.16)',
+              borderWidth: 2.2,
+              pointRadius: 0,
+              tension: 0.2,
+              fill: false
+            },
+            {
+              label: 'Phase 3 Step 1 IPv6+gp2s (avg 55.31/s, 15m MA)',
+              data: movingAverage(s1Samples, 900),
+              borderColor: '#34d399',
+              backgroundColor: 'rgba(52,211,153,0.15)',
+              borderWidth: 2,
+              pointRadius: 0,
+              tension: 0.2,
               fill: false
             },
             {
@@ -191,16 +371,86 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
   (async function () {
     try {
-      const [p2_24h, base24h] = await Promise.all([
+      const runs = await fetchJson('./data/yield-24h.json');
+      const rows = runs.phase6.snapshots;
+      function rates(key) {
+        return rows.map(function (row, i) {
+          const prev = rows[i - 1];
+          const count = row[key] - (prev ? prev[key] : 0);
+          const elapsed = row.elapsed_s - (prev ? prev.elapsed_s : 0);
+          return Math.round(100 * count / elapsed) / 100;
+        });
+      }
+      new Chart(document.getElementById('indexYieldChart'), {
+        type: 'line',
+        data: {
+          labels: rows.map(row => 'h' + row.hour),
+          datasets: [
+            {label: '新增种子 / Unique per second', data: rates('unique_torrents'), borderColor: '#34d399'},
+            {label: '完成任务 / Completions per second', data: rates('metadata_processed'), borderColor: '#38bdf8'}
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+    } catch (err) {
+      console.error('Yield chart load failed', err);
+    }
+  })();
+
+  (async function () {
+    try {
+      const [phase6, p43_24h, p2_24h, base24h] = await Promise.all([
+        fetchJson('./data/phase6.json'),
+        fetchJson('./data/phase43-24h.json'),
         fetchJson('./data/phase2-24h.json'),
         fetchJson('./data/long24h.json')
       ]);
       const labels = Array.from({ length: 24 }, function (_, i) { return 'h' + String(i).padStart(2, '0'); });
+      const hours = phase6.runs['24h'].hourly;
+      new Chart(document.getElementById('indexRecoveryChart'), {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: '累计候选 / Cumulative blocked hashes',
+            data: hours.map(h => h.cumulative.recovery_blocked),
+            borderColor: '#e879f9',
+            pointRadius: 3
+          }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+        }
+      });
       new Chart(document.getElementById('indexLong24hChart'), {
         type: 'line',
         data: {
           labels: labels,
           datasets: [
+            {
+              label: 'Phase 6 24h (avg 31.42/s, 2.71M unique)',
+              data: hours.map(h => h.rate),
+              borderColor: '#e879f9',
+              borderWidth: 2.5,
+              pointRadius: 3,
+              fill: false
+            },
+            {
+              label: 'Phase 4.3 24h (avg 31.17/s, 2.69M unique)',
+              data: (p43_24h.hourly || []).map(function (h) { return h.rate; }),
+              borderColor: '#34d399',
+              backgroundColor: 'rgba(52,211,153,0.16)',
+              pointBackgroundColor: '#34d399',
+              pointRadius: 3.5,
+              borderWidth: 2.8,
+              tension: 0.2,
+              fill: false
+            },
             {
               label: 'Phase 2 24h (avg 19.75/s, 1.71M unique)',
               data: hourlyRates(p2_24h.samples || [], 24),
@@ -208,7 +458,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
               backgroundColor: 'rgba(56,189,248,0.16)',
               pointBackgroundColor: '#38bdf8',
               pointRadius: 3,
-              borderWidth: 2.5,
+              borderWidth: 2.2,
               tension: 0.2,
               fill: false
             },

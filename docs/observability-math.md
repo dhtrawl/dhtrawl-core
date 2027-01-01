@@ -124,3 +124,31 @@ bench 窗口读取 `node_observation.individual_nodes`，HTTP 读取 `observatio
 单节点选样每次派发增加带盐 hash 与有界有序表查找，RPC 终结及处理完成/取消各一次锁内聚合更新；该样本的每 hash 增量仅在请求局部累计。活跃表至多 256 个节点，额外保存最多 4096 条淘汰快照和 4096 条近期事件，与运行时长无关。快照复制及 JSON 序列化受上述上限约束，输出体积增加。32 个兼容固定桶保留；每个 sample hash 增加一次短临界区哈希查表，缓存占用固定 65536 槽而不会随 12h 时长增长，业务请求携带一个 generation。JSONL 每个窗口增加一次 JSON 序列化、写入和 flush，窗口序列不在内存中累积；bench 原有 unique hash 集合仍随 unique 数增长。迁移分支的实际 CPU、RSS、吞吐开销待验证。
 
 本轮修改源码和文档并进行 `git diff --check` 与离线 `cargo check --locked --offline --tests`（仅类型检查），新增单元测试代码涵盖阶段分族守恒、直方图窗口差值及 reset、BEP-51 解析与 interval 0/缺失、缓存覆盖/代数/重复/轮换/跨窗、timeout/cancel、队列容量、fresh/revisit 独立对账及窗口缺失/reset、JSONL 完整行恢复及写入/flush 错误。移植的单节点测试代码覆盖 rank 冲突、bottom-k 留存、canonical 地址族、跨窗原始 interval/收益、取消、窗内淘汰和迟到事件、有界环形队列溢出、reset。未运行任何测试、DHT、仿真或 benchmark；运行正确性与性能开销待验证 / pending validation。
+
+## 抓取量诊断与恢复探针
+
+已有两轮长测没有记录去重时的完整状态。新版沿用默认关闭的 `--observe-recovery`。只在指定空闲测试机上用新输出目录采集，命令见[配置](./deployment.md)。将完整的 `24h.jsonl` 放到分析机后，在仓库根目录离线执行。
+
+```bash
+python3 scripts/observe_yield.py 24h.jsonl --reference docs/data/yield-24h.json > yield.json
+python3 scripts/observe_yield.py 24h.jsonl --interval-secs 14400 > yield-4h.json
+python3 -B scripts/test_observe_yield.py
+```
+
+脚本逐行读取一个进程的窗口文件，使用实际时间和最接近分段边界的累计值做差。查看 `warnings`、全程 `total` 和各段 `windows`。旧版缺少详细探针时 `sampled` 为 null。分母为零时比例也为 null。计数回退或不完整 JSON 行会报错。对提前结束的完整行文件标记 `incomplete_run`。仅对完整 24 小时、每个整点附近都有报告的记录使用 `--reference`，输出 `phase43_wape` 小数比例。它固定 Phase 4.3 系数，用已知任务完成量回放每小时产量，不能估计策略净收益。
+
+### 指标与分母
+
+每个进程按 Hash 一致抽样约 1/1024。以下原始计数均在 `crawl_stats` 下，带 `recovery_` 前缀。
+
+| 计数 | 单位与用途 |
+|---|---|
+| `queries_after_success / queries` | 已成功后启动的 get_peers 调用占比，含失败调用。一个 Hash 可贡献多次。 |
+| `skips_*` | 每次抽中的去重跳过只分一类，优先级为已成功、元数据处理活跃、状态未知、未满 300 秒、端点历史截断、至少一个未试端点、全部端点已试。排队等待的任务不算活跃。 |
+| `untried_values + untried_announce` | 首败至少 300 秒后、尚未成功且无活跃处理的 Hash，按首次出现未试端点的受阻事件来源计入。后续出现其他来源不重复计。 |
+| `untried_followed_success / untried_followed` | 从首次符合条件起完整观察 30 分钟的 Hash 中，在这 30 分钟内自然成功的比例。分段按随访到期归属，分母不含随访不足的样本。 |
+| `history_overflow`、`overflow_events` | 任一非零即存在容量截断。不可据此对总体外推。 |
+
+`total.sampled.short_follow_up` 是未满 30 分钟的候选数。候选历史最多保留 32,768 个 Hash，每个记录最多 16 个实际调用 requester 的不同规范化 IP 与端口组合。第 17 个不同端点起，该 Hash 后续符合条件的事件归为 `skips_truncated`。地址只在进程内保存。未试端点可能已离线，甚至从未发出过成功的 TCP 连接。查询响应已过滤失败地址，宣告只经过入口校验。探针增加采样、内存与快照扫描开销，实际影响待验证。
+
+先比较已成功后查询占比与未试端点候选数量，选择下一项单变量对照。即使某个候选在随后 30 分钟没有成功，也不能认定额外尝试必然成功。只用独立配对长测的全局去重产量判断是否保留优化。

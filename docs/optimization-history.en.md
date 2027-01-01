@@ -4,6 +4,146 @@
 
 This document records the 11 optimization milestones of the `bitmagnet-rs` DHT crawler, ineffective/rollback directions, and benchmark/observation script usage. See [benchmark.en.md](./benchmark.en.md) for test conditions, standard commands, and full results.
 
+## Phase 6.6 · How long to test dual-stack scheduling?
+
+[Design, duration and pair counts](family-switchback.en.md) · [HK 660s](https://dhtrawl.github.io/page/#phase66hk-660)
+
+On the original HK test host only the sampling weights switched. Peer order stayed fixed. Two 120 s checks are separate. The 660 s run began with a 60 s warm-up and randomized AB or BA each minute. Across ten pairs, using the last 15 s per block, original A delivered **50.17/s** and adaptive B **60.82/s**. Difference **+21.22%**, exact two-sided randomization p = 0.00195.
+
+B led in all ten pairs. Dropping the first 10 or 20 seconds per block gave +15.88% and +18.97%. Including every second after warm-up, A and B had 300 seconds each, with 15,285 and 17,148 distinct results (+12.19%). Settling affects the magnitude of the gain. This passes the screening threshold. An independent replication uses the same 60 s warm-up, 29 randomized pairs and the last 15 s per block with a single two-sided test. It excludes screening data. A single-policy regression test is still needed.
+
+The SD of minute-pair differences was 8.83/s. Assuming independent stationary pairs, two-sided 5% significance and 80% power, the normal approximation suggests **99, 26, 12 minutes** for 5%, 10%, 15% relative effects respectively, including one warm-up. These are planning values only.
+
+Total equals unique within each run. CPU shows mean and window peak, RSS final and peak. Each full run includes both policies. Its overall rate describes that mixed run only.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| 120-r1 | 6,515 / 6,515 | 54.19 | 79.84 / 84.50 | 198.06 / 199.11 | 2,098 / 776 | 4,104 | 69,279 / 4,712 | 120,871 | 0 / 0 |
+| 120-r2 | 5,729 / 5,729 | 47.57 | 78.75 / 83.80 | 190.45 / 190.47 | 2,048 / 926 | 4,079 | 63,405 / 3,333 | 105,671 | 0 / 0 |
+| 660 | 35,781 / 35,781 | 54.20 | 82.31 / 90.10 | 198.71 / 199.50 | 2,048 / 798 | 24,193 | 362,579 / 39,591 | 617,153 | 0 / 0 |
+
+| Run | Pairs | A / B per s | Main change | Skip 10 / 20 s | IPv6 share A / B |
+|---|---|---|---|---|---|
+| 120-r1 | 1 | 61.20 / 69.40 | +13.40% | +17.21% / +3.92% | 82.98% / 97.18% |
+| 120-r2 | 1 | 54.80 / 43.07 | -21.41% | -25.13% / -13.32% | 48.65% / 43.10% |
+| 660 | 10 | 50.17 / 60.82 | +21.22% | +15.88% / +18.97% | 29.65% / 55.49% |
+
+`--family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/{120-r1,120-r2,660}.{summary.json,jsonl}`
+
+## Phase 6.5 · Online ranking and dual-stack scheduling under a fixed cap
+
+[Proof, protocols, papers and reproduction](adaptive-peers.en.md) · [HK ABBA](https://dhtrawl.github.io/page/#phase65hk-120-r2)
+
+Both B runs together yielded 24,184 complete 20 s pairs. Scored ordering succeeded 6,207 times and original ordering succeeded 6,141 times. 4,425 pairs succeeded only with scoring and 4,359 only with original ordering. Paired difference **+0.27 percentage points**, two-sided exact p = 0.48798. Assuming independent pairs, the approximate 95% interval is [-0.49, +1.03] percentage points.
+
+Pooled unique rates were 64.76/s in baseline A and 61.13/s in experiment B (-5.61%). The equal-weight ABBA contrast was -3.63/s. Unique results per CPU second changed from 75.04 to 70.51.
+
+Both arms in B share the adaptive scheduler. Only treatment reorders and replaces. The paired contrast measures first-job success. Replacement wins include short follow-up and do not measure net gains. Network conditions affect the host comparison. The baselines differed by 21.86/s and observed host throughput did not improve. The ranking interval spans zero. Keep this opt-in and hold longer runs. Next, switch only the dual-stack scheduler while retaining original ordering and compare verified throughput and CPU cost across repeated blocks on the same host.
+
+Each run deduplicates independently. Total output equals the unique count. CPU shows mean and window peak. RSS shows final and peak values.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---|---|---|---|---|---|---|---|
+| R1 · A | 6,476 / 6,476 | 53.84 | 85.96 / 87.15 | 196.06 / 201.66 | 2,108 / 978 | 4,592 | 72,234 / 2,920 | 116,097 |
+| R2 · B | 7,447 / 7,447 | 61.89 | 87.16 / 91.25 | 199.60 / 199.60 | 2,095 / 587 | 4,080 | 71,867 / 5,409 | 129,673 |
+| R3 · B | 7,264 / 7,264 | 60.37 | 86.25 / 90.36 | 202.84 / 202.84 | 2,097 / 766 | 4,047 | 68,160 / 6,107 | 117,317 |
+| R4 · A | 9,104 / 9,104 | 75.69 | 86.65 / 89.22 | 197.98 / 199.65 | 2,078 / 724 | 4,234 | 71,311 / 8,061 | 120,623 |
+
+| Run | Assigned T/C | T TCP/cap | C TCP/cap | Pairs | T only/C only | Delta pp | Tail wins/picks | Late wins/picks |
+|---|---|---|---|---|---|---|---|---|
+| R2 · B | 14373 / 14371 | 34,841 / 36,737 | 35,033 / 36,519 | 12,280 | 2,266 / 2,261 | +0.04 | 17 / 57 | 1 / 9 |
+| R3 · B | 14576 / 14576 | 35,763 / 37,517 | 35,805 / 37,556 | 11,904 | 2,159 / 2,098 | +0.51 | 22 / 64 | 6 / 27 |
+
+Same binary. A uses the original path. B adds `--adaptive-peer-trial` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase65hk-6a8ebbb-20270101/120-r{1,2,3,4}.{summary.json,jsonl}`
+
+## Phase 6.4 · Merge duplicate replies during a live job
+
+[Proof, protocols, papers and reproduction](peer-merge.en.md) · [HK ABBA](https://dhtrawl.github.io/page/#phase64hk-120-r2)
+
+The two trial runs contributed 466 complete randomized pairs. Within 30 s, 18 pairs succeeded only in treatment and 0 only in control. Paired difference **+3.86 percentage points**, exact two-sided p = 7.6294e-06. Across all 593 supplemental attempts there were 22 verified successes, including incomplete follow-up.
+
+Pooled unique rates were 56.50/s in baseline A and 44.56/s in experiment B (-21.13%). The equal-weight ABBA contrast was -11.94/s. Unique results per CPU second changed from 72.17 to 56.13.
+
+B exposes roughly half the eligible jobs to rescue. The paired estimate measures local recovery. Concurrency and live network conditions can affect host throughput. Two baseline runs cannot establish daily net gain or global optimality.
+
+**Hold longer tests.** The B runs produced 2,869 fewer results than the A runs. By winning endpoint, IPv6 successes changed from 9,583 to 5,280 (−4,303), while IPv4 changed from 4,013 to 5,447 (+1,434). IPv6 successes ranged from 1,906 to 6,241 per run. This accounting describes the mix. Four runs cannot isolate the causal effects of the network and the algorithm. Both groups recorded zero hash queue drops and UDP receive buffer errors. The feature remains off by default on its experimental branch. No 30-minute acceptance run was started.
+
+Each run deduplicates independently. Total output equals the unique count. CPU shows mean and window peak. RSS shows final and peak values.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---|---|---|---|---|---|---|---|
+| R1 · A | 5,923 / 5,923 | 49.23 | 73.29 / 77.20 | 188.62 / 188.71 | 2,064 / 1,006 | 3,492 | 57,869 / 3,014 | 95,129 |
+| R2 · B | 5,555 / 5,555 | 46.17 | 78.87 / 81.42 | 192.43 / 192.43 | 2,077 / 937 | 3,684 | 59,265 / 3,006 | 106,160 |
+| R3 · B | 5,172 / 5,172 | 42.95 | 79.90 / 83.42 | 185.72 / 193.39 | 2,048 / 1,018 | 3,970 | 61,136 / 2,547 | 100,375 |
+| R4 · A | 7,673 / 7,673 | 63.78 | 83.28 / 84.64 | 194.77 / 195.42 | 2,059 / 1,099 | 3,694 | 63,744 / 4,688 | 109,426 |
+
+| Run | Live replies | Fresh on failure | Capped | Assigned T / C | Denied | TCP / verified | Pairs | T only / C only |
+|---|---|---|---|---|---|---|---|---|
+| R2 · B | 1,394 | 668 | 97 | 285 / 286 | 4 | 281 / 18 | 220 | 15 / 0 |
+| R3 · B | 1,591 | 761 | 86 | 338 / 337 | 26 | 312 / 4 | 246 | 3 / 0 |
+
+Same binary. A uses the original path. B adds `--peer-merge-trial` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase64hk-23b2548-20270101/120-r{1,2,3,4}.{summary.json,jsonl}`
+
+## Phase 6.3 · HK accelerated checks
+
+Randomization occurs at the first failed metadata job for sampled hashes with a known source node and a recorded TCP attempt. Both arms may query once on a later eligible sample. Treatment adds timed checks even without a new signal. Each check can contact one untried peer. Success stops recovery.
+
+The original test host used a 10 s cooldown, probes at 20 and 40 s, and 60 s follow-up. Standard timings are 5, 10, 20 and 30 minutes. These checks exercise the workflow on a different host. Daily net gain remains pending validation.
+
+Totals equal unique counts. The metadata_success counter advances before delivery and may exceed output at the cutoff. CPU shows mean and window peak. RSS shows final and peak values.
+
+R1 and R2 used the default frontier capacity of 4096. All 37 budget denials occurred before lookup, leaving zero extra queries. R3 and R4 used a capacity of 2 with the same resource guards to isolate scheduling behavior. `--frontier-queue-cap 2`
+
+12 timed queries received 12 replies. One reply contained an untried peer. The subsequent TCP attempt yielded no verified metadata. This sample only verifies scheduling. **Lesson** · Check budget availability, useful replies and verified output separately before expanding retries. The reduced frontier is a diagnostic setting only.
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---|---|---|---|---|---|---|---|
+| R1 | 6,980 / 6,980 | 57.86 | 86.11 / 87.07 | 182.67 / 194.60 | 2,109 / 876 | 4,588 | 75,979 / 5,117 | 135,140 |
+| R2 | 7,175 / 7,199 | 59.12 | 85.93 / 90.48 | 200.76 / 200.76 | 2,084 / 725 | 4,744 | 76,440 / 5,959 | 137,030 |
+| R3 | 1,357 / 1,357 | 11.28 | 34.82 / 38.17 | 140.23 / 140.23 | 2,048 / 711 | 1,058 | 14,123 / 481 | 28,503 |
+| R4 | 1,410 / 1,410 | 11.72 | 40.62 / 44.33 | 148.30 / 148.30 | 2,071 / 636 | 1,128 | 15,389 / 499 | 30,415 |
+
+| Run | Assigned T / C | Treatment success / followed | Control success / followed | Denied | Timed lookups | Timed TCP | Timed verified | Before reactive attempt |
+|---|---|---|---|---|---|---|---|---|
+| R1 | 9 / 10 | 0 / 6 | 0 / 6 | 16 | 0 | 0 | 0 | 0 |
+| R2 | 14 / 14 | 0 / 8 | 0 / 8 | 21 | 0 | 0 | 0 | 0 |
+| R3 | 3 / 2 | 0 / 1 | 0 / 1 | 0 | 5 | 0 | 0 | 0 |
+| R4 | 6 / 5 | 0 / 3 | 0 / 3 | 0 | 7 | 1 | 0 | 0 |
+
+Raw files · `/var/tmp/phase63hk-f7fe0d2-20270101/120-r{1,2,3,4}.{summary.json,jsonl}` · `--scheduled-recovery-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · [HK timing patch](data/phase63-hk-smoke.patch) · [R1](https://dhtrawl.github.io/page/#phase63hk-120-r1) · [R2](https://dhtrawl.github.io/page/#phase63hk-120-r2) · [R3](https://dhtrawl.github.io/page/#phase63hk-120-r3) · [R4](https://dhtrawl.github.io/page/#phase63hk-120-r4)
+
+## Recovery experiments
+
+[Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-5h) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
+
+In the 660-second run the budget blocked all five treatment assignments. Phase 6.2 averaged 116.73/s over 30 minutes, above the 22.12/s regression threshold and 0.94% below the single Phase 6.1 run of equal duration. Of 23 assignments per arm, 22 treatment attempts were denied by the budget. The sole extra lookup received a reply with no usable peer. Neither run had extra TCP connections or complete 30-minute follow-up. Recovery rates are pending validation.
+
+**Phase 6.2 · 5 hours**　Treatment and control received 2,370 and 2,369 hashes. Recovery among hashes with full 30-minute follow-up was 14/2223 (0.63%) and 0/2222 (0.00%), respectively. The 1,115 budget denials retained their original assignments. Of 1,267 extra lookups, 1,247 received replies, 784 returned usable peers and 342 included an untried peer. The 330 extra TCP attempts yielded 17 verified results regardless of follow-up.
+
+Using cumulative snapshots nearest the hour boundaries, Phase 6.2 yielded 36.53 unique torrents/s in hour five versus 53.35/s in the same interval of the Phase 6.1 day run. New hashes/s were 329.11 versus 495.19. Metadata tasks completed per second were 229.43 versus 326.40, with unique yields of 15.92% versus 16.34%. A single cross-day comparison cannot establish causation.
+
+Phase 6 Detail observed 1,876 sampled hashes with an untried peer after failure. Of those, 1,766 completed 30 minutes of follow-up with zero successes.
+
+Phase 6.1 randomized hashes at metadata deduplication by source and runtime block. Among hashes with complete 30-minute follow-up, treatment recovered 61/957 (6.37%) and control recovered 0/963. Of the 1,008 / 1,012 assignments, 51 / 49 lacked full follow-up. The 95 budget denials retained their original assignments. The 913 extra TCP attempts yielded 63 verified results regardless of follow-up. Cross-day throughput differences cannot establish a causal gain.
+
+Phase 6.2 randomizes at sample deduplication, retaining 1/1024 sampling and a 300-second cooldown. Treatment queries the sample source once and tries at most one untried peer. Control follows the ordinary path. Eligibility differs between trials, so compare 30-minute recovery within each run. Full-day impact is pending validation.
+
+| Phase · run | Total = unique = metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 6 Detail · 24h | 2,684,171 | 31.07 | 39.16 / 95.16 | 427.48 / 465.77 | 2,051 / 1,262 | 29,689,870 | 32,160,686 / 495,875,702 | 98,520,628 |
+| 6.1 · 120-r1 | 10,340 | 86.03 | 93.43 / 94.91 | 235.28 / 238.40 | 2,071 / 1,118 | 9,788 | 137,032 / 10,220 | 232,708 |
+| 6.1 · 120-r2 | 10,702 | 89.05 | 90.86 / 94.80 | 222.72 / 239.97 | 2,056 / 657 | 10,150 | 140,834 / 9,407 | 254,183 |
+| 6.1 · 660 | 73,025 | 110.62 | 88.09 / 96.76 | 257.19 / 270.99 | 2,052 / 1,298 | 71,128 | 849,948 / 159,249 | 1,519,231 |
+| 6.1 · 1800 | 212,131 | 117.84 | 86.70 / 96.37 | 292.52 / 303.61 | 2,048 / 1,362 | 203,618 | 2,259,570 / 604,738 | 3,962,994 |
+| 6.1 · 24h | 2,693,832 | 31.18 | 40.14 / 93.96 | 433.13 / 473.57 | 2,048 / 1,282 | 29,519,950 | 32,872,089 / 493,021,185 | 103,102,562 |
+| 6.2 · 120-r1 | 11,955 | 99.52 | 84.08 / 90.55 | 223.71 / 235.88 | 2,048 / 831 | 11,882 | 160,465 / 13,718 | 264,468 |
+| 6.2 · 120-r2 | 12,232 | 101.84 | 81.22 / 87.86 | 240.86 / 240.86 | 2,062 / 737 | 11,722 | 163,717 / 13,162 | 272,219 |
+| 6.2 · 660 | 75,482 | 114.35 | 86.40 / 94.23 | 260.44 / 263.08 | 2,065 / 1,207 | 71,278 | 847,163 / 153,802 | 1,496,382 |
+| 6.2 · 1800 | 210,139 | 116.73 | 86.87 / 94.40 | 294.51 / 294.51 | 2,048 / 1,211 | 201,038 | 2,189,907 / 571,888 | 3,926,529 |
+| 6.2 · 5h | 1,456,868 | 80.94 | 60.00 / 95.34 | 359.89 / 364.68 | 2,048 / 1,185 | 4,806,871 | 12,604,935 / 72,855,458 | 28,079,692 |
+
+[Conditions and raw file locations](./benchmark.en.md)
+
 ## Optimization milestones
 
 Real public-DHT results on the same remote host (`scaling_factor=10`):
@@ -101,11 +241,16 @@ See [benchmark.en.md](./benchmark.en.md) for full hourly data, the 5-minute curv
     '54.92 Phase 2.5 30min',
     '50.91 Phase 2.5 4h',
     '55.31 Phase 3 Step 1 4h (IPv6+gp2s)',
-    '117.95 Phase 4 30min (4-layer control+balance)'
+    '117.95 Phase 4 30min (4-layer control+balance)',
+    '66.66 Phase 4 4h (959k unique)',
+    '122.17 Phase 4.1 30min (200k revisit+Kanban)',
+    '95.73 Phase 4.1 4h (1.38M unique)',
+    '124.82 Phase 4.2 30min (100ms pacing+Lmax1000)',
+    '98.36 Phase 4.2b 4h (1.42M unique)'
       ],
       datasets: [{
         label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95],
+        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31, 117.95, 66.66, 122.17, 95.73, 124.82, 98.36],
         borderColor: '#38bdf8',
         backgroundColor: 'rgba(56,189,248,0.18)',
         pointBackgroundColor: '#38bdf8',
@@ -189,7 +334,73 @@ Implemented the four-layer control model from [roadmap.en.md](./roadmap.en.md) i
 - **P1 (`da34098`)**: Upgraded `SampleFrontier` to a 5s age-gated Drop-Oldest Ring-LIFO with pop-time `visited_ips` marking (eliminating ~4,032-entry bottom stagnation and false Bloom burns; 992k stale evictions over 30m, fresh wait p50/p95 = 24/128ms);
 - **P2 (`774fade`)**: Aligned `requester.semaphore` to 1,600 (eliminating 4× internal contention), bounded/toggleable 800ms `get_peers_scrape`, staggered metadata hedging ($K_0=1\text{–}2 \to K_{\max}=2\text{–}4$, 200ms hedge), queue-aware Bayesian optimal stopping $f_{\max}(q_M)$, and backlog-gated retry;
 - **P3 + P3c (`8b8ada9`, `2c69130`)**: Stratified 32-bucket Ring-LIFO + discounted Bang-per-Buck UCB Bandit (5% exploration floor + `SourceObservations` P4 delayed verified-unique credit assignment) + revisit opportunity-cost gate + `get_peers_workers` scaled to `140*scaling=1400` for full three-stage fluid balance;
-- **Results (remote 1 vCPU / Debian 13, `--allow-ipv6 --get-peers-timeout-ms 2000`)**: 120s ×2 **102.46 / 100.38 torrents/s** (+56%–59% vs 64.26 same-day baseline); **30-minute (1800s) average 117.95 torrents/s (212,319 unique, dup=0, 5.33× `b57dc31` 22.12 regression gate, 2.15× Phase 2.5's 54.92)** with zero decay across all six 5-minute buckets (`114.3→121.6→115.4→119.9→121.9→112.8`), CPU avg 63.18% (window peak 78.44%), RSS 240.0 / peak 273.0 MiB, `backpressure_pause=0`, `hash_queue_dropped=0`, `peer_busy=0`, `sample_ok=55.92%`, `new_ratio=82.81%`, first 2 peer attempts winning 77.5% of metadata (host `udp_rcvbuf_errors_delta=61,035`, ~33.9/s). Raw files on remote host: `/tmp/bench_rm5_full_1800_summary.json`, `/tmp/bench_rm5_full_1800.jsonl`; 4h/24h long runs pending validation.
+- **Results (remote 1 vCPU / Debian 13, `--allow-ipv6 --get-peers-timeout-ms 2000`)**:
+  - **120s ×2**: **102.46 / 100.38 torrents/s** (+56%–59% vs 64.26 same-day baseline);
+  - **30-minute (1800s)**: **117.95 torrents/s** (212,319 unique, dup=0, 5.33× `b57dc31` 22.12 regression gate, 2.15× Phase 2.5's 54.92), flat across all six 5-minute buckets (`114.3→121.6→115.4→119.9→121.9→112.8`), avg CPU 63.18% (window peak 78.44%), peak RSS 273.0 MiB;
+  - **4-hour (14400s)**: **66.66 torrents/s (959,927 unique, dup=0, +20.5% vs Phase 3 Step 1's 55.31, 5.20× v0.2.12)**, hourly `102.76→59.12→54.70→50.77`, last 5m **51.84 torrents/s** (+18.7% vs Phase 3 Step 1's 43.68), avg CPU only **35.24%** (less than half of Phase 3 Step 1's 76.6%, 2.6× unique per CPU-second), peak RSS 312.3 MiB, `backpressure_pause=0`, `hash_queue_dropped=0`, `peer_busy=0`, zero Bloom rotations, Kanban auto-scaling from `100` to `210` in hours 2–4 (first 2 peer attempts winning 79.4% of metadata; host `udp_rcvbuf_errors_delta=99,129`). Compact series: `docs/data/phase4-4h.json`.
+
+### Phase 8 (Phase 4.1 Anti-Decay): Kanban Drop-Rate Guardrail + 200k Value-Aware Revisit Pool + Asymmetric IP Cooldown (`ff64fe2`)
+
+Forensic multiplicative decomposition of the Phase 4 4h run showed roughly half of the Hour 2–4 drop came from physical novelty depletion ($\nu: 82.7\%\to 42.7\%$) while the other half came from avoidable engineering bottlenecks: the `8,192`-slot revisit heap locked up by minute 20 while `visited_ips` banned confirmed-alive BEP-51 IPs for 6–12h (`v4_ok` fell `57.6% → 27.3%`), and Kanban over-braked on single host UDP drops, leaving 70% CPU idle in Hours 2–4. Three targeted fixes were implemented:
+
+- **Kanban drop-rate guardrail & responsiveness (`control.rs`, `crawler.rs`)**: Gate host kernel `udp_rcvbuf_errors` backoff on `>= 25 drops AND > 0.5% drop rate` (keeping immediate backoff on process-local `raw_udp_drops > 0`), relax pre-refill saturation to `50%`, raise `step_up` to `(3*scaling).clamp(12, 40)`, and raise per-tick `max_batch` to `(target/2).clamp(64, 320)`;
+- **200k value-aware dual-heap revisit pool + 60% share cap (`frontier.rs`)**: Expanded `DEFAULT_REVISIT_HEAP_CAP` from `8,192` to **`200,000`** using dual time/score min-heaps (evicting lowest `expected_yield` when full instead of Drop-New) with `revisit_ips` deduplication and a 60% revisit share cap when fresh nodes are queued;
+- **Asymmetric alive/dead IP cooldown (`frontier.rs`, `crawler.rs`)**: Shortened `visited_ips` pop-time cooldown to `45m / 2M` while adding a dedicated `dead_ips` (`6h / 4M`) filter populated on timeouts, KRPC errors, and empty-inventory responses;
+- **Results (remote 1 vCPU / Debian 13, `--allow-ipv6 --get-peers-timeout-ms 2000`, 123/123 unit tests passing)**:
+  - **120s ×2**: **116.17 / 108.74 torrents/s** (13,955 / 13,059 unique, dup=0, **+8.3%–+13.4%** vs Phase 4's `102.46 / 100.38`), CPU `74.98% / 73.21%`, `bp=0`, `raw_drop=0`, `rev_drop=0`;
+  - **30-minute (1800s)**: **122.17 torrents/s (219,920 unique, dup=0, new best 30min baseline, +3.6% vs Phase 4's 117.95, 5.52× `b57dc31` 22.12 regression gate)**, six 5-min buckets `118.8→124.7→122.1→129.0→116.2→121.8`, `v4_ok` steady at `58.3%–61.8%`, `rev_q` growing cleanly to **`117,814 / 200,000`** (`rev_drop=0`), avg CPU 70.52% / peak 87.50%, peak RSS 293.5 MiB, `bp=0`, `hdrop=0`, `peer_busy=0`;
+  - **4-hour (14400s)**: **95.73 torrents/s (1,378,592 unique, dup=0, new best 4h baseline, +43.6% vs Phase 4's 66.66, +73.1% vs Phase 3 Step 1's 55.31, 7.46× v0.2.12)**, hourly `112.09→97.30→96.41→77.11` (Hours 2–3 flattened near 100/s, gaining **+64.6% / +76.3% / +51.9%** over Phase 4), last 5m **64.68 torrents/s**; `rev_pop=918,791` (14.6% share, `rev_drop=46`), `v4_ok` held at `58%–66%` through Hours 1–2, Kanban smoothly climbed `103 → 578` (`λ_S: 178→758/s`), avg CPU only **53.04%** (window peak 83.17%), peak RSS 360.1 MiB, `raw_drop=0`, `hdrop=0`, `peer_busy=0`, `bp=1`. Compact series: `docs/data/phase41-4h.json`.
+
+### Phase 9 (Phase 4.2 Fine Pacing & Higher Ceiling): Kanban `L_max=1000` + `100ms` Pacing + Low-Water `find_node` Refill + 16M `metadata_seen` (`e5774a1`)
+
+Targeted the four remaining engineering bottlenecks surfaced by Hour 4 of Phase 4.1 (`210–240m`): Kanban pinning at `600` while CPU averaged `41.4%`, ~21% slot drain under `250ms` ticks, fresh queue thinning to `1,958` under 20/s `find_node`, and `metadata_seen` (6M) rotating at ~2.5h:
+
+- **Kanban ceiling & step (`control.rs`)**: Raised `max_target` to `(100*scaling).clamp(initial, 1000)` and `step_up` to `(4*scaling).clamp(16, 50)`, preserving all CPU/UDP/queue guardrails;
+- **100ms pacing + tiered `find_node` + 16M `metadata_seen` (`crawler.rs`)**: Shortened frontier sample ticks to `100ms` with smoother per-tick batch `(target/3).clamp(32, 240)`, raised `FRONTIER_LOW_WATER` to `3,000` with tiered `find_node` refill (`48/s <3000`, `96/s <1500`), and aligned `metadata_seen` to `16M / 0.5% FP / 24h`;
+- **Results (remote 1 vCPU / Debian 13, 123/123 unit tests passing)**:
+  - **120s ×2**: **104.90 / 104.41 torrents/s** (12,605 / 12,537 unique, `infS/kb` lifted to 84%–96%, `bp=0`, `raw_drop=0`);
+  - **30-minute (1800s)**: **124.82 torrents/s (224,693 unique, dup=0, new best 30min baseline, +2.2% vs Phase 4.1's 122.17, 5.64× `b57dc31` 22.12 gate)**, six 5m buckets `121.0→127.8→127.1→125.7→122.1→126.2`, `infS/kb` steady at `82.1%–87.4%`, kernel `udp_err` rate down `2.70% → 2.36%` despite +9.1% higher UDP packet volume, avg CPU 75.46% / peak 86.25%, peak RSS 315.2 MiB, `rev_q=132,467/200k` (`rev_drop=0`, `meta_rot=0`, `bp=0`, `hdrop=0`);
+  - **4-hour (14400s, Phase 4.2 `e5774a1` intermediate)**: **90.69 torrents/s (1,305,901 unique, hourly `119.8→110.0→91.2→42.2`)** — led Phase 4.1 by +74k through H2, but `L_max=1000` over-drained alive IPs into 45m `visited_ips` sawtooth starvation (`fq→0`); superseded by Phase 4.2b;
+- **Phase 4.2b fix (`5af6fa3`)**: Shortened alive-IP cooldown `DEFAULT_VISITED_IP_ROTATION` from `45m/2M` to **`15m/1M`** (keeping `dead_ips` at `6h/4M`), capped Kanban at `L_max=800`, and added a `frontier_util >= 25%` scale-up gate;
+  - **120s ×2**: **100.04 / 107.57 torrents/s** (12,018 / 12,917 unique, `sample_ok` 56.8%/58.5%, peak RSS 242.8/248.0 MiB);
+  - **30-minute (1800s)**: **118.96 torrents/s (214,150 unique, 5.38× `22.12` gate, `sample_hashes_new=2,283,516` @ 81.3% novelty)**;
+  - **4-hour (14400s)**: **98.36 torrents/s (1,416,380 unique, dup=0, +2.75% vs Phase 4.1's 95.73, +47.6% vs Phase 4's 66.66, 7.67× v0.2.12)**, hourly `118.23→110.56→92.46→72.51` (eliminated Hour-4 starvation, +71.7% H4 recovery over Phase 4.2), **12.30M** distinct hashes discovered, `rev_q` climbed cleanly to `151,267/200k` (`rev_drop=85`), `meta_rot=0`, `ig_rot=0`, `raw_drop=0`, `hdrop=0`, `peer_busy=0`, avg CPU 60.49% / peak 90.22%, peak RSS 387.1 MiB. Compact series: `docs/data/phase42b-4h.json`.
+
+### Phase 4.3 (`c00cfff`): Passive `get_peers` Harvesting + Stage G Cleanup & Adaptive Timeout + Whale Grace
+
+Targeted the four structural losses exposed by Phase 4.2b's 4-hour forensics (4.56M inbound `get_peers` discarded, 2.89M `metadata_no_peers` wasting Stage M slots, 5.56M retries winning only 2.16%, 3.24M Stage G RPCs timing out at 2s, and 67.9% `0-new` sample draws evicting high-inventory whales in Hours 3–4):
+
+- **Low-water passive `inbound_get_peers` harvesting (`responder.rs` + `crawler.rs`)**: Non-blocking capture of unseen inbound `Q_GET_PEERS` hashes, injected only when both `hash_queue < hash_low/2` and `metadata_queue < metadata_low/2`, routed to the closest KTable node (`n.addr != ev.from`) for zero-Stage-S counter-cyclical supply;
+- **Stage G dead-peer prefilter + immediate depth-1 fallthrough (`crawler.rs`)**: Filter `failed_peers` and deduplicate inside `get_peers_request` before `metadata_seen` / `metadata_tx`, turning all-dead depth-0 replies into immediate depth-1 closer-node lookups;
+- **Stage G adaptive Renewal-Reward timeout (`control.rs` + `crawler.rs`)**: Solve optimal $\tau_{\text{gp}}^* \in [800\text{ms}, 2000\text{ms}]$ online from `get_peers_rtt` histograms;
+- **Stage M retry tightening (`control.rs` + `crawler.rs`)**: Restrict `alt_nodes` retries to `meta_util <= 0.10 && hash_util <= 0.10 && peers_attempted <= 3`;
+- **1-strike whale grace (`control.rs` + `frontier.rs` + `crawler.rs`)**: Track `zero_streak` on `FrontierNode`/`RevisitRecord` and apply conservative Laplace shrinkage `0.5/(m+2)` for confirmed whales (`num >= 200`) on their first `0-new` draw, still gated by `revisit_opportunity_gate`;
+- **Results (remote 1 vCPU / Debian 13, 123/123 unit tests passing)**:
+  - **120s ×2**: **101.36 / 107.51 torrents/s** (12,185 / 12,919 unique, `meta_ok/proc` lifted 13.5% → **18.00% / 18.02%**, `no_peers` down ~25k → 350 / 419, $\tau_{\text{gp}}^*$ converged to 1052ms);
+  - **30-minute (1800s)**: **121.53 torrents/s (218,779 unique, dup=0, +2.16% vs Phase 4.2b's 118.96, 5.49× `b57dc31` 22.12 gate)**, 5m buckets `110.5→124.2→121.2→125.0→124.6→122.8`, `meta_ok/proc` lifted to **18.79%** (+4.51pp), `no_peers` slashed **-98.2%** (373k → 6,681), `retries` cut **-65.4%**, `gp_ok` **+6.7%**, $\tau_{\text{gp}}^* = 1025\text{ms}$;
+  - **4-hour (14400s)**: **99.51 torrents/s (1,433,024 unique, dup=0, current best 4h baseline, +1.17% vs Phase 4.2b's 98.36, +3.95% vs Phase 4.1's 95.73, +49.3% vs Phase 4's 66.66, 7.76× v0.2.12)**, hourly `115.20→108.56→95.17→79.45` (Hour 4 **+9.6%**, last 30m **76.55 vs 66.13**, last 5m **69.50 vs 34.14 = 2.04×**, M8 `fq` held `1,273/1,578` with zero starvation); passive `inbound_get_peers_enqueued` reached **1,231,354** (`H1 141k → H2 +215k → H3 +389k → H4 +487k` counter-cyclical ramp), Stage G pre-filtered **8.73M** dead peers slashing `metadata_no_peers` **-99.44%** (2.89M → 16,257) and boosting `meta_ok/proc` to **17.93%** (+4.75pp) and `gp_ok` **+18.3%** (25.85M), `whale_grace` auto-triggered **1,433** times in late low-novelty hours, **`bp=0`, `hdrop=0`, `raw_drop=0`, `meta_rot=0`, `ig_rot=0`** throughout, avg CPU 61.53% / peak 90.29%, peak RSS 398.0 MiB. Compact series: `docs/data/phase43-4h.json`;
+  - **24-hour (86400s)**: **31.17 torrents/s (2,692,946 unique, dup=0, new all-time 24h record, +57.8% / +986,610 unique vs Phase 2's 19.75/s, 4.60× v0.2.9's 6.78/s)**. Hours 1–4 replicated the standalone 4h run within `0.02%` (`115.34→106.91→96.99→78.68`, `1,432,607` = `99.49/s`), Hours 5–8 completed stock-depletion transition (`47.7→38.0→27.8→21.0/s`), and Hours 9–24 settled onto the exogenous birth/re-seeding plateau (`9.3–18.7/s`, last 6h avg **`13.07/s`**, last 1h **`10.38/s`**); passive `inbound_get_peers_enqueued` delivered **`14.01M`** unseen hashes (`157–240/s` in H13–H24 at zero Stage S cost), Stage G pre-filtered **`21.43M`** dead peers (`meta_ok/proc = 15.72%`, `whale_grace = 54,443`); 24h avg CPU **`36.72%`**, peak RSS **`463.1 MiB`** (flat `429.7–432.5 MiB` across H09–H24, zero leak), `hdrop=0`, `raw_drop=0`, `peer_busy=0`, `meta_rot=1` (at H24), `ig_rot=5` (45.97M cumulative inserts across 16M capacity). Compact series: `docs/data/phase43-24h.json`.
+
+### Phase 5 Experimental Branch (`0d55629` / `1acd379`, not merged): Virtual NodeID Falsification & Execution-Plane Findings
+
+On isolated branch `feat/phase5-multi-id-passive-dht`, we systematically tested single-socket 16-bit zone-partitioned virtual NodeIDs (65,536 zones), closed-loop `passive_promote` thermostat control, a lock-free batching Responder, and XOR-sorting of `get_peers` `res_nodes`:
+
+- **Phase 5a/5b (120s/30m probes)**: Always-on 16-bit virtual IDs amplified valid `announce_peer` **50×** (`1.9 → 97/s`) within 90s, but pushed total inbound queries past `1,000/s`, saturating 1 vCPU (`97.5%`) and causing `q_drop=12.9k–33.9k`. Replacing the 64-worker Mutex with a single `recv_many(32)` + `try_send_to` batching Responder, single-pass raw-IP SHA-256 tokens, and 1/16 sampled `KTable::put_hash` reduced `q_drop` to `0`;
+- **Phase 5c (`0d55629`, not merged)**: Reached `122.10/s` on 30m (`meta_ok/proc = 19.77%`), but regressed on 4h to **`95.24 torrents/s`** (1,371,463 unique, -4.27/s vs Phase 4.3) because sorting `res_nodes` by `n.id XOR info_hash` pushed Sybil/honeypot/dead nodes to the front, inflating `gp_fail` **+75.7%** (`4.26M → 7.48M`, `14.1% → 24.4%`);
+- **Phase 5d (`1acd379`, not merged)**: Reverting XOR-sorting and raising `passive_promote` QPS limits to `900/1200` restored `gp_fail` to `15.0%`, held `q_drop=0`, and lowered peak RSS to `363.1 MiB` (-35 MiB), yet 4h throughput dropped to **`86.01 torrents/s`** (1,238,518 unique, -13.50/s vs Phase 4.3).
+  - **Key falsification**: Just 7/238 thermostat pulses attracted **`+7.6M` extra inbound UDP packets** (`in_gp=11.06M` = 2.44×, `valid_ann=144,920` = 5.23×), yielding only **`+3,549` extra direct-peer torrents (`+0.25/s`)** while pushing kernel `udp_rcvbuf_errors` under `212 KiB rmem_max` up **+41%** (`568k → 802k`), causing Kanban to halve active BEP-51 concurrency `Ls` (`306→153`, `663→290`) and forfeit `-1.70M` active new hashes (`-13.50/s`, net ROI **`-54:1`**). Virtual NodeIDs therefore belong only on a dedicated multi-core/separate-socket passive listener, not sharing a single `212 KiB` socket with an active crawler.
+
+### Phase 6 passive recovery observations (`e57edb3`, 2026-12-27–28)
+
+Use distinct torrents delivered in 24h as the primary outcome. Comparing the first and last four hours of both runs, lower metadata completions per second account for about 81–82% of the log throughput decline. See [yield accounting and cross-run replay](./math-model-and-optimization.en.md), §1.1.
+
+[Offline replay](./observability-math.en.md) of the original 24h file confirmed 4,637,457 dedup skips and 147,375 existing retry successes. The log lacks untried endpoint history.
+
+The 120s runs returned 105.69/s (12,703) and 106.80/s (12,827). The 24h run returned 2,714,664 unique results. The 24h rate was 31.42/s versus 31.17/s for Phase 4.3 (+0.81%), with zero duplicates in both runs. One comparison on the public DHT cannot isolate probe overhead from network variation.
+
+Of 12,651 sampled hashes that failed initially over 24h, 2,840 (22.45%) hit metadata deduplication at least 300 seconds later. Query results accounted for 2,802 and announcements for 42, with four in both groups. None succeeded after a block during the run. The 158 later successes after initial failure include immediate retries. Candidates can include previously seen peers. Late arrivals had shorter follow-up. Net gains from extra retries need a controlled test.
+
+[Configuration and results](./data/phase6.json) · [Benchmark](./benchmark.en.md)
 
 ## Ineffective and rollback directions
 
@@ -201,6 +412,8 @@ The following directions were verified during iteration to have limited benefit 
 - **Using 90s runs as acceptance results**: 90s runs are heavily affected by the first 15–30s warm-up ramp and short-term variance; do not mix or compare them with 120s results.
 - **Disabling metadata retries and connect timeout management**: this reduces recovery after peer connection failures and lowers useful metadata output.
 - **Extrapolating end-to-end performance from pure-crawl numbers**: the full application also includes PostgreSQL writes, HTTP/API, WebUI, and classifier processing, so end-to-end throughput is clearly lower than pure crawl; track them separately.
+- **XOR-sorting `get_peers` `res_nodes` (falsified in Phase 5c)**: Sybil/honeypot/stale nodes cluster at close XOR prefixes of popular info_hashes; overriding remote routers' liveness-first ordering inflated `get_peers_fail` by `+75.7%` (`14.1% → 24.4%`) and starved `SampleFrontier` of node discoveries.
+- **Enabling zone-partitioned virtual NodeIDs on a 1 vCPU / `212 KiB rmem_max` single-socket active crawler (falsified in Phase 5d)**: amplifying inbound `announce_peer` 5×–50× yielded only `+0.25/s` direct metadata wins while attracting `+7.6M` extra inbound UDP packets, inflating kernel UDP drops `+41%`, halving Kanban active `Ls`, and causing `-13.50/s` net loss (`-54:1` ROI). Virtual IDs should only run on a separate passive-listener socket/host.
 
 ## Test and observation scripts
 

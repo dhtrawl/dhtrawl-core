@@ -14,6 +14,7 @@ Runs a real-DHT crawl benchmark with defaults:
 Any default flag can be overridden by passing the corresponding flag in
 [extra arguments], for example:
   scripts/dht-bench.sh --duration-secs 90 --scaling-factor 10
+  scripts/dht-bench.sh --duration-secs 660 --report-interval-secs 30 --observe-recovery
   scripts/dht-bench.sh --metadata-timeout-ms 6000 --dht-query-timeout-ms 4000
 
 Environment variables:

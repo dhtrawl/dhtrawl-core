@@ -489,7 +489,7 @@ impl DhtServer {
         *self.inner.sockets.write().unwrap() = Sockets::default();
     }
 
-    pub fn set_paused(&self, paused: bool) {
+    pub(crate) fn set_paused(&self, paused: bool) {
         self.inner.paused.store(paused, Ordering::Release);
         if paused {
             self.inner.pending.clear();
@@ -564,10 +564,12 @@ impl DhtServer {
         self.inner
             .shutdown
             .run_until_cancelled(async {
-                self.inner.socket_for(addr)?
-                    .send_to(&encoded, addr)
-                    .await
-                    .map_err(ClientError::Io)?;
+                // Pause may have cleared pending between the entry check and insert.
+                let socket = self.inner.socket_for(addr)?;
+                if self.is_paused() {
+                    return Err(ClientError::NotStarted);
+                }
+                socket.send_to(&encoded, addr).await.map_err(ClientError::Io)?;
                 match tokio::time::timeout(timeout, rx).await {
                     Ok(Ok(res)) => Ok(res),
                     Ok(Err(_)) => Err(ClientError::NotStarted),
@@ -618,7 +620,7 @@ impl Inner {
 }
 
 fn dispatch_udp_packet(inner: &Inner, tx: &mpsc::Sender<RecvMsg>, packet: &[u8], from: SocketAddr) {
-    if packet.is_empty() || inner.paused.load(Ordering::Acquire) {
+    if packet.is_empty() {
         return;
     }
     let msg = match Msg::decode(packet) {
@@ -772,6 +774,9 @@ async fn run_server(inner: Arc<Inner>) -> std::io::Result<()> {
                 if n == 0 {
                     break;
                 }
+                if inner.paused.load(Ordering::Acquire) {
+                    continue;
+                }
                 for pkt in batch.drain(..) {
                     dispatch_udp_packet(inner.as_ref(), &tx, &pkt.data, pkt.from);
                 }
@@ -826,6 +831,9 @@ async fn handle_query(inner: &Inner, recv: RecvMsg, encode_buf: &mut Vec<u8>) {
         debug!(%target, "no socket for dht response");
         return;
     };
+    if inner.paused.load(Ordering::Acquire) {
+        return;
+    }
     if let Err(err) = socket.send_to(encode_buf, target).await {
         debug!(error = %err, "could not send dht response");
     }
@@ -884,6 +892,48 @@ mod tests {
         assert_eq!(res.t, b"aa");
         assert_eq!(res.r.unwrap().id, node_id);
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn pause_clears_pending_and_mutes_udp_until_resumed() {
+        let id = Id::random();
+        let server = DhtServer::bind(
+            &ServerConfig {
+                addr: "127.0.0.1:0".parse().unwrap(),
+                query_workers: 1,
+                query_timeout: Duration::from_secs(15),
+                ..Default::default()
+            },
+            Arc::new(Responder::new(id, Arc::new(KTable::new(id)))),
+        ).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let handle = server.start().unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer.local_addr().unwrap();
+        let client = server.clone();
+        let request = tokio::spawn(async move {
+            client.query(peer_addr, Q_PING, MsgArgs { id, ..Default::default() }).await
+        });
+        let mut buf = [0u8; 2048];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buf))
+            .await.unwrap().unwrap();
+        let ping = buf[..n].to_vec();
+        server.set_paused(true);
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(1), request)
+            .await.unwrap().unwrap(), Err(ClientError::NotStarted)));
+        assert!(server.inner.pending.is_empty());
+        assert!(matches!(server.query(peer_addr, Q_PING, MsgArgs::default()).await,
+            Err(ClientError::NotStarted)));
+        peer.send_to(&ping, addr).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(100), peer.recv_from(&mut buf))
+            .await.is_err());
+        server.set_paused(false);
+        peer.send_to(&ping, addr).await.unwrap();
+        let (size, _) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buf))
+            .await.unwrap().unwrap();
+        assert_eq!(Msg::decode(&buf[..size]).unwrap().y, Y_RESPONSE);
+        server.stop();
+        handle.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -1017,8 +1067,18 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             assert!(v4.actual_rcvbuf.unwrap_or(0) > 0);
-            assert!(diag.sysctl_rmem_max.is_some());
-            assert!(diag.sysctl_rmem_default.is_some());
+            // Linux network namespaces may omit the host-only buffer sysctls.
+            // Check exact values wherever present and require None when absent.
+            for (path, observed) in [
+                ("/proc/sys/net/core/rmem_max", diag.sysctl_rmem_max),
+                ("/proc/sys/net/core/rmem_default", diag.sysctl_rmem_default),
+            ] {
+                match std::fs::read_to_string(path) {
+                    Ok(value) => assert_eq!(observed, Some(value.trim().parse::<u64>().unwrap())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => assert_eq!(observed, None),
+                    Err(e) => panic!("cannot verify {path}: {e}"),
+                }
+            }
         }
 
         let addr = server.local_addr().unwrap();

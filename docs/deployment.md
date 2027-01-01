@@ -70,6 +70,18 @@ docker compose down
 | `--allow-ipv6` | 关闭 | 启用 IPv6 节点/peer |
 | `--bootstrap` | 内置列表 | 逗号分隔的 bootstrap 节点 |
 
+### Phase 6 被动恢复观测
+
+基准测试使用 `--observe-recovery` 开启 `CrawlerConfig.observe_recovery`（默认关闭）。探针约采样 1/1024 的 Hash，最多保留 32,768 个。首次失败至少 300 秒后开始统计去重拦截，不增加请求。JSONL 头和最终 JSON 记录开关状态，计数见 `crawl_stats.recovery_*`。
+
+仅在空闲的 bench-host 上使用新输出目录复现。
+
+```bash
+TOKIO_WORKER_THREADS=1 dhtrawl-bench crawl --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --observe-recovery --duration-secs 86400 --report-interval-secs 60 --windows-jsonl 24h.jsonl --json > 24h.summary.json
+```
+
+[配置与测试数据](./data/phase6.json) · [Benchmark](./benchmark.md)
+
 ## 从源码构建
 
 前置依赖：Rust（stable）、Bun；本地运行还需 Docker 或 PostgreSQL。

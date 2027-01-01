@@ -528,6 +528,10 @@ components:
           type: integer
         allowIpv6:
           type: boolean
+        startPaused:
+          type: boolean
+          default: false
+          description: Initial worker setting. Read the status endpoint for the current state.
         dhtListen:
           type: string
         metadataTimeoutMs:

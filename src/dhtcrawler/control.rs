@@ -20,6 +20,10 @@ const ADAPTIVE_UPDATE_INTERVAL: Duration = Duration::from_secs(15);
 const KANBAN_UPDATE_INTERVAL: Duration = Duration::from_secs(5);
 const KANBAN_CPU_SOFT_CEIL: f64 = 78.0;
 const KANBAN_CPU_HARD_CEIL: f64 = 85.0;
+/// Ignore isolated host-wide kernel UDP RcvbufErrors (<0.5% or <25 pkts/5s);
+/// process-local `raw_udp_drops` still triggers immediate backoff at >=1 drop.
+const KANBAN_KERNEL_UDP_DROP_MIN: u64 = 25;
+const KANBAN_KERNEL_UDP_DROP_RATE: f64 = 0.005;
 
 /// Solves the discrete Truncated Renewal-Reward optimum over `BOUNDS_MS`:
 ///   tau* = argmax_{tau in [min_ms, max_ms]} F(tau) / (W(tau) + overhead_ms)
@@ -89,12 +93,30 @@ pub struct AdaptiveSampleTimeout {
 
 impl AdaptiveSampleTimeout {
     pub fn new(enabled: bool, initial_v4: Duration, initial_v6: Duration) -> Self {
+        Self::new_bounded(
+            enabled,
+            initial_v4,
+            initial_v6,
+            MIN_ADAPTIVE_TIMEOUT_MS,
+            MAX_ADAPTIVE_TIMEOUT_MS,
+        )
+    }
+
+    pub fn new_bounded(
+        enabled: bool,
+        initial_v4: Duration,
+        initial_v6: Duration,
+        min_ms: u64,
+        max_ms: u64,
+    ) -> Self {
         let v4_ms = (initial_v4.as_millis() as u64).max(100);
         let v6_ms = (initial_v6.as_millis() as u64).max(100);
+        let min_ms = min_ms.max(100);
+        let max_ms = max_ms.max(v4_ms.max(v6_ms)).max(min_ms);
         Self {
             enabled,
-            min_ms: MIN_ADAPTIVE_TIMEOUT_MS,
-            max_ms: MAX_ADAPTIVE_TIMEOUT_MS.max(v4_ms.max(v6_ms)),
+            min_ms,
+            max_ms,
             overhead_ms: DEFAULT_OVERHEAD_MS,
             timeout_ms: [AtomicU64::new(v4_ms), AtomicU64::new(v6_ms)],
             state: Mutex::new(AdaptiveState {
@@ -164,6 +186,7 @@ struct KanbanState {
     prev_cpu_ticks: Option<u64>,
     prev_udp_rcvbuf_errors: Option<u64>,
     prev_raw_udp_drops: u64,
+    prev_udp_packets: u64,
 }
 
 /// Demand-pull Kanban concurrency controller for upstream `sample_infohashes`.
@@ -180,11 +203,14 @@ pub struct KanbanSampleController {
 pub struct KanbanInput {
     pub now: Instant,
     pub active_samples: usize,
+    pub frontier_len: usize,
+    pub frontier_cap: usize,
     pub hash_len: usize,
     pub hash_cap: usize,
     pub meta_len: usize,
     pub meta_cap: usize,
     pub raw_udp_drops: u64,
+    pub udp_packets_received: u64,
 }
 
 impl KanbanSampleController {
@@ -193,11 +219,11 @@ impl KanbanSampleController {
         let initial = (20 * scaling).clamp(32, 200);
         let min_target = (10 * scaling).clamp(32, initial);
         let max_target = if enabled {
-            (60 * scaling).clamp(initial, 600)
+            (80 * scaling).clamp(initial, 800)
         } else {
             initial
         };
-        let step_up = (2 * scaling).clamp(8, 32);
+        let step_up = (4 * scaling).clamp(16, 50);
         Self {
             enabled,
             min_target,
@@ -209,6 +235,7 @@ impl KanbanSampleController {
                 prev_cpu_ticks: read_proc_cpu_ticks(),
                 prev_udp_rcvbuf_errors: read_udp_rcvbuf_errors(),
                 prev_raw_udp_drops: 0,
+                prev_udp_packets: 0,
             }),
         }
     }
@@ -250,17 +277,25 @@ impl KanbanSampleController {
 
         let raw_drop_delta = input.raw_udp_drops.saturating_sub(st.prev_raw_udp_drops);
         st.prev_raw_udp_drops = input.raw_udp_drops;
+        let udp_pkt_delta = input
+            .udp_packets_received
+            .saturating_sub(st.prev_udp_packets);
+        st.prev_udp_packets = input.udp_packets_received;
         st.last_update = input.now;
 
         let next = self.compute_next_target(
             self.target.load(Ordering::Relaxed),
             input.active_samples,
+            input.frontier_len,
+            input.frontier_cap,
             input.hash_len,
             input.hash_cap,
             input.meta_len,
             input.meta_cap,
             cpu_pct,
-            udp_rcvbuf_delta + raw_drop_delta,
+            udp_rcvbuf_delta,
+            raw_drop_delta,
+            udp_pkt_delta,
         );
         self.target.store(next, Ordering::Relaxed);
         next
@@ -271,13 +306,22 @@ impl KanbanSampleController {
         &self,
         current: usize,
         active_samples: usize,
+        frontier_len: usize,
+        frontier_cap: usize,
         hash_len: usize,
         hash_cap: usize,
         meta_len: usize,
         meta_cap: usize,
         cpu_pct: Option<f64>,
-        udp_drop_delta: u64,
+        udp_rcvbuf_delta: u64,
+        raw_drop_delta: u64,
+        udp_pkt_delta: u64,
     ) -> usize {
+        let frontier_util = if frontier_cap > 0 {
+            frontier_len as f64 / frontier_cap as f64
+        } else {
+            1.0
+        };
         let hash_util = if hash_cap > 0 {
             hash_len as f64 / hash_cap as f64
         } else {
@@ -290,14 +334,23 @@ impl KanbanSampleController {
         };
         let high_cpu = cpu_pct.map(|c| c > KANBAN_CPU_HARD_CEIL).unwrap_or(false);
         let soft_cpu = cpu_pct.map(|c| c > KANBAN_CPU_SOFT_CEIL).unwrap_or(false);
+        let kernel_udp_overloaded = udp_rcvbuf_delta >= KANBAN_KERNEL_UDP_DROP_MIN
+            && (udp_rcvbuf_delta as f64 / udp_pkt_delta.max(1) as f64)
+                > KANBAN_KERNEL_UDP_DROP_RATE;
 
-        if udp_drop_delta > 0 || high_cpu || hash_util > 0.55 || meta_util > 0.65 {
+        if raw_drop_delta > 0
+            || kernel_udp_overloaded
+            || high_cpu
+            || hash_util > 0.55
+            || meta_util > 0.65
+        {
             let reduced = ((current as f64) * 0.85).floor() as usize;
             return reduced.clamp(self.min_target, self.max_target);
         }
-        // Only scale up when downstream is starved, guardrails are green, and current target is mostly utilized.
-        let saturated = active_samples * 4 >= current * 3;
-        if !soft_cpu && hash_util < 0.15 && meta_util < 0.25 && saturated {
+        // Only scale up when downstream is starved, guardrails are green, current target is actively utilized,
+        // and the fresh frontier has healthy supply (>=25%) to prevent boom-bust over-draining.
+        let saturated = active_samples * 2 >= current;
+        if !soft_cpu && hash_util < 0.15 && meta_util < 0.25 && saturated && frontier_util >= 0.25 {
             return current.saturating_add(self.step_up).min(self.max_target);
         }
         current
@@ -336,13 +389,13 @@ pub fn metadata_race_plan(meta_queue_util: f64, hash_queue_util: f64) -> Metadat
         }
     } else {
         // Starved downstream: low lambda_M -> dig deeper into candidate peers;
-        // only send low-yield (~3.4%) alt-node retries when get_peers is also idle.
+        // only send low-yield alt-node retries when both Stage G and Stage M are truly idle.
         MetadataRacePlan {
             initial_parallel: 2,
             max_parallel: 4,
             hedge_delay: Duration::from_millis(200),
             max_peer_attempts: 10,
-            allow_retry: meta_queue_util < 0.15 && hash_queue_util < 0.15,
+            allow_retry: meta_queue_util <= 0.10 && hash_queue_util <= 0.10,
         }
     }
 }
@@ -489,6 +542,62 @@ impl BanditScheduler {
     }
 }
 
+/// Computes expected revisit yield (new hashes per slot-second) for a BEP-51 response.
+/// Returns `0.0` if the node has no remaining unexhausted inventory or returned zero new hashes
+/// without whale grace enabled.
+pub fn revisit_expected_yield(
+    discovered_new: usize,
+    samples_returned: usize,
+    total_num: i64,
+    interval_secs: u64,
+    observed_rtt_secs: f64,
+    timeout_secs: f64,
+) -> f64 {
+    revisit_expected_yield_with_grace(
+        discovered_new,
+        samples_returned,
+        total_num,
+        interval_secs,
+        observed_rtt_secs,
+        timeout_secs,
+        false,
+    )
+}
+
+/// Computes expected revisit yield with optional 1-strike Bayesian grace for confirmed high-inventory
+/// BEP-51 whales (`total_num >= 200`) that draw 0 new hashes purely from low-novelty sampling noise.
+pub fn revisit_expected_yield_with_grace(
+    discovered_new: usize,
+    samples_returned: usize,
+    total_num: i64,
+    interval_secs: u64,
+    observed_rtt_secs: f64,
+    timeout_secs: f64,
+    allow_zero_grace: bool,
+) -> f64 {
+    if samples_returned == 0 || total_num <= samples_returned as i64 {
+        return 0.0;
+    }
+    if discovered_new == 0 && !(allow_zero_grace && total_num >= 200) {
+        return 0.0;
+    }
+    let m = samples_returned as f64;
+    let k = discovered_new as f64;
+    let n = total_num as f64;
+    let novelty = if discovered_new == 0 {
+        // Conservative Bayesian shrinkage on a 0-new grace draw: only fast, high-inventory whales survive.
+        0.5 / (m + 2.0)
+    } else {
+        (k + 1.0) / (m + 2.0)
+    };
+    let remaining_cap = (n - m).min(m);
+    let p_stay = (-(interval_secs as f64) / 3600.0).exp();
+    let expected_new = remaining_cap * novelty * p_stay;
+    let expected_cost = p_stay * observed_rtt_secs.clamp(0.05, timeout_secs.max(0.1))
+        + (1.0 - p_stay) * timeout_secs.max(0.2);
+    expected_new / expected_cost.max(0.05)
+}
+
 /// Opportunity-cost admission gate for BEP-51 revisit scheduling (P3).
 /// Returns true iff expected revisit yield per slot-second >= 0.85 * fresh baseline.
 pub fn should_schedule_revisit(
@@ -500,20 +609,15 @@ pub fn should_schedule_revisit(
     timeout_secs: f64,
     fresh_yield_per_sec: f64,
 ) -> bool {
-    if discovered_new == 0 || samples_returned == 0 || total_num <= samples_returned as i64 {
-        return false;
-    }
-    let m = samples_returned as f64;
-    let k = discovered_new as f64;
-    let n = total_num as f64;
-    let novelty = (k + 1.0) / (m + 2.0);
-    let remaining_cap = (n - m).min(m);
-    let p_stay = (-(interval_secs as f64) / 3600.0).exp();
-    let expected_new = remaining_cap * novelty * p_stay;
-    let expected_cost = p_stay * observed_rtt_secs.clamp(0.05, timeout_secs.max(0.1))
-        + (1.0 - p_stay) * timeout_secs.max(0.2);
-    let revisit_yield = expected_new / expected_cost.max(0.05);
-    revisit_yield >= 0.85 * fresh_yield_per_sec.max(1.0)
+    let revisit_yield = revisit_expected_yield(
+        discovered_new,
+        samples_returned,
+        total_num,
+        interval_secs,
+        observed_rtt_secs,
+        timeout_secs,
+    );
+    revisit_yield > 0.0 && revisit_yield >= 0.85 * fresh_yield_per_sec.max(1.0)
 }
 
 #[cfg(target_os = "linux")]
@@ -600,22 +704,50 @@ mod tests {
     fn kanban_scales_up_on_starvation_and_backs_off_on_pressure() {
         let ctrl = KanbanSampleController::new(true, 10);
         assert_eq!(ctrl.target(), 200);
-        assert_eq!(ctrl.max_permits(), 600);
+        assert_eq!(ctrl.max_permits(), 800);
 
-        // Starved downstream, green guardrails, saturated active samples -> scale up.
-        let up = ctrl.compute_next_target(200, 180, 100, 4000, 100, 2000, Some(40.0), 0);
-        assert_eq!(up, 220);
+        // Starved downstream, green guardrails, healthy frontier (>=25%), >=50% active -> scale up by 40.
+        let up = ctrl.compute_next_target(200, 110, 2000, 4096, 100, 4000, 100, 2000, Some(40.0), 0, 0, 15_000);
+        assert_eq!(up, 240);
+
+        // Isolated host kernel UDP drop (<25 and <0.5%) must NOT suppress scale-up when CPU/queues are idle.
+        let up_minor_udp =
+            ctrl.compute_next_target(240, 140, 2000, 4096, 100, 4000, 100, 2000, Some(30.0), 4, 0, 15_000);
+        assert_eq!(up_minor_udp, 280);
+
+        // Scales smoothly above legacy 600 cap up to 800 when frontier and CPU/queues remain green.
+        let up_high =
+            ctrl.compute_next_target(780, 600, 2000, 4096, 0, 4000, 0, 2000, Some(45.0), 0, 0, 25_000);
+        assert_eq!(up_high, 800);
+
+        // Thinning frontier (<25%) suppresses scale-up to prevent boom-bust over-draining.
+        let hold_thin_fq =
+            ctrl.compute_next_target(400, 350, 500, 4096, 0, 4000, 0, 2000, Some(35.0), 0, 0, 15_000);
+        assert_eq!(hold_thin_fq, 400);
+
+        // Under-utilized active samples (<50%) -> hold.
+        let hold_idle =
+            ctrl.compute_next_target(240, 80, 2000, 4096, 100, 4000, 100, 2000, Some(30.0), 0, 0, 15_000);
+        assert_eq!(hold_idle, 240);
 
         // Deadband -> hold.
-        let hold = ctrl.compute_next_target(220, 200, 1000, 4000, 800, 2000, Some(50.0), 0);
+        let hold =
+            ctrl.compute_next_target(220, 200, 2000, 4096, 1000, 4000, 800, 2000, Some(50.0), 0, 0, 15_000);
         assert_eq!(hold, 220);
 
-        // UDP drop -> multiplicative backoff.
-        let down = ctrl.compute_next_target(220, 200, 100, 4000, 100, 2000, Some(40.0), 1);
-        assert_eq!(down, 187);
+        // Process-local raw UDP queue drop -> immediate multiplicative backoff.
+        let down_raw =
+            ctrl.compute_next_target(220, 200, 2000, 4096, 100, 4000, 100, 2000, Some(40.0), 0, 1, 15_000);
+        assert_eq!(down_raw, 187);
+
+        // Sustained kernel UDP drop (>=25 and >0.5%) -> multiplicative backoff.
+        let down_kernel =
+            ctrl.compute_next_target(220, 200, 2000, 4096, 100, 4000, 100, 2000, Some(40.0), 100, 0, 10_000);
+        assert_eq!(down_kernel, 187);
 
         // High metadata queue -> multiplicative backoff.
-        let down_mq = ctrl.compute_next_target(200, 190, 100, 4000, 1400, 2000, Some(40.0), 0);
+        let down_mq =
+            ctrl.compute_next_target(200, 190, 2000, 4096, 100, 4000, 1400, 2000, Some(40.0), 0, 0, 15_000);
         assert_eq!(down_mq, 170);
     }
 
@@ -673,5 +805,13 @@ mod tests {
         assert!(should_schedule_revisit(12, 16, 500, 300, 0.2, 0.8, 5.0));
         // Low-novelty, 1h interval node rejected
         assert!(!should_schedule_revisit(1, 16, 32, 3600, 0.4, 0.8, 5.0));
+        // Whale 1-strike grace: fast high-inventory whale (num=1000, rtt=0.15s) gets positive conservative yield
+        // while small node (num=50) still gets 0.0 on a 0-new draw.
+        let whale_grace = revisit_expected_yield_with_grace(0, 8, 1000, 300, 0.15, 0.8, true);
+        assert!(whale_grace > 1.0, "expected positive whale grace yield, got {whale_grace}");
+        assert_eq!(
+            revisit_expected_yield_with_grace(0, 8, 50, 300, 0.15, 0.8, true),
+            0.0
+        );
     }
 }

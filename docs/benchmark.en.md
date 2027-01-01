@@ -38,9 +38,232 @@ This document records the conditions, methodology, results, and caveats for real
 | 2026-12-20 | `dfa6745` (Phase 3 Step 1) | 120s ×2 | same (dual-stack IPv4+IPv6 + inbound `announce_peer` + `gp=4s/2s` probes) | gp=4s: **46.93** (5,632, v6 946); gp=2s: **49.89** (5,988, v6 1,024) | kept (IPv6 peer yield 2.45× IPv4, inbound IPv6 verified) |
 | 2026-12-20 | `dfa6745` (Phase 3 Step 1) | 4h | same (14400s, 237 × 60s samples, `--allow-ipv6 --get-peers-timeout-ms 2000`) | **55.31** (796,483 unique; hourly 54.8→59.8→57.9→48.3, last 5m 43.68) | **kept (new best 4h baseline, +8.64% vs Phase 2.5, 4.31× v0.2.12)** |
 | 2026-12-24 | `2c69130` (Phase 4 Roadmap full) | 120s ×2 | remote bench-host 1 vCPU / Debian 13 pure crawl, `scaling_factor=10`, `--allow-ipv6 --get-peers-timeout-ms 2000` (P0–P3c: per-family adaptive timeout + Kanban + 5s age-gated 32-bucket Ring-LIFO/Bandit + metadata staggered hedging/optimal stopping + 1600/1400 fluid balance) | **102.46** (12,312) / **100.38** (12,056) | kept (+56%–59% vs same-day 64.26 baseline, `bp_pause=0`, `sample_ok` 57.3–58.7%) |
-| 2026-12-24 | `2c69130` (Phase 4 Roadmap full) | 30min | same (1800s, `--report-interval-secs 30 --windows-jsonl`, 58 windows; `cpu_avg=63.18%` / window peak 78.44%, `rss=240.0` / peak 273.0 MiB, `ktable=2,048/1,531`, `sample_ok=172,139`, `new=1,923,380` / `ignored=399,164`, `gp_ok=3,416,681`, `meta_ok=212,319/1,450,838`, `udp_err=61,035`, raw `/tmp/bench_rm5_full_1800*.json*`) | **117.95** (212,319 unique, dup=0; 5m buckets 114.3→121.6→115.4→119.9→121.9→112.8) | **kept (new best 30min baseline, 5.33× `b57dc31` 22.12 gate, 2.15× Phase 2.5 54.92; 4h/24h pending validation)** |
+| 2026-12-24 | `2c69130` (Phase 4 Roadmap full) | 30min | same (1800s, `--report-interval-secs 30 --windows-jsonl`, 58 windows; `cpu_avg=63.18%` / window peak 78.44%, `rss=240.0` / peak 273.0 MiB, `ktable=2,048/1,531`, `sample_ok=172,139`, `new=1,923,380` / `ignored=399,164`, `gp_ok=3,416,681`, `meta_ok=212,319/1,450,838`, `udp_err=61,035`, raw `/tmp/bench_rm5_full_1800*.json*`) | **117.95** (212,319 unique, dup=0; 5m buckets 114.3→121.6→115.4→119.9→121.9→112.8) | **kept (new best 30min baseline, 5.33× `b57dc31` 22.12 gate, 2.15× Phase 2.5 54.92)** |
+| 2026-12-24 | `2c69130` (Phase 4 Roadmap full) | 4h | same (14400s, `--report-interval-secs 60 --windows-jsonl`, 237 windows; `cpu_avg=35.24%` / window peak 77.25%, `rss=291.4` / peak 312.3 MiB, `ktable=2,048/1,228`, `sample_ok=997,318/2,626,932` (38.0%), `new=7,700,113` / `ignored=5,541,618` (58.2%), `gp_ok=14,485,113`, `meta_ok=959,927/6,733,338` (14.26%), `bp_pause=0`, `peer_busy=0`, `kanban` 100→130→170→210, `udp_err=99,129`, raw `/tmp/bench_rm5_full_4h*.json*`, compact `docs/data/phase4-4h.json`) | **66.66** (959,927 unique, dup=0; hourly 102.8→59.1→54.7→50.8, last 5m **51.84**) | **kept (current 4h baseline, +20.5% vs Phase 3 Step 1 55.31, 5.20× v0.2.12, half the CPU)** |
+| 2026-12-24 | `ff64fe2` (Phase 4.1 anti-decay) | 120s ×2 | same (Kanban kernel UDP drop-rate guardrail ≥25 & >0.5% + 50% pre-refill saturation + 200k value-aware dual-heap revisit pool + 60% revisit share cap + asymmetric 45m/6h IP cooldown; `cpu_avg=74.98% / 73.21%`, `cpu_peak=75.87% / 83.63%`, `rss_peak=241.5 / 244.6 MiB`, `ktable=2,048/927` & `2,050/1,120`, `sample_ok=11,980 / 11,203`, `new=165,193 / 153,030`, `ign=11,829 / 11,512`, `gp_ok=244,474 / 235,732`, `bp=0`, `raw_drop=0`, `rev_drop=0`, raw `/tmp/bench_rm6_p41_120_r{1,2}*.json*`) | **116.17** (13,955) / **108.74** (13,059) | kept (two consecutive runs beating Phase 4 `102.46 / 100.38` by +8.3%–+13.4%) |
+| 2026-12-24 | `ff64fe2` (Phase 4.1 anti-decay) | 30min | same (1800s, `--report-interval-secs 30 --windows-jsonl`, 59 windows; `cpu_avg=70.52%` / window peak 87.50%, `rss=293.5` / peak 293.5 MiB, `ktable=2,048/1,360`, `sample_ok=184,649` / `fail=130,757`, `new=2,061,610` / `ignored=468,765`, `gp_ok=3,417,577`, `meta_ok=219,920/1,462,073`, `rev_q=117,814/200,000`, `rev_drop=0`, `bp=0`, `hdrop=0`, `peer_busy=0`, `raw_drop=0`, `udp_err=112,905`, raw `/var/tmp/bench-archive/bench_rm6_p41_1800*.json*`) | **122.17** (219,920 unique, dup=0; 5m buckets 118.8→124.7→122.1→129.0→116.2→121.8) | **kept (new best 30min baseline, +3.6% vs Phase 4 117.95, 5.52× `b57dc31` 22.12 gate)** |
+| 2026-12-25 | `ff64fe2` (Phase 4.1 anti-decay) | 4h | same (14400s, `--report-interval-secs 60 --windows-jsonl`, 238 windows; `cpu_avg=53.04%` / window peak 83.17%, `rss=339.2` / peak 360.1 MiB, `ktable=2,048/1,230`, `sample_ok=2,765,016` / `fail=3,513,826` (44.0%), `new=11,452,924` / `ignored=33,644,601`, `gp_ok=21,355,918`, `meta_ok=1,378,592/9,922,811`, `rev_sched=1,057,118`, `rev_pop=918,791` (14.6%), `rev_drop=46`, `rev_q` steady 101k–142k/200k, `kanban` 103→578, `bp=1`, `hdrop=0`, `peer_busy=0`, `raw_drop=0`, `udp_err=294,547 / 33.25M pkts` (0.89%), raw `/var/tmp/bench_rm6_p41_4h_r2*.json*`, compact `docs/data/phase41-4h.json`) | **95.73** (1,378,592 unique, dup=0; hourly 112.1→97.3→96.4→77.1, last 5m **64.68**) | **kept (current 4h baseline, +43.6% vs Phase 4 66.66, +73.1% vs Phase 3 Step 1 55.31, 7.46× v0.2.12)** |
+| 2026-12-25 | `e5774a1` (Phase 4.2 fine pacing & L_max=1000) | 120s ×2 | same (Kanban `L_max=1000` + `100ms` pacing + low-water `find_node` 48/96 refill + `metadata_seen` 16M/0.5%; `cpu_avg=75.02% / 74.31%`, `cpu_peak=82.26% / 86.83%`, `rss_peak=263.9 / 247.9 MiB`, `ktable=2,051/901` & `2,048/1,053`, `sample_ok=11,455 / 11,745`, `new=149,030 / 155,768`, `ign=12,047 / 11,833`, `gp_ok=251,926 / 249,803`, `infS/kb` 84%–96%, `bp=0`, `hdrop=0`, `raw_drop=0`, `rev_drop=0`, raw `/var/tmp/bench_rm7_p42_120_r{1,2}*.json*`) | **104.90** (12,605) / **104.41** (12,537) | kept (tight <0.5% run-to-run variance, slot utilization lifted) |
+| 2026-12-25 | `e5774a1` (Phase 4.2 fine pacing & L_max=1000) | 30min | same (1800s, `--report-interval-secs 30 --windows-jsonl`, 59 windows; `cpu_avg=75.46%` / window peak 86.25%, `rss=313.0` / peak 315.2 MiB, `ktable=2,048/1,468`, `sample_ok=208,628` / `fail=177,352`, `new=2,250,437` / `ignored=555,361`, `gp_ok=3,776,730`, `meta_ok=224,693/1,548,611`, `infS/kb` 82.1%–87.4%, `rev_q=132,467/200,000`, `rev_drop=0`, `meta_rot=0`, `bp=0`, `hdrop=0`, `peer_busy=0`, `raw_drop=0`, `udp_err=107,841 / 4.56M pkts` (2.36%), raw `/var/tmp/bench_rm7_p42_1800*.json*`) | **124.82** (224,693 unique, dup=0; 5m buckets 121.0→127.8→127.1→125.7→122.1→126.2) | kept (new best 30min baseline, +2.2% vs Phase 4.1 122.17, 5.64× `b57dc31` 22.12 gate) |
+| 2026-12-25 | `e5774a1` (Phase 4.2 fine pacing & L_max=1000) | 4h | same (14400s, `--report-interval-secs 60 --windows-jsonl`, 238 windows; `cpu_avg=55.93%` / peak 83.61%, `rss=356.1` / peak 377.8 MiB, `ktable=2,048/1,249`, `sample_ok=2,901,785` / `fail=5,026,420`, `new=11,398,462` / `ign=37,401,810`, `gp_ok=20,241,811`, `meta_ok=1,305,901/9,926,287`, `meta_rot=0`, `bp=1`, raw `/var/tmp/bench_rm7_p42_4h*.json*`) | **90.69** (1,305,901 unique, dup=0; hourly 119.8→110.0→91.2→42.2, last 5m 18.64) | **superseded (strong H1–H2 gains, but `L_max=1000` over-drained alive IPs into 45m `visited_ips` sawtooth starvation, `fq→0`; fixed by Phase 4.2b)** |
+| 2026-12-25 | `5af6fa3` (Phase 4.2b 15m alive cooldown + `fq` gate) | 120s ×2 | same (`visited_ips` 15m/1M + `dead_ips` 6h/4M + Kanban `L_max=800` & `fq>=25%` gate; `cpu_avg=81.55% / 77.04%`, `cpu_peak=85.79% / 79.26%`, `rss_peak=242.8 / 248.0 MiB`, `ktable=2,048/1,068` & `2,048/796`, `sample_ok=11,698 / 12,298` (56.8%/58.5%), `new=155,375 / 169,723`, `ign=11,468 / 11,185`, `gp_ok=236,509 / 251,649`, `bp=0`, `raw_drop=0`, `rev_drop=0`, raw `/var/tmp/bench_rm8_p42b_120_r{1,2}*.json*`) | **100.04** (12,018) / **107.57** (12,917) | kept (two consecutive passing runs, peak RSS -16 MiB) |
+| 2026-12-25 | `5af6fa3` (Phase 4.2b 15m alive cooldown + `fq` gate) | 30min | same (1800s, `--report-interval-secs 30 --windows-jsonl`, 59 windows; `cpu_avg=76.73%` / peak 86.93%, `rss=293.3` / peak 295.2 MiB, `ktable=2,048/1,363`, `sample_ok=207,025` / `fail=158,188` (56.7%), `new=2,283,516` / `ign=526,840` (81.3%), `gp_ok=3,603,874`, `meta_ok=214,151/1,499,204`, `rev_q=130,723/200k`, `ip_rot=2`, `meta_rot=0`, `bp=0`, `hdrop=0`, `raw_drop=0`, raw `/var/tmp/bench_rm8_p42b_1800*.json*`) | **118.96** (214,150 unique, dup=0; 5m buckets 109.0→122.4→122.4→123.3→119.5→119.0) | kept (5.38× `b57dc31` 22.12 gate; highest 30m `sample_hashes_new` & novelty) |
+| 2026-12-25 | `5af6fa3` (Phase 4.2b 15m alive cooldown + `fq` gate) | 4h | same (14400s, `--report-interval-secs 60 --windows-jsonl`, 238 windows; `cpu_avg=60.49%` / peak 90.22%, `rss=365.1` / peak 387.1 MiB, `ktable=2,048/1,302`, `sample_ok=3,935,450` / `fail=4,809,604` (45.0%), `new=12,299,723` / `ign=54,781,432`, `gp_ok=21,845,245`, `meta_ok=1,416,380/10,743,893`, `rev_sched=1,174,147`, `rev_pop=1,022,880`, `rev_drop=85`, `rev_q=151,267/200k`, `kanban` 106→652, `ip_rot=16`, `ig_rot=0`, `meta_rot=0`, `bp=2`, `hdrop=0`, `peer_busy=0`, `raw_drop=0`, `udp_err=393,971 / 35.43M pkts` (1.11%), raw `/var/tmp/bench_rm8_p42b_4h*.json*`, compact `docs/data/phase42b-4h.json`) | **98.36** (1,416,380 unique, dup=0; hourly 118.2→110.6→92.5→72.5, last 5m 34.14) | kept (+2.75% vs Phase 4.1 95.73, +47.6% vs Phase 4 66.66, 7.67× v0.2.12) |
+| 2026-12-25 | `c00cfff` (Phase 4.3 passive `get_peers` + Stage G cleanup) | 120s ×2 | same (low-water passive `inbound_get_peers` harvesting + Stage G `failed_peers` prefilter with immediate depth-1 fallthrough + adaptive $\tau_{\text{gp}}^*$ + Stage M retry gate `<=10%` + 1-strike whale grace; `cpu_avg=82.58% / 82.79%`, `cpu_peak=87.39% / 91.85%`, `rss_peak=259.0 / 248.1 MiB`, `meta_ok/proc=18.00% / 18.02%`, `no_peers=350 / 419`, `dead_pre_filt=115.5k / 116.7k`, `in_gp_enq=14,732 / 6,017`, `tau_gp=1052ms`, `hdrop=0`, `raw_drop=0`, raw `/var/tmp/bench_rm9_p43_120_r{1,2}*.json*`) | **101.36** (12,185) / **107.51** (12,919) | kept (two consecutive passing runs; `meta_ok/proc` lifted 13.5% → 18.0%) |
+| 2026-12-25 | `c00cfff` (Phase 4.3 passive `get_peers` + Stage G cleanup) | 30min | same (1800s, `--report-interval-secs 30 --windows-jsonl`, 59 windows; `cpu_avg=78.17%` / peak 93.5%, `rss=292.9` / peak 301.4 MiB, `ktable=2,048/1,190`, `sample_ok=211,318` / `fail=154,344` (57.8%), `new=2,285,398` / `ign=566,621` (80.1%), `gp_ok=3,844,899` (+6.7%), `meta_ok=218,779/1,164,151` (**18.79%**), `no_peers=6,681` (-98.2%, 1.64M dead peers pre-filtered), `retries=147,790` (-65.4%), `in_gp_enq=54,863`, `whale_grace=0`, `tau_gp=1025ms`, `rev_q=131,876/200k`, `ip_rot=2`, `meta_rot=0`, `ig_rot=0`, `bp=1`, `hdrop=0`, `raw_drop=0`, `udp_err=219,146` (4.22%), raw `/var/tmp/bench_rm9_p43_1800*.json*`) | **121.53** (218,779 unique, dup=0; 5m buckets 110.5→124.2→121.2→125.0→124.6→122.8) | kept (+2.16% vs Phase 4.2b 118.96, 5.49× `b57dc31` 22.12 gate) |
+| 2026-12-26 | `c00cfff` (Phase 4.3 passive `get_peers` + Stage G cleanup) | 4h | same (14400s, `--report-interval-secs 60 --windows-jsonl`, 238 windows; `cpu_avg=61.53%` / peak 90.29%, `rss=380.6` / peak 398.0 MiB, `ktable=2,048/1,189`, `sample_ok=3,951,472` / `fail=4,481,243` (46.9%), `new=12,481,516` / `ign=54,222,645` (18.7%), `gp_ok=25,853,252` (+18.3%), `meta_ok=1,433,024/7,991,932` (**17.93%**, +4.75pp), `no_peers=16,257` (-99.44%, **8.73M** dead peers pre-filtered), `retries=3,805,331` (-31.6%), `in_gp_enq=1,231,354` (H1 141k→H4 +487k), `whale_grace=1,433`, `tau_gp=1025ms`, `rev_q=167,610/200k`, M8 `fq=1,273/1,578`, `kanban` 100→800, `ip_rot=16`, `ig_rot=0`, `meta_rot=0`, `bp=0`, `hdrop=0`, `raw_drop=0`, `udp_err=567,963` (1.45%), raw `/var/tmp/bench_rm9_p43_4h*.json*`, compact `docs/data/phase43-4h.json`) | **99.51** (1,433,024 unique, dup=0; hourly 115.2→108.6→95.2→79.5, last 30m **76.55**, last 5m **69.50**) | **kept (current best 4h baseline, +1.17% vs Phase 4.2b 98.36, H4 +9.6%, last 5m 2.04×, 7.76× v0.2.12)** |
+| 2026-12-26 | `0d55629` (Phase 5c virtual NodeIDs + lock-free Responder + XOR sort, branch) | 120s ×2 / 30min / 4h | same (16-bit zone virtual IDs + closed-loop `passive_promote` + lock-free batching Responder + `res_nodes` XOR sort; 120s: `105.12 / 107.11`; 30m: `122.10` (`219,805` unique, `meta_ok/proc=19.77%`, `q_drop=0`); 4h: `cpu_avg=62.74%` / peak 92.88%, `rss_peak=391.3 MiB`, `gp_fail=7,482,351` (24.4%, +75.7%), `gp_ok=23.15M`, `valid_ann=102,962`, `in_gp=8.10M`, `q_drop=0`, `udp_err=503,871` (1.30%), raw `/var/tmp/bench_rm10_p5c_*`) | 30m: **122.10**; 4h: **95.24** (1,371,463 unique, dup=0; hourly 115.9→102.1→92.7→70.8, last 5m 37.27) | **not merged (4h regressed -4.27/s: XOR-sorting `res_nodes` prioritized Sybil/dead nodes, inflating `gp_fail +75.7%`)** |
+| 2026-12-26 | `1acd379` (Phase 5d revert XOR sort + lifted thermostat ceiling, branch) | 120s ×2 / 30min / 4h | same (reverted `res_nodes` XOR sort, `passive_promote` QPS gate `900/1200`; 120s: `102.98 / 99.33`; 30m: `117.13` (`210,847` unique, `gp_fail=17.2%`, `rss_peak=284.9 MiB`); 4h: `cpu_avg=59.23%` / peak 89.93%, `rss_peak=363.1 MiB`, `gp_fail=4,591,293` (15.0%, fixed), `valid_ann=144,920` (5.23×, `dir_ok=5,596`), `in_gp=11.06M` (2.44×), `q_drop=0`, `udp_err=802,258` (1.73%, +41%), Kanban `Ls` suppressed to `100→153→290→582`, `samp_ok=3.15M` (-20.3%), `new=10.78M` (-13.6%), raw `/var/tmp/bench_rm10_p5d_*`) | 30m: **117.13**; 4h: **86.01** (1,238,518 unique, dup=0; hourly 106.6→85.7→78.9→73.2, last 5m 68.32) | **not merged (falsified on 1 vCPU single-socket: virtual IDs attracted +7.6M inbound packets, raising kernel UDP drops +41% and halving active `Ls` for `-54:1` net ROI; only lock-free Responder & throttled `put_hash` were pure wins)** |
+| 2026-12-27 | `c00cfff` (Phase 4.3 `main` 24h long-run validation) | 24h | same (86400s, `--report-interval-secs 60 --windows-jsonl`, 1,427 windows; `cpu_avg=36.72%`, `rss=432.5` / peak `463.1 MiB` (flat 429.7–432.5 MiB H09–H24, zero leak), `ktable=2,095/1,218`, `sample_ok=29,589,728` / `fail=36,008,746`, `new=31,958,134` / `ign=493,662,822` (6.08%), `in_gp_enq=14,009,801` (157–240/s counter-cyclical floor in H13–H24), `gp_ok=95,188,035`, `dead_pre_filt=21.43M`, `meta_ok=2,692,946/17,131,081` (**15.72%**), `no_peers=33,021`, `whale_grace=54,443`, `ig_rot=5`, `meta_rot=1` (at H24), `bp=4`, `hdrop=0`, `raw_drop=0`, `peer_busy=0`, `udp_err=807,621`, raw `/var/tmp/bench_rm9_p43_24h*.json*`, compact `docs/data/phase43-24h.json`) | **31.17** (2,692,946 unique, dup=0; H1–H4 99.49/s, H5–H8 47.7→21.0, H9–H24 9.3–18.7, last 6h **13.07**, last 1h **10.38**) | **kept (new all-time 24h record, +57.8% vs Phase 2 19.75/s, 4.60× v0.2.9 6.78/s; empirically confirms Section 7.1 stock→birth phase transition)** |
+| 2026-12-27 | `e57edb3` | 120s | Phase 6 · `120-r1` · `--observe-recovery` | **105.69/s** (12,703 unique) | Passive observation |
+| 2026-12-27 | `e57edb3` | 120s | Phase 6 · `120-r2` · `--observe-recovery` | **106.80/s** (12,827 unique) | Passive observation |
+| 2026-12-28 | `e57edb3` | 86400s | Phase 6 · `24h` · `--observe-recovery` | **31.42/s** (2,714,664 unique) | Passive observation |
+| 2026-12-29 | `0835ea9` | 86400s | Phase 6 Detail · 24h | **31.07/s** (2,684,171 unique) | Passive observation |
+| 2026-12-29 | `7baf567` | 120s | Phase 6.1 · 120-r1 | **86.03/s** (10,340 unique) | Throughput check |
+| 2026-12-29 | `7baf567` | 120s | Phase 6.1 · 120-r2 | **89.05/s** (10,702 unique) | Throughput check |
+| 2026-12-29 | `7baf567` | 660s | Phase 6.1 · 660 | **110.62/s** (73,025 unique) | Throughput check |
+| 2026-12-29 | `7baf567` | 1800s | Phase 6.1 · 1800 | **117.84/s** (212,131 unique) | Throughput check |
+| 2026-12-30 | `7baf567` | 86400s | Phase 6.1 · 24h | **31.18/s** (2,693,832 unique) | Randomized |
+| 2026-12-31 | `755de67` | 120s | Phase 6.2 · 120-r1 | **99.52/s** (11,955 unique) | Throughput check |
+| 2026-12-31 | `755de67` | 120s | Phase 6.2 · 120-r2 | **101.84/s** (12,232 unique) | Throughput check |
+| 2026-12-31 | `755de67` | 660s | Phase 6.2 · 660 | **114.35/s** (75,482 unique) | Throughput check |
+| 2026-12-31 | `755de67` | 1800s | Phase 6.2 · 1800 | **116.73/s** (210,139 unique) | Throughput check |
+| 2026-12-31 | `755de67` | 18000s | Phase 6.2 · 5h | **80.94/s** (1,456,868 unique) | Randomized |
+| 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R1 | **57.86/s** (6,980 unique) | Accelerated check |
+| 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R2 | **59.12/s** (7,175 unique) | Accelerated check |
+| 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R3 | **11.28/s** (1,357 unique) | Accelerated check |
+| 2027-01-01 | `3350bc9` | 120s | Phase 6.3 HK · R4 | **11.72/s** (1,410 unique) | Accelerated check |
+| 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R1 · A | **49.23/s** (5,923 unique) | Same-host baseline |
+| 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R2 · B | **46.17/s** (5,555 unique) | Paired trial |
+| 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R3 · B | **42.95/s** (5,172 unique) | Paired trial |
+| 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R4 · A | **63.78/s** (7,673 unique) | Same-host baseline |
+| 2027-01-01 | `60ac516` | 120s | Phase 6.5 HK · R1 · A | **53.84/s** (6,476 unique) | Same-host baseline |
+| 2027-01-01 | `60ac516` | 120s | Phase 6.5 HK · R2 · B | **61.89/s** (7,447 unique) | Paired trial |
+| 2027-01-01 | `60ac516` | 120s | Phase 6.5 HK · R3 · B | **60.37/s** (7,264 unique) | Paired trial |
+| 2027-01-01 | `60ac516` | 120s | Phase 6.5 HK · R4 · A | **75.69/s** (9,104 unique) | Same-host baseline |
+| 2027-01-01 | `2960ae9` | 120s | Phase 6.6 HK · 120-r1 | **54.19/s** (6,515 unique) | Preflight |
+| 2027-01-01 | `2960ae9` | 120s | Phase 6.6 HK · 120-r2 | **47.57/s** (5,729 unique) | Preflight |
+| 2027-01-01 | `2960ae9` | 660s | Phase 6.6 HK · 660 | **54.20/s** (35,781 unique) | Switchback |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
+
+## Phase 6.6 · How long to test dual-stack scheduling?
+
+[Design, duration and pair counts](family-switchback.en.md) · [HK 660s](https://dhtrawl.github.io/page/#phase66hk-660)
+
+On the original HK test host only the sampling weights switched. Peer order stayed fixed. Two 120 s checks are separate. The 660 s run began with a 60 s warm-up and randomized AB or BA each minute. Across ten pairs, using the last 15 s per block, original A delivered **50.17/s** and adaptive B **60.82/s**. Difference **+21.22%**, exact two-sided randomization p = 0.00195.
+
+B led in all ten pairs. Dropping the first 10 or 20 seconds per block gave +15.88% and +18.97%. Including every second after warm-up, A and B had 300 seconds each, with 15,285 and 17,148 distinct results (+12.19%). Settling affects the magnitude of the gain. This passes the screening threshold. An independent replication uses the same 60 s warm-up, 29 randomized pairs and the last 15 s per block with a single two-sided test. It excludes screening data. A single-policy regression test is still needed.
+
+The SD of minute-pair differences was 8.83/s. Assuming independent stationary pairs, two-sided 5% significance and 80% power, the normal approximation suggests **99, 26, 12 minutes** for 5%, 10%, 15% relative effects respectively, including one warm-up. These are planning values only.
+
+Total equals unique within each run. CPU shows mean and window peak, RSS final and peak. Each full run includes both policies. Its overall rate describes that mixed run only.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| 120-r1 | 6,515 / 6,515 | 54.19 | 79.84 / 84.50 | 198.06 / 199.11 | 2,098 / 776 | 4,104 | 69,279 / 4,712 | 120,871 | 0 / 0 |
+| 120-r2 | 5,729 / 5,729 | 47.57 | 78.75 / 83.80 | 190.45 / 190.47 | 2,048 / 926 | 4,079 | 63,405 / 3,333 | 105,671 | 0 / 0 |
+| 660 | 35,781 / 35,781 | 54.20 | 82.31 / 90.10 | 198.71 / 199.50 | 2,048 / 798 | 24,193 | 362,579 / 39,591 | 617,153 | 0 / 0 |
+
+| Run | Pairs | A / B per s | Main change | Skip 10 / 20 s | IPv6 share A / B |
+|---|---|---|---|---|---|
+| 120-r1 | 1 | 61.20 / 69.40 | +13.40% | +17.21% / +3.92% | 82.98% / 97.18% |
+| 120-r2 | 1 | 54.80 / 43.07 | -21.41% | -25.13% / -13.32% | 48.65% / 43.10% |
+| 660 | 10 | 50.17 / 60.82 | +21.22% | +15.88% / +18.97% | 29.65% / 55.49% |
+
+`--family-switchback --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase66hk-5e27caf-20270101/{120-r1,120-r2,660}.{summary.json,jsonl}`
+
+## Phase 6.5 · Online ranking and dual-stack scheduling under a fixed cap
+
+[Proof, protocols, papers and reproduction](adaptive-peers.en.md) · [HK ABBA](https://dhtrawl.github.io/page/#phase65hk-120-r2)
+
+Both B runs together yielded 24,184 complete 20 s pairs. Scored ordering succeeded 6,207 times and original ordering succeeded 6,141 times. 4,425 pairs succeeded only with scoring and 4,359 only with original ordering. Paired difference **+0.27 percentage points**, two-sided exact p = 0.48798. Assuming independent pairs, the approximate 95% interval is [-0.49, +1.03] percentage points.
+
+Pooled unique rates were 64.76/s in baseline A and 61.13/s in experiment B (-5.61%). The equal-weight ABBA contrast was -3.63/s. Unique results per CPU second changed from 75.04 to 70.51.
+
+Both arms in B share the adaptive scheduler. Only treatment reorders and replaces. The paired contrast measures first-job success. Replacement wins include short follow-up and do not measure net gains. Network conditions affect the host comparison. The baselines differed by 21.86/s and observed host throughput did not improve. The ranking interval spans zero. Keep this opt-in and hold longer runs. Next, switch only the dual-stack scheduler while retaining original ordering and compare verified throughput and CPU cost across repeated blocks on the same host.
+
+Each run deduplicates independently. Total output equals the unique count. CPU shows mean and window peak. RSS shows final and peak values.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---|---|---|---|---|---|---|---|
+| R1 · A | 6,476 / 6,476 | 53.84 | 85.96 / 87.15 | 196.06 / 201.66 | 2,108 / 978 | 4,592 | 72,234 / 2,920 | 116,097 |
+| R2 · B | 7,447 / 7,447 | 61.89 | 87.16 / 91.25 | 199.60 / 199.60 | 2,095 / 587 | 4,080 | 71,867 / 5,409 | 129,673 |
+| R3 · B | 7,264 / 7,264 | 60.37 | 86.25 / 90.36 | 202.84 / 202.84 | 2,097 / 766 | 4,047 | 68,160 / 6,107 | 117,317 |
+| R4 · A | 9,104 / 9,104 | 75.69 | 86.65 / 89.22 | 197.98 / 199.65 | 2,078 / 724 | 4,234 | 71,311 / 8,061 | 120,623 |
+
+| Run | Assigned T/C | T TCP/cap | C TCP/cap | Pairs | T only/C only | Delta pp | Tail wins/picks | Late wins/picks |
+|---|---|---|---|---|---|---|---|---|
+| R2 · B | 14373 / 14371 | 34,841 / 36,737 | 35,033 / 36,519 | 12,280 | 2,266 / 2,261 | +0.04 | 17 / 57 | 1 / 9 |
+| R3 · B | 14576 / 14576 | 35,763 / 37,517 | 35,805 / 37,556 | 11,904 | 2,159 / 2,098 | +0.51 | 22 / 64 | 6 / 27 |
+
+Same binary. A uses the original path. B adds `--adaptive-peer-trial` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase65hk-6a8ebbb-20270101/120-r{1,2,3,4}.{summary.json,jsonl}`
+
+## Phase 6.4 · Merge duplicate replies during a live job
+
+[Proof, protocols, papers and reproduction](peer-merge.en.md) · [HK ABBA](https://dhtrawl.github.io/page/#phase64hk-120-r2)
+
+The two trial runs contributed 466 complete randomized pairs. Within 30 s, 18 pairs succeeded only in treatment and 0 only in control. Paired difference **+3.86 percentage points**, exact two-sided p = 7.6294e-06. Across all 593 supplemental attempts there were 22 verified successes, including incomplete follow-up.
+
+Pooled unique rates were 56.50/s in baseline A and 44.56/s in experiment B (-21.13%). The equal-weight ABBA contrast was -11.94/s. Unique results per CPU second changed from 72.17 to 56.13.
+
+B exposes roughly half the eligible jobs to rescue. The paired estimate measures local recovery. Concurrency and live network conditions can affect host throughput. Two baseline runs cannot establish daily net gain or global optimality.
+
+**Hold longer tests.** The B runs produced 2,869 fewer results than the A runs. By winning endpoint, IPv6 successes changed from 9,583 to 5,280 (−4,303), while IPv4 changed from 4,013 to 5,447 (+1,434). IPv6 successes ranged from 1,906 to 6,241 per run. This accounting describes the mix. Four runs cannot isolate the causal effects of the network and the algorithm. Both groups recorded zero hash queue drops and UDP receive buffer errors. The feature remains off by default on its experimental branch. No 30-minute acceptance run was started.
+
+Each run deduplicates independently. Total output equals the unique count. CPU shows mean and window peak. RSS shows final and peak values.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---|---|---|---|---|---|---|---|
+| R1 · A | 5,923 / 5,923 | 49.23 | 73.29 / 77.20 | 188.62 / 188.71 | 2,064 / 1,006 | 3,492 | 57,869 / 3,014 | 95,129 |
+| R2 · B | 5,555 / 5,555 | 46.17 | 78.87 / 81.42 | 192.43 / 192.43 | 2,077 / 937 | 3,684 | 59,265 / 3,006 | 106,160 |
+| R3 · B | 5,172 / 5,172 | 42.95 | 79.90 / 83.42 | 185.72 / 193.39 | 2,048 / 1,018 | 3,970 | 61,136 / 2,547 | 100,375 |
+| R4 · A | 7,673 / 7,673 | 63.78 | 83.28 / 84.64 | 194.77 / 195.42 | 2,059 / 1,099 | 3,694 | 63,744 / 4,688 | 109,426 |
+
+| Run | Live replies | Fresh on failure | Capped | Assigned T / C | Denied | TCP / verified | Pairs | T only / C only |
+|---|---|---|---|---|---|---|---|---|
+| R2 · B | 1,394 | 668 | 97 | 285 / 286 | 4 | 281 / 18 | 220 | 15 / 0 |
+| R3 · B | 1,591 | 761 | 86 | 338 / 337 | 26 | 312 / 4 | 246 | 3 / 0 |
+
+Same binary. A uses the original path. B adds `--peer-merge-trial` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase64hk-23b2548-20270101/120-r{1,2,3,4}.{summary.json,jsonl}`
+
+## Phase 6.3 · HK accelerated checks
+
+Randomization occurs at the first failed metadata job for sampled hashes with a known source node and a recorded TCP attempt. Both arms may query once on a later eligible sample. Treatment adds timed checks even without a new signal. Each check can contact one untried peer. Success stops recovery.
+
+The original test host used a 10 s cooldown, probes at 20 and 40 s, and 60 s follow-up. Standard timings are 5, 10, 20 and 30 minutes. These checks exercise the workflow on a different host. Daily net gain remains pending validation.
+
+Totals equal unique counts. The metadata_success counter advances before delivery and may exceed output at the cutoff. CPU shows mean and window peak. RSS shows final and peak values.
+
+R1 and R2 used the default frontier capacity of 4096. All 37 budget denials occurred before lookup, leaving zero extra queries. R3 and R4 used a capacity of 2 with the same resource guards to isolate scheduling behavior. `--frontier-queue-cap 2`
+
+12 timed queries received 12 replies. One reply contained an untried peer. The subsequent TCP attempt yielded no verified metadata. This sample only verifies scheduling. **Lesson** · Check budget availability, useful replies and verified output separately before expanding retries. The reduced frontier is a diagnostic setting only.
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---|---|---|---|---|---|---|---|
+| R1 | 6,980 / 6,980 | 57.86 | 86.11 / 87.07 | 182.67 / 194.60 | 2,109 / 876 | 4,588 | 75,979 / 5,117 | 135,140 |
+| R2 | 7,175 / 7,199 | 59.12 | 85.93 / 90.48 | 200.76 / 200.76 | 2,084 / 725 | 4,744 | 76,440 / 5,959 | 137,030 |
+| R3 | 1,357 / 1,357 | 11.28 | 34.82 / 38.17 | 140.23 / 140.23 | 2,048 / 711 | 1,058 | 14,123 / 481 | 28,503 |
+| R4 | 1,410 / 1,410 | 11.72 | 40.62 / 44.33 | 148.30 / 148.30 | 2,071 / 636 | 1,128 | 15,389 / 499 | 30,415 |
+
+| Run | Assigned T / C | Treatment success / followed | Control success / followed | Denied | Timed lookups | Timed TCP | Timed verified | Before reactive attempt |
+|---|---|---|---|---|---|---|---|---|
+| R1 | 9 / 10 | 0 / 6 | 0 / 6 | 16 | 0 | 0 | 0 | 0 |
+| R2 | 14 / 14 | 0 / 8 | 0 / 8 | 21 | 0 | 0 | 0 | 0 |
+| R3 | 3 / 2 | 0 / 1 | 0 / 1 | 0 | 5 | 0 | 0 | 0 |
+| R4 | 6 / 5 | 0 / 3 | 0 / 3 | 0 | 7 | 1 | 0 | 0 |
+
+Raw files · `/var/tmp/phase63hk-f7fe0d2-20270101/120-r{1,2,3,4}.{summary.json,jsonl}` · `--scheduled-recovery-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · [HK timing patch](data/phase63-hk-smoke.patch) · [R1](https://dhtrawl.github.io/page/#phase63hk-120-r1) · [R2](https://dhtrawl.github.io/page/#phase63hk-120-r2) · [R3](https://dhtrawl.github.io/page/#phase63hk-120-r3) · [R4](https://dhtrawl.github.io/page/#phase63hk-120-r4)
+
+## Recovery experiments
+
+[Interactive archive and full windows](https://dhtrawl.github.io/page/#phase62-5h) · Both 120-second runs end before the 300-second cooldown and check throughput and logging only.
+
+In the 660-second run the budget blocked all five treatment assignments. Phase 6.2 averaged 116.73/s over 30 minutes, above the 22.12/s regression threshold and 0.94% below the single Phase 6.1 run of equal duration. Of 23 assignments per arm, 22 treatment attempts were denied by the budget. The sole extra lookup received a reply with no usable peer. Neither run had extra TCP connections or complete 30-minute follow-up. Recovery rates are pending validation.
+
+**Phase 6.2 · 5 hours**　Treatment and control received 2,370 and 2,369 hashes. Recovery among hashes with full 30-minute follow-up was 14/2223 (0.63%) and 0/2222 (0.00%), respectively. The 1,115 budget denials retained their original assignments. Of 1,267 extra lookups, 1,247 received replies, 784 returned usable peers and 342 included an untried peer. The 330 extra TCP attempts yielded 17 verified results regardless of follow-up.
+
+Using cumulative snapshots nearest the hour boundaries, Phase 6.2 yielded 36.53 unique torrents/s in hour five versus 53.35/s in the same interval of the Phase 6.1 day run. New hashes/s were 329.11 versus 495.19. Metadata tasks completed per second were 229.43 versus 326.40, with unique yields of 15.92% versus 16.34%. A single cross-day comparison cannot establish causation.
+
+Phase 6 Detail observed 1,876 sampled hashes with an untried peer after failure. Of those, 1,766 completed 30 minutes of follow-up with zero successes.
+
+Phase 6.1 randomized hashes at metadata deduplication by source and runtime block. Among hashes with complete 30-minute follow-up, treatment recovered 61/957 (6.37%) and control recovered 0/963. Of the 1,008 / 1,012 assignments, 51 / 49 lacked full follow-up. The 95 budget denials retained their original assignments. The 913 extra TCP attempts yielded 63 verified results regardless of follow-up. Cross-day throughput differences cannot establish a causal gain.
+
+Phase 6.2 randomizes at sample deduplication, retaining 1/1024 sampling and a 300-second cooldown. Treatment queries the sample source once and tries at most one untried peer. Control follows the ordinary path. Eligibility differs between trials, so compare 30-minute recovery within each run. Full-day impact is pending validation.
+
+All runs use `scaling_factor=10` · `--allow-ipv6 --get-peers-timeout-ms 2000` · 6 Detail `--observe-recovery` · 6.1 `--recovery-trial` · 6.2 `--early-recovery-trial`.
+
+Total, unique and metadata_success coincide in every row, with zero duplicates. CPU shows mean and maximum reporting window. RSS shows final and peak values.
+
+| Phase · run | Total = unique = metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 6 Detail · 24h | 2,684,171 | 31.07 | 39.16 / 95.16 | 427.48 / 465.77 | 2,051 / 1,262 | 29,689,870 | 32,160,686 / 495,875,702 | 98,520,628 |
+| 6.1 · 120-r1 | 10,340 | 86.03 | 93.43 / 94.91 | 235.28 / 238.40 | 2,071 / 1,118 | 9,788 | 137,032 / 10,220 | 232,708 |
+| 6.1 · 120-r2 | 10,702 | 89.05 | 90.86 / 94.80 | 222.72 / 239.97 | 2,056 / 657 | 10,150 | 140,834 / 9,407 | 254,183 |
+| 6.1 · 660 | 73,025 | 110.62 | 88.09 / 96.76 | 257.19 / 270.99 | 2,052 / 1,298 | 71,128 | 849,948 / 159,249 | 1,519,231 |
+| 6.1 · 1800 | 212,131 | 117.84 | 86.70 / 96.37 | 292.52 / 303.61 | 2,048 / 1,362 | 203,618 | 2,259,570 / 604,738 | 3,962,994 |
+| 6.1 · 24h | 2,693,832 | 31.18 | 40.14 / 93.96 | 433.13 / 473.57 | 2,048 / 1,282 | 29,519,950 | 32,872,089 / 493,021,185 | 103,102,562 |
+| 6.2 · 120-r1 | 11,955 | 99.52 | 84.08 / 90.55 | 223.71 / 235.88 | 2,048 / 831 | 11,882 | 160,465 / 13,718 | 264,468 |
+| 6.2 · 120-r2 | 12,232 | 101.84 | 81.22 / 87.86 | 240.86 / 240.86 | 2,062 / 737 | 11,722 | 163,717 / 13,162 | 272,219 |
+| 6.2 · 660 | 75,482 | 114.35 | 86.40 / 94.23 | 260.44 / 263.08 | 2,065 / 1,207 | 71,278 | 847,163 / 153,802 | 1,496,382 |
+| 6.2 · 1800 | 210,139 | 116.73 | 86.87 / 94.40 | 294.51 / 294.51 | 2,048 / 1,211 | 201,038 | 2,189,907 / 571,888 | 3,926,529 |
+| 6.2 · 5h | 1,456,868 | 80.94 | 60.00 / 95.34 | 359.89 / 364.68 | 2,048 / 1,185 | 4,806,871 | 12,604,935 / 72,855,458 | 28,079,692 |
+
+Raw directories on the bench host in version order, with files named `<run>.summary.json` / `<run>.jsonl`
+
+- `/var/tmp/phase6-detail-0835ea9-20261228/`
+- `/var/tmp/phase61-7baf567-20261229/`
+- `/var/tmp/phase62-8e86460-20261231/`
+
+## Phase 6 passive recovery observations
+
+Use distinct torrents delivered in 24h as the primary outcome. Comparing the first and last four hours of both runs, lower metadata completions per second account for about 81–82% of the log throughput decline. See [yield accounting and cross-run replay](./math-model-and-optimization.en.md), §1.1.
+
+[Offline replay](./observability-math.en.md) of the original 24h file confirmed 4,637,457 dedup skips and 147,375 existing retry successes. The log lacks untried endpoint history.
+
+Pure crawl on bench-host used one Tokio worker. Both short runs reported every 30 seconds and only checked sampling, as they ended before the 300-second threshold. The 24h run reported every 60 seconds from 2026-12-27 22:42:26 to 2026-12-28 22:42:26 (UTC+8).
+
+| Metric | 120-r1 | 120-r2 | 24h |
+|---|---:|---:|---:|
+| Total / unique | 12,703 / 12,703 | 12,827 / 12,827 | 2,714,664 / 2,714,664 |
+| CPU mean / window peak (%) | 79.33 / 86.00 | 84.25 / 93.62 | 37.88 / 89.23 |
+| RSS final / peak (MiB) | 237.87 / 237.87 | 240.38 / 240.38 | 438.63 / 463.86 |
+| KTable nodes / hashes | 2,048 / 1,140 | 2,052 / 815 | 2,048 / 1,255 |
+| sample_ok / sample_fail | 12,154 / 9,179 | 11,913 / 8,396 | 29,900,939 / 36,752,139 |
+| sample_hashes_new / ignored | 160,996 / 12,746 | 161,231 / 13,683 | 32,686,635 / 499,425,606 |
+| get_peers_ok | 267,267 | 263,461 | 100,484,280 |
+| metadata_success / processed | 12,703 / 70,092 | 12,827 / 70,165 | 2,714,664 / 17,217,449 |
+| recovery_sampled_hashes / first_failed | 77 / 63 | 73 / 56 | 15,101 / 12,651 |
+| recovery_later_success | 0 | 0 | 158 |
+| recovery_blocked / blocked_then_success | 0 / 0 | 0 / 0 | 2,840 / 0 |
+| recovery_blocked_values / blocked_announce | 0 / 0 | 0 / 0 | 2,802 / 42 |
+| recovery_overflow_events | 0 | 0 | 0 |
+
+Of 12,651 sampled hashes that failed initially over 24h, 2,840 (22.45%) hit metadata deduplication at least 300 seconds later. Query results accounted for 2,802 and announcements for 42, with four in both groups. None succeeded after a block during the run. The 158 later successes after initial failure include immediate retries. Candidates can include previously seen peers. Late arrivals had shorter follow-up. Net gains from extra retries need a controlled test.
+
+The 24h rate was 31.42/s versus 31.17/s for Phase 4.3 (+0.81%), with zero duplicates in both runs. One comparison on the public DHT cannot isolate probe overhead from network variation.
+
+Raw directory `/var/tmp/phase6-e57edb3-20261227/` · `{120-r1,120-r2,24h}.summary.json` / `{120-r1,120-r2,24h}.jsonl` · [Configuration and results](./data/phase6.json)
 
 ## Test conditions
 
@@ -340,9 +563,9 @@ Fixed single-socket `DhtServer` failing cross-family UDP sends (`EAFNOSUPPORT`) 
 
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
-    <h3>Optimization milestones: throughput trend (torrents/s)</h3>
+    <h3>Optimization milestones: throughput trend by duration (torrents/s)</h3>
     <div class="chart-box"><canvas id="milestoneChart"></canvas></div>
-    <p class="chart-note">Real-DHT runs on the same 1C/512M remote host; labels and values match the table above.</p>
+    <p class="chart-note">Real-DHT runs on the same 1 vCPU remote host; plotted as separate series per test duration (120s / 30min / 4h) so different durations are never mixed. Click any legend entry to isolate or compare.</p>
   </div>
   <div class="chart-card wide">
     <h3>660s long-run: before vs after fix (torrents/s)</h3>
@@ -386,46 +609,74 @@ Fixed single-socket `DhtServer` failing cross-family UDP sends (`EAFNOSUPPORT`) 
     type: 'line',
     data: {
       labels: [
-    '2.16 Original version',
-    '5.74 Non-blocking send_hash + concurrency scaling',
-    '6.18 Dedicated sample semaphore + node IP dedup',
-    '13.44 End-to-end concurrency scaling',
-    '17.00 Concurrency 850',
-    '17.45 Peer filtering + counters',
-    '19.61 Cache pruning / sample interval / NODES_K 320',
-    '23.87 Metadata retry / dedup + fallback depth',
-    '28.13 UDP receive buffer 8 MB',
-    '31.25 NODES_K 640',
-    '32.95 Tighter sample interval, 120s run',
-    '43.14 Phase 2 Frontier 120s',
-    '46.66 Phase 2 Frontier 30min',
-    '54.92 Phase 2.5 30min',
-    '50.91 Phase 2.5 4h',
-    '55.31 Phase 3 Step 1 4h (IPv6+gp2s)'
+        'Original',
+        'v0.2.x 120s Opt',
+        'b57dc31 / v0.2.12',
+        'Phase 1b-v2',
+        'Phase 2',
+        'Phase 2.5',
+        'Phase 3 Step 1',
+        'Phase 4',
+        'Phase 4.1',
+        'Phase 4.2',
+        'Phase 4.2b',
+        'Phase 4.3'
       ],
-      datasets: [{
-        label: 'torrents/s',
-        data: [2.16, 5.74, 6.18, 13.44, 17.00, 17.45, 19.61, 23.87, 28.13, 31.25, 32.95, 43.14, 46.66, 54.92, 50.91, 55.31],
-        borderColor: '#38bdf8',
-        backgroundColor: 'rgba(56,189,248,0.18)',
-        pointBackgroundColor: '#38bdf8',
-        pointRadius: 4,
-        pointHoverRadius: 6,
-        tension: 0.25,
-        fill: false
-      }]
+      datasets: [
+        {
+          label: '30min (1800s)',
+          data: [null, null, 22.12, 23.90, 46.66, 54.92, null, 117.95, 122.17, 124.82, 118.96, 121.53],
+          borderColor: '#38bdf8',
+          backgroundColor: 'rgba(56,189,248,0.18)',
+          pointBackgroundColor: '#38bdf8',
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          borderWidth: 2.5,
+          spanGaps: true,
+          tension: 0.2,
+          fill: false
+        },
+        {
+          label: '4h (14400s)',
+          data: [null, null, 12.83, null, 39.35, 50.91, 55.31, 66.66, 95.73, 90.69, 98.36, 99.51],
+          borderColor: '#f59e0b',
+          backgroundColor: 'rgba(245,158,11,0.18)',
+          pointBackgroundColor: '#f59e0b',
+          pointRadius: 4,
+          pointHoverRadius: 6,
+          borderWidth: 2.5,
+          spanGaps: true,
+          tension: 0.2,
+          fill: false
+        },
+        {
+          label: '120s short run (2-run avg)',
+          data: [2.16, 32.95, null, 37.57, 42.61, 50.06, 49.89, 101.42, 112.46, 104.66, 103.81, 104.44],
+          borderColor: '#34d399',
+          backgroundColor: 'rgba(52,211,153,0.15)',
+          pointBackgroundColor: '#34d399',
+          pointRadius: 3.5,
+          pointHoverRadius: 5,
+          borderWidth: 2,
+          borderDash: [5, 4],
+          spanGaps: true,
+          tension: 0.2,
+          fill: false
+        }
+      ]
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: { labels: { color: text } },
         tooltip: {
-          callbacks: { label: function (ctx) { return ctx.parsed.y.toFixed(2) + ' torrents/s'; } }
+          callbacks: { label: function (ctx) { return ctx.parsed.y === null ? null : ctx.dataset.label + ': ' + ctx.parsed.y.toFixed(2) + ' torrents/s'; } }
         }
       },
       scales: {
-        x: { ticks: { color: text, maxRotation: 45, minRotation: 0 }, grid: { color: grid } },
+        x: { ticks: { color: text, maxRotation: 35, minRotation: 0 }, grid: { color: grid } },
         y: {
           beginAtZero: true,
           title: { display: true, text: 'torrents/s', color: text },

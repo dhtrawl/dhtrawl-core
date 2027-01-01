@@ -82,6 +82,8 @@ struct CrawlArgs {
     no_bandit: bool,
     #[arg(long, help = "Disable revisit opportunity-cost admission gate")]
     no_revisit_gate: bool,
+    #[arg(long, help = "Passively sample 1/1024 hashes for delayed recovery diagnostics")]
+    observe_recovery: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -649,6 +651,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     if args.no_bandit {
         config.bandit_scheduling = false;
     }
+    config.observe_recovery = args.observe_recovery;
     if args.no_revisit_gate {
         config.revisit_opportunity_gate = false;
     }
@@ -678,6 +681,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                 "report_interval_secs": report_interval,
                 "scaling_factor": config.scaling_factor,
                 "allow_ipv6": config.allow_ipv6,
+                "observe_recovery": config.observe_recovery,
                 "listen": config.dht_server.addr,
                 "frontier_mode": config.frontier_mode,
                 "frontier_lifo": config.frontier_lifo,
@@ -988,6 +992,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             "observability_windows": observability_windows,
             "observability_final_window": observability_final_window,
         });
+        value["observe_recovery"] = args.observe_recovery.into();
         if let Some(path) = &args.windows_jsonl {
             value["windows_jsonl"] = serde_json::json!(path.display().to_string());
             value["stop_reason"] = serde_json::json!(stop_reason);

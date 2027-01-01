@@ -74,8 +74,6 @@ struct CrawlArgs {
     save_pieces: bool,
     #[arg(long, default_value_t = 100)]
     save_files_threshold: usize,
-    #[arg(long, env = "DHTRAWL_START_PAUSED", default_value_t = false)]
-    start_paused: bool,
 }
 
 #[derive(Subcommand)]
@@ -114,6 +112,7 @@ struct WorkerRunArgs {
     save_pieces: bool,
     #[arg(long, default_value_t = 100)]
     save_files_threshold: usize,
+    /// Bind the crawler but wait for HTTP resume before doing network work.
     #[arg(long, env = "DHTRAWL_START_PAUSED", default_value_t = false)]
     start_paused: bool,
 }
@@ -261,6 +260,11 @@ async fn run_crawl(args: CrawlArgs) -> AppResult<()> {
 }
 
 async fn run_worker(args: WorkerRunArgs) -> AppResult<()> {
+    let enable_http = args.all || args.keys.iter().any(|k| k == "http_server");
+    let enable_crawler = args.all || args.keys.iter().any(|k| k == "dht_crawler");
+    if args.start_paused && enable_crawler && !enable_http {
+        return Err("--start-paused requires http_server to resume the crawler".into());
+    }
     let db = Database::connect(&DatabaseConfig {
         url: args.database_url,
         ..Default::default()
@@ -270,13 +274,6 @@ async fn run_worker(args: WorkerRunArgs) -> AppResult<()> {
     tracing::info!(applied, "database migrations complete");
     let blocking = BlockingManager::new(db.pool().clone());
     let shutdown = CancellationToken::new();
-    let keys: Vec<String> = if args.all {
-        vec!["http_server".to_string(), "dht_crawler".to_string()]
-    } else {
-        args.keys.clone()
-    };
-    let enable_http = keys.iter().any(|k| k == "http_server");
-    let enable_crawler = keys.iter().any(|k| k == "dht_crawler");
     let mut crawler_task = None;
     let mut runtime: Option<CrawlerRuntime> = None;
 
@@ -510,6 +507,20 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn start_paused_is_a_worker_option_and_requires_a_resume_path() {
+        assert!(Cli::try_parse_from(["dhtrawl", "crawl", "--start-paused"]).is_err());
+        let cli = Cli::try_parse_from([
+            "dhtrawl", "worker", "run", "--keys", "dht_crawler", "--start-paused",
+        ]).unwrap();
+        let Some(Command::Worker { command: WorkerCommand::Run(args) }) = cli.command else {
+            panic!("expected worker run");
+        };
+        assert!(args.start_paused);
+        let err = run_worker(args).await.unwrap_err();
+        assert!(err.to_string().contains("http_server"));
+    }
+
+    #[tokio::test]
     async fn persistence_attempts_to_flush_output_queued_before_shutdown() -> AppResult<()> {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(50))
@@ -537,7 +548,17 @@ mod tests {
 
     #[tokio::test]
     async fn http_stop_keeps_status_available_after_udp_is_released() -> AppResult<()> {
+        check_http_lifecycle(false).await
+    }
+
+    #[tokio::test]
+    async fn http_can_resume_an_initially_paused_worker_and_pause_it_again() -> AppResult<()> {
+        check_http_lifecycle(true).await
+    }
+
+    async fn check_http_lifecycle(start_paused: bool) -> AppResult<()> {
         let config = CrawlerConfig {
+            start_paused,
             bootstrap_nodes: Vec::new(),
             scaling_factor: 1,
             allow_ipv6: true,
@@ -586,10 +607,31 @@ mod tests {
             loop {
                 if let Ok(response) = status().await {
                     let body = response.error_for_status()?.json::<serde_json::Value>().await?;
-                    assert_eq!(body["state"], "running");
+                    assert_eq!(body["state"], if start_paused { "paused" } else { "running" });
+                    assert_eq!(body["started_at"].is_null(), start_paused);
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let options = client.get(format!("{base}/config"))
+                .bearer_auth("crawler-stop-test")
+                .send().await?.error_for_status()?.json::<serde_json::Value>().await?;
+            assert_eq!(options["startPaused"], start_paused);
+            if start_paused {
+                for (action, target) in [("resume", "running"), ("pause", "paused")] {
+                    client.post(format!("{base}/{action}"))
+                        .bearer_auth("crawler-stop-test")
+                        .send().await?.error_for_status()?;
+                    loop {
+                        let body = status().await?.error_for_status()?.json::<serde_json::Value>().await?;
+                        if body["state"] == target {
+                            assert!(body["started_at"].is_u64());
+                            assert_eq!(body["paused_at"].is_u64(), target == "paused");
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
             }
             let stop = || async {
                 client.post(format!("{base}/stop"))

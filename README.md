@@ -23,6 +23,8 @@ Open `http://localhost:3333/`. The stack consists of:
 
 External services and scrapers consume the core HTTP API (with optional static `API_TOKEN` auth) or PostgreSQL directly through a read-only role. See [deployment.md](./docs/deployment.md) and the [contracts](./docs/contracts/architecture.md).
 
+Run `dhtrawl worker run --start-paused` or set `DHTRAWL_START_PAUSED=true` to start with the crawler idle. Keep both `http_server` and `dht_crawler` enabled. Use `POST /api/v1/crawler/resume` to start crawling. The default remains automatic startup.
+
 ## Contracts
 
 - [Architecture Contract](./docs/contracts/architecture.en.md)
@@ -39,6 +41,7 @@ External services and scrapers consume the core HTTP API (with optional static `
 - [Performance testing](./docs/benchmark.en.md)
 - [Optimization history](./docs/optimization-history.en.md)
 - [Optimization roadmap](./docs/roadmap.en.md)
+- [Mathematical formulation & near-optimal control](./docs/math-model-and-optimization.en.md)
 - [Deployment & configuration](./docs/deployment.en.md)
 - [Contributing](./CONTRIBUTING.md)
 - [License](#license)
