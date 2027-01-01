@@ -1,3 +1,5 @@
+mod switchback;
+pub use switchback::FamilySwitchback;
 mod adaptive_peers;
 pub use adaptive_peers::AdaptiveStats;
 pub mod bootstrap;

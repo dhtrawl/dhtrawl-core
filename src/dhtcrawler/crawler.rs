@@ -1,3 +1,4 @@
+use super::FamilySwitchback;
 use crate::dhtcrawler::adaptive_peers::{AdaptivePeers, AdaptiveStats, Pool};
 use crate::dhtcrawler::bootstrap::{canonical_ip, BootstrapResolver};
 use crate::dhtcrawler::caches::{canonical_peer_addr, FailedPeersCache, SeenNodesFilter};
@@ -1002,6 +1003,7 @@ struct Inner {
     adaptive_get_peers_timeout: AdaptiveSampleTimeout,
     kanban: KanbanSampleController,
     bandit: BanditScheduler,
+    switchback: std::sync::OnceLock<FamilySwitchback>,
     sought_node_id: RwLock<Id>,
     state: std::sync::atomic::AtomicU8,
     shutdown: CancellationToken,
@@ -1026,6 +1028,19 @@ pub struct Crawler {
 }
 
 impl Crawler {
+    /// Install before starting the workers. Peer ordering remains unchanged.
+    pub fn family_switchback(&self, started: Instant, seconds: u64) -> Result<&FamilySwitchback, String> {
+        let c = &self.inner.config;
+        if !c.allow_ipv6 || !c.frontier_mode || !c.bandit_scheduling
+            || c.adaptive_peer_trial || c.peer_merge_trial || c.recovery_trial {
+            return Err("switchback requires dual-stack frontier scheduling alone".into());
+        }
+        self.inner.switchback.set(FamilySwitchback::new(started, seconds)?)
+            .map_err(|_| "switchback already installed")?;
+        Ok(self.inner.switchback.get().unwrap())
+    }
+
+
     pub async fn bind(
         config: CrawlerConfig,
     ) -> Result<(Self, mpsc::Receiver<DiscoveredTorrent>), std::io::Error> {
@@ -1124,6 +1139,7 @@ impl Crawler {
             adaptive_timeout,
             adaptive_get_peers_timeout,
             kanban,
+            switchback: Default::default(),
             bandit: BanditScheduler::new(config.bandit_scheduling),
             sought_node_id: RwLock::new(Id::random()),
             state: std::sync::atomic::AtomicU8::new(0),
@@ -1411,6 +1427,10 @@ impl Crawler {
 }
 
 impl Inner {
+    fn family_model(&self) -> Option<&AdaptivePeers> {
+        self.counters.adaptive.as_ref().or_else(|| self.switchback.get().map(|s| &s.model))
+    }
+
     fn state(&self) -> CrawlerState {
         match self.state.load(Ordering::Acquire) {
             1 => CrawlerState::Pausing,
@@ -2194,7 +2214,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 }
             }
             node_sample.finish_processing();
-            if let Some(policy) = &inner.counters.adaptive {
+            if let Some(policy) = inner.family_model() {
                 policy.sampled(family, discovered_count as u64);
             }
             inner.bandit.record_sample(
@@ -2312,7 +2332,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
         }
         Err(ClientError::Krpc(_)) => {
             inner.frontier.mark_dead_ip(node.addr.ip());
-            if let Some(policy) = &inner.counters.adaptive {
+            if let Some(policy) = inner.family_model() {
                 policy.sampled(family, 0);
             }
             inner.bandit.record_sample(
@@ -2335,7 +2355,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
         }
         Err(err) => {
             inner.frontier.mark_dead_ip(node.addr.ip());
-            if let Some(policy) = &inner.counters.adaptive {
+            if let Some(policy) = inner.family_model() {
                 policy.sampled(family, 0);
             }
             inner.bandit.record_sample(
@@ -2448,9 +2468,16 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            if let Some(policy) = &inner.counters.adaptive {
-                inner.bandit.set_family_weights(policy.weights());
-            }
+            let experiment = if let Some(trial) = inner.switchback.get() {
+                let (index, weights) = trial.decision(Instant::now());
+                inner.bandit.set_family_weights(weights);
+                index.map(|i| (trial, i))
+            } else {
+                if let Some(policy) = &inner.counters.adaptive {
+                    inner.bandit.set_family_weights(policy.weights());
+                }
+                None
+            };
             let batch = inner
                 .frontier
                 .pop_batch_scored(batch_size, Some(&inner.bandit));
@@ -2489,6 +2516,9 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .counters
                     .sample_dispatched_total
                     .fetch_add(1, Ordering::Relaxed);
+                if let Some((trial, i)) = experiment {
+                    trial.dispatch(i, node.addr.is_ipv6());
+                }
                 let inner = Arc::clone(&inner);
                 tokio::spawn(async move {
                     let _permit = permit;
@@ -3360,7 +3390,7 @@ fn spawn_metadata_workers(
                         winning_peer,
                     ) {
                         inner.bandit.record_verified_bonus(origin_bucket);
-                        if let Some(policy) = &inner.counters.adaptive {
+                        if let Some(policy) = inner.family_model() {
                             policy.credited(origin_bucket);
                         }
                     }

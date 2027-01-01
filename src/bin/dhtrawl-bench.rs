@@ -97,6 +97,11 @@ struct CrawlArgs {
     #[arg(long, conflicts_with_all = ["recovery_trial", "early_recovery_trial", "scheduled_recovery_trial", "peer_merge_trial"],
           help = "Adapt source-family weights and pair fixed-budget endpoint selection with the original order")]
     adaptive_peer_trial: bool,
+    /// Switch only dual-stack sampling weights in randomized 30 s pairs after 60 s.
+    #[arg(long, requires_all = ["allow_ipv6", "json"], conflicts_with_all = [
+        "adaptive_peer_trial", "peer_merge_trial", "recovery_trial", "early_recovery_trial",
+        "scheduled_recovery_trial", "no_bandit", "legacy_ktable_mode"])]
+    family_switchback: bool,
     #[arg(long, help = "Override Frontier queue capacity")]
     frontier_queue_cap: Option<usize>,
     #[arg(long, help = "Use LIFO pop order for Frontier fresh queue")]
@@ -723,6 +728,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
                 "scheduled_recovery_trial": config.scheduled_recovery_trial,
                 "peer_merge_trial": config.peer_merge_trial,
                 "adaptive_peer_trial": config.adaptive_peer_trial,
+                "family_switchback": args.family_switchback,
                 "listen": config.dht_server.addr,
                 "frontier_mode": config.frontier_mode,
                 "frontier_lifo": config.frontier_lifo,
@@ -767,6 +773,8 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     let ktable = crawler.ktable();
     let responder = server.responder();
     let started = Instant::now();
+    let switchback = args.family_switchback
+        .then(|| crawler.family_switchback(started, duration_secs)).transpose()?;
     let mut previous_observability = crawler.bench_observation_snapshot();
     let handles = crawler.start(shutdown.clone());
     let cpu_start_observed = proc_cpu_ticks();
@@ -808,7 +816,11 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             item = rx.recv() => {
                 let Some(torrent) = item else { break "output_closed" };
                 total_torrents += 1;
-                unique_hashes.insert(torrent.info_hash);
+                if unique_hashes.insert(torrent.info_hash) {
+                    if let Some(experiment) = switchback {
+                        experiment.unique(Instant::now());
+                    }
+                }
                 total_files += torrent.meta_info.files.len() as u64;
                 total_meta_bytes += torrent.metadata_size as u128;
                 total_content_bytes += torrent.meta_info.total_length().max(0) as u128;
@@ -1045,6 +1057,9 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
         value["scheduled_recovery_trial"] = args.scheduled_recovery_trial.into();
         value["peer_merge_trial"] = args.peer_merge_trial.into();
         value["adaptive_peer_trial"] = args.adaptive_peer_trial.into();
+        if let Some(experiment) = switchback {
+            value["family_switchback"] = serde_json::json!(experiment.snapshot());
+        }
         if let Some(path) = &args.windows_jsonl {
             value["windows_jsonl"] = serde_json::json!(path.display().to_string());
             value["stop_reason"] = serde_json::json!(stop_reason);
@@ -1361,6 +1376,17 @@ async fn run_api(args: ApiArgs) -> Result<(), String> {
 mod windows_jsonl_tests {
     use super::*;
     use std::io::{self, Cursor};
+
+    #[test]
+    fn family_switchback_is_exclusive_and_dual_stack() {
+        let base = ["bench", "crawl", "--family-switchback", "--json"];
+        assert!(Cli::try_parse_from(base).is_err());
+        let args = [base.as_slice(), &["--allow-ipv6"]].concat();
+        assert!(Cli::try_parse_from(&args).is_ok());
+        for flag in ["--no-bandit", "--adaptive-peer-trial", "--peer-merge-trial", "--legacy-ktable-mode"] {
+            assert!(Cli::try_parse_from(args.iter().copied().chain([flag])).is_err());
+        }
+    }
 
     #[test]
     fn adaptive_trial_is_opt_in_and_exclusive() {
