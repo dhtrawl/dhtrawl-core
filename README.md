@@ -25,6 +25,13 @@ External services and scrapers consume the core HTTP API (with optional static `
 
 Run `dhtrawl worker run --start-paused` or set `DHTRAWL_START_PAUSED=true` to start with the crawler idle. Keep both `http_server` and `dht_crawler` enabled. Use `POST /api/v1/crawler/resume` to start crawling. The default remains automatic startup.
 
+### Phase 6.7 experiments
+
+On the designated benchmark host, `dhtrawl-bench crawl` supports two independent experiments. Both default to off. Service configuration stays unchanged.
+
+- `--allow-ipv6 --adaptive-yield` adjusts dual-stack sampling weights every 15 seconds using first verified credits and new hashes by discovery origin. It retains exploration every twentieth selection and returns to equal weights on queue pressure.
+- `--recovery-trial` randomizes sampled hashes. After at least 300 seconds from the first failure, treatment can make one additional connection when a previously untried peer appears and queues and host health permit. Compare assignments with 30 minutes of complete follow-up. A 120-second run checks startup and scheduling only.
+
 ## Contracts
 
 - [Architecture Contract](./docs/contracts/architecture.en.md)

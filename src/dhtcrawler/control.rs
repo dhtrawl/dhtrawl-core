@@ -432,6 +432,7 @@ struct BanditArm {
 }
 
 struct BanditInner {
+    family_weights: [f64; 2],
     arms: [BanditArm; CONTEXT_BUCKETS],
     total_eff_pulls: f64,
     fresh_ewma_reward: f64,
@@ -450,6 +451,7 @@ impl BanditScheduler {
         Self {
             enabled,
             inner: Mutex::new(BanditInner {
+                family_weights: [1.; 2],
                 arms: [BanditArm::default(); CONTEXT_BUCKETS],
                 total_eff_pulls: 0.0,
                 fresh_ewma_reward: 6.0,
@@ -495,7 +497,11 @@ impl BanditScheduler {
         st.fresh_ewma_reward / st.fresh_ewma_cost_secs.max(0.1)
     }
 
-    /// Pick next non-empty context bucket using 10% exploration floor + 90% Bang-per-Buck UCB.
+    pub(super) fn set_family_weights(&self, weights: [f64; 2]) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).family_weights = weights;
+    }
+
+    /// Weight exploitation only. Retain the existing five percent exploration floor.
     pub fn select_bucket(&self, non_empty: &[bool; CONTEXT_BUCKETS]) -> Option<usize> {
         let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         st.pop_seq = st.pop_seq.wrapping_add(1);
@@ -532,7 +538,7 @@ impl BanditScheduler {
             // Smooth prior (2.0 / 0.5 = 4.0 new hashes/slot-s) prevents cold-start collapse.
             let rate = (arm.ewma_reward + 2.0) / (arm.ewma_cost_secs + 0.5);
             let bonus = BANDIT_UCB_BETA * (log_n / (arm.eff_pulls + 1.0)).sqrt();
-            let score = rate + bonus;
+            let score = rate * st.family_weights[(idx >> 3) & 1] + bonus;
             if score > best_score {
                 best_score = score;
                 best_idx = Some(idx);
@@ -772,6 +778,23 @@ mod tests {
         assert_eq!(backlogged.max_parallel, 2);
         assert_eq!(backlogged.max_peer_attempts, 3);
         assert!(!backlogged.allow_retry);
+    }
+
+    #[test]
+    fn adaptive_weights_change_exploitation_and_do_not_disable_exploration() {
+        let b = BanditScheduler::new(true);
+        let mut mask = [false; CONTEXT_BUCKETS];
+        mask[0] = true;
+        mask[8] = true;
+        b.set_family_weights([0.75, 1.25]);
+        for _ in 0..19 {
+            assert_eq!(b.select_bucket(&mask), Some(8));
+        }
+        assert_eq!(b.select_bucket(&mask), Some(0));
+        b.set_family_weights([1.25, 0.75]);
+        assert_eq!(b.select_bucket(&mask), Some(0));
+        mask[0] = false;
+        assert_eq!(b.select_bucket(&mask), Some(8));
     }
 
     #[test]

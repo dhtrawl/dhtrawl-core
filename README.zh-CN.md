@@ -25,6 +25,13 @@ docker compose up -d
 
 使用 `dhtrawl worker run --start-paused` 或设置 `DHTRAWL_START_PAUSED=true` 可让爬虫以暂停状态启动。保留 `http_server` 和 `dht_crawler` 两个服务，通过 `POST /api/v1/crawler/resume` 开始抓取。默认仍自动抓取。
 
+### 6.7 实验分支
+
+在指定基准机上，`dhtrawl-bench crawl` 可单独开启两项试验。默认均关闭，服务端配置不变。
+
+- `--allow-ipv6 --adaptive-yield` 每 15 秒根据发现来源的首次验证数与新哈希数调整双栈采样权重。保留每 20 次一次的探索，积压时恢复等权。
+- `--recovery-trial` 对抽样哈希进行随机对照。首次失败至少 300 秒后，只有出现未试过的 Peer、队列空闲且机器负载允许时，处理组才可追加一次连接。按入组后 30 分钟的完整随访比较。120 秒短测只检查启动和调度。
+
 ## 契约
 
 - [架构契约](./docs/contracts/architecture.md)

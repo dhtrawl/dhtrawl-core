@@ -1,10 +1,13 @@
-//! Passive, process-local sample of distinct hashes. No peer identities leave the crawler.
+//! Process-local hash sampling with an optional randomized one-connection trial.
+//! Only aggregate counters are exported.
+mod trial;
 use crate::protocol::id::Id;
 use std::collections::{hash_map::RandomState, HashMap};
 use std::hash::BuildHasher;
 use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use trial::{Trial, TrialStats};
 
 const DENOMINATOR: u64 = 1024;
 const LIMIT: usize = 32_768;
@@ -36,6 +39,8 @@ pub struct RecoveryStats {
     pub recovery_untried_followed: u64,
     pub recovery_untried_followed_success: u64,
     pub recovery_history_overflow: u64,
+    #[serde(flatten)]
+    pub trial: Option<TrialStats>,
 }
 
 #[derive(Clone, Copy)]
@@ -52,11 +57,15 @@ struct Cohort {
     states: HashMap<Id, Option<Failure>>,
     stats: RecoveryStats,
     histories: HashMap<Id, History>,
+    trial: Option<Trial>,
+    budget_until: Option<Instant>,
 }
 
 #[derive(Default)]
 struct History {
     active: usize,
+    banned: bool,
+    recovered: bool,
     attempted: Vec<SocketAddr>,
     truncated: bool,
     untried_at: Option<Instant>,
@@ -131,8 +140,54 @@ impl Cohort {
         }
     }
 
+    fn candidate(
+        &mut self,
+        id: Id,
+        event: Event,
+        peers: &[SocketAddr],
+        now: Instant,
+    ) -> Option<SocketAddr> {
+        self.classify(id, event, peers, now);
+        self.observe(id, event, now, LIMIT);
+        let trial = self.trial.as_mut()?;
+        let history = self.histories.get(&id)?;
+        let failure = self.states.get(&id)?.as_ref()?;
+        if history.active != 0
+            || history.banned
+            || history.truncated
+            || history.attempted.is_empty()
+            || now.duration_since(failure.first) < COOL_DOWN
+        {
+            return None;
+        }
+        let peer = peers.iter().find(|p| !history.attempted.contains(p))?;
+        trial.enroll(id, event, now).then_some(*peer)
+    }
+
+    fn start_trial(&mut self, id: Id, peer: SocketAddr, idle: bool, now: Instant) -> bool {
+        let valid = matches!(self.states.get(&id), Some(Some(_)))
+            && self.histories.get(&id).is_some_and(|h| {
+                !h.banned && !h.truncated && h.active == 0 && !h.attempted.contains(&peer)
+            });
+        let budget = idle && self.budget_until.is_some_and(|end| now < end);
+        if self
+            .trial
+            .as_mut()
+            .is_some_and(|t| t.start(id, valid, budget, now))
+        {
+            self.begin(id);
+            true
+        } else {
+            false
+        }
+    }
+
     fn snapshot(&self, now: Instant) -> RecoveryStats {
         let mut stats = self.stats.clone();
+        stats.trial = self
+            .trial
+            .as_ref()
+            .map(|t| t.snapshot(now, &self.histories));
         for h in self.histories.values() {
             let Some(at) = h.untried_at else { continue };
             if now.saturating_duration_since(at) >= FOLLOW_UP {
@@ -214,7 +269,88 @@ pub(super) struct RecoveryProbe {
     cohort: Mutex<Cohort>,
 }
 
+// Dropping a worker on pause must wake waiters without recording a network failure.
+pub(super) struct InFlight<'a> {
+    probe: &'a RecoveryProbe,
+    id: Id,
+    completed: bool,
+}
+
+impl InFlight<'_> {
+    pub(super) fn finish(mut self, event: Event) {
+        self.completed = true;
+        self.probe.record(self.id, event);
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        self.probe.sampled(self.id, |c| {
+            if let Some(h) = c.histories.get_mut(&self.id) {
+                h.active = h.active.saturating_sub(1);
+            }
+            if let Some(t) = &mut c.trial {
+                t.finish(self.id, false);
+            }
+        });
+    }
+}
+
 impl RecoveryProbe {
+    pub(super) fn in_flight(&self, id: Id) -> InFlight<'_> {
+        InFlight { probe: self, id, completed: false }
+    }
+
+    pub(super) fn new(trial: bool) -> Self {
+        let mut cohort = Cohort::default();
+        cohort.trial = trial.then(|| Trial::new(Instant::now()));
+        Self {
+            sampler: RandomState::new(),
+            cohort: Mutex::new(cohort),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_sampled_failure(&self, id: Id, peer: SocketAddr) -> bool {
+        let mut sampled = false;
+        self.sampled(id, |c| {
+            c.begin(id);
+            c.attempted(id, peer);
+            c.observe(id, Event::Failed, Instant::now() - COOL_DOWN, LIMIT);
+            sampled = true;
+        });
+        sampled
+    }
+
+    pub(super) fn update_budget(&self, healthy: bool) {
+        self.cohort.lock().unwrap().budget_until =
+            healthy.then(|| Instant::now() + Duration::from_secs(10));
+    }
+
+    pub(super) fn deny(&self, id: Id) {
+        if let Some(t) = &mut self.cohort.lock().unwrap().trial {
+            t.deny(id);
+        }
+    }
+
+    pub(super) fn start_trial(&self, id: Id, peer: SocketAddr, idle: bool) -> bool {
+        self.cohort
+            .lock()
+            .unwrap()
+            .start_trial(id, peer, idle, Instant::now())
+    }
+
+    pub(super) fn ban(&self, id: Id) {
+        self.sampled(id, |c| {
+            if let Some(h) = c.histories.get_mut(&id) {
+                h.banned = true;
+            }
+        });
+    }
+
     fn sampled(&self, id: Id, f: impl FnOnce(&mut Cohort)) {
         if self.sampler.hash_one(id) % DENOMINATOR == 0 {
             f(&mut self.cohort.lock().unwrap());
@@ -225,24 +361,56 @@ impl RecoveryProbe {
         self.sampled(id, |c| c.query(id));
     }
 
-    pub(super) fn begin(&self, id: Id) {
-        self.sampled(id, |c| c.begin(id));
+    // A late ordinary job waits for the one in-progress trial, then runs only
+    // if the trial failed. Do not hold a synchronous lock across an await.
+    pub(super) async fn begin(&self, id: Id) -> bool {
+        if self.sampler.hash_one(id) % DENOMINATOR != 0 {
+            return true;
+        }
+        loop {
+            let done = {
+                let mut c = self.cohort.lock().unwrap();
+                if c.histories.get(&id).is_some_and(|h| h.recovered) {
+                    return false;
+                }
+                if let Some(done) = c.trial.as_ref().and_then(|t| t.running(id)) {
+                    done
+                } else {
+                    c.begin(id);
+                    return true;
+                }
+            };
+            done.cancelled().await;
+        }
     }
 
     pub(super) fn attempted(&self, id: Id, peer: SocketAddr) {
-        self.sampled(id, |c| c.attempted(id, peer));
-    }
-
-    pub(super) fn blocked(&self, id: Id, event: Event, peers: &[SocketAddr]) {
         self.sampled(id, |c| {
-            let now = Instant::now();
-            c.classify(id, event, peers, now);
-            c.observe(id, event, now, LIMIT);
+            c.attempted(id, peer);
+            if let Some(t) = &mut c.trial {
+                t.attempted(id);
+            }
         });
     }
 
+    pub(super) fn blocked(&self, id: Id, event: Event, peers: &[SocketAddr]) -> Option<SocketAddr> {
+        let mut peer = None;
+        self.sampled(id, |c| peer = c.candidate(id, event, peers, Instant::now()));
+        peer
+    }
+
     pub(super) fn record(&self, id: Id, event: Event) {
-        self.sampled(id, |c| c.observe(id, event, Instant::now(), LIMIT));
+        self.sampled(id, |c| {
+            c.observe(id, event, Instant::now(), LIMIT);
+            if let Some(t) = &mut c.trial {
+                if matches!(event, Event::Success) && t.running(id).is_some() {
+                    if let Some(h) = c.histories.get_mut(&id) {
+                        h.recovered = true;
+                    }
+                }
+                t.finish(id, matches!(event, Event::Success));
+            }
+        });
     }
 
     pub(super) fn snapshot(&self) -> RecoveryStats {
@@ -253,6 +421,35 @@ impl RecoveryProbe {
 #[cfg(test)]
 mod tests {
     use super::{Event::*, *};
+
+    #[tokio::test]
+    async fn cancelled_trial_releases_the_slot_and_wakes_ordinary_work() {
+        let probe = RecoveryProbe::new(true);
+        let old = "192.0.2.1:1".parse().unwrap();
+        let fresh = "192.0.2.2:2".parse().unwrap();
+        let id = (0..100_000_u32).find_map(|i| {
+            let mut id = Id::ZERO;
+            id.0[..4].copy_from_slice(&i.to_be_bytes());
+            (probe.seed_sampled_failure(id, old)
+                && probe.blocked(id, BlockedValues, &[fresh]).is_some()).then_some(id)
+        }).unwrap();
+        // Assignment order is randomized. A control hash may precede treatment.
+        let before = probe.snapshot();
+        probe.update_budget(true);
+        assert!(probe.start_trial(id, fresh, true));
+        let guard = probe.in_flight(id);
+        let waiter = probe.begin(id);
+        tokio::pin!(waiter);
+        assert!(tokio::time::timeout(Duration::from_millis(10), &mut waiter).await.is_err());
+        drop(guard);
+        assert!(tokio::time::timeout(Duration::from_secs(1), waiter).await.unwrap());
+        drop(probe.in_flight(id));
+        let c = probe.cohort.lock().unwrap();
+        assert_eq!(c.histories[&id].active, 0);
+        assert!(c.trial.as_ref().unwrap().running(id).is_none());
+        assert_eq!(c.stats.recovery_first_failed, before.recovery_first_failed);
+        assert_eq!(c.stats.recovery_later_success, before.recovery_later_success);
+    }
 
     #[test]
     fn counts_distinct_blocked_hashes_and_only_the_first_success() {
@@ -400,5 +597,74 @@ mod tests {
             ),
             (1, 0)
         );
+    }
+
+    #[test]
+    fn trial_only_admits_fresh_eligible_endpoints_and_rechecks_at_start() {
+        let now = Instant::now();
+        let first = now - COOL_DOWN;
+        let old = "192.0.2.1:10".parse().unwrap();
+        let new = "192.0.2.1:11".parse().unwrap();
+        let mut c = Cohort {
+            trial: Some(Trial::new(first)),
+            budget_until: Some(now + Duration::from_secs(1)),
+            ..Default::default()
+        };
+        let mut selected = Vec::new();
+        for i in 0..6 {
+            let id = Id([i; 20]);
+            c.begin(id);
+            c.attempted(id, old);
+            c.observe(id, Failed, first, LIMIT);
+            assert!(c
+                .candidate(id, BlockedValues, &[new], now - Duration::from_secs(1))
+                .is_none());
+            assert!(c.candidate(id, BlockedValues, &[old], now).is_none());
+            if let Some(p) = c.candidate(id, BlockedValues, &[old, new], now) {
+                assert_eq!(p, new);
+                selected.push(id);
+            }
+            assert!(c.candidate(id, BlockedAnnounce, &[new], now).is_none());
+        }
+        assert_eq!(selected.len(), 3);
+        c.begin(selected[0]);
+        assert!(!c.start_trial(selected[0], new, true, now));
+        assert!(c.start_trial(selected[1], new, true, now));
+        assert!(!c.start_trial(selected[2], new, true, now + Duration::from_secs(1)));
+        let s = c.snapshot(now).trial.unwrap();
+        assert_eq!(s.recovery_trial_stale, 1);
+        assert_eq!(s.recovery_trial_budget_denied, 1);
+        assert_eq!(s.recovery_trial_started, 1);
+    }
+
+    #[test]
+    fn incomplete_or_forbidden_histories_cannot_enter_trial() {
+        let now = Instant::now();
+        let mut c = Cohort {
+            trial: Some(Trial::new(now)),
+            ..Default::default()
+        };
+        for i in 0..5 {
+            let id = Id([i; 20]);
+            c.begin(id);
+            if i != 0 {
+                c.attempted(id, "192.0.2.2:10".parse().unwrap());
+            }
+            c.observe(id, if i == 1 { Success } else { Failed }, now, LIMIT);
+            let h = c.histories.get_mut(&id).unwrap();
+            h.truncated = i == 2;
+            h.banned = i == 3;
+            if i == 4 {
+                c.begin(id);
+            }
+            c.candidate(
+                id,
+                BlockedAnnounce,
+                &["192.0.2.3:10".parse().unwrap()],
+                now + COOL_DOWN,
+            );
+        }
+        let s = c.snapshot(now + COOL_DOWN).trial.unwrap();
+        assert_eq!(s.recovery_trial_control + s.recovery_trial_treatment, 0);
     }
 }
