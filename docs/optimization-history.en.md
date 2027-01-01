@@ -27,6 +27,17 @@ Pairs of adjacent 30-second blocks use randomized order. Control uses the main s
 
 `/var/tmp/phase68-488189e-20270101/120-r{1,2}.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
 
+## Phase 6.8 · 11 and 30 minutes
+
+Pairs of adjacent 30-second blocks use randomized order. Control uses the main scoring rule. Treatment learns only from fresh dispatches and scores new hashes per RPC second. Both policies observe the same traffic. Rates by arm use unique metadata delivery time in the complete paired blocks. Delays can carry outcomes into the next block. Whole-run figures include the tail. Long-run yield requires later validation.
+
+| Run | Control / candidate unique/s | Unique / rate | CPU mean / peak % | RSS end / peak MiB | Nodes / hashes | Sample OK / new / ignored | Get peers OK / metadata OK / queue drops |
+|---|---|---|---|---|---|---|---|
+| [660](https://dhtrawl.github.io/page/#phase68-660) | 117.03 / 116.16 | 76968 / 116.61 | 89.24 / 94.25 | 262.1 / 275.1 | 2048 / 1216 | 71731 / 840121 / 155956 | 1356133 / 76968 / 0 |
+| [1800](https://dhtrawl.github.io/page/#phase68-1800) | 119.42 / 118.88 | 214471 / 119.15 | 87.66 / 93.43 | 284.0 / 314.1 | 2050 / 1300 | 198351 / 2177475 / 520298 | 3580946 / 214471 / 0 |
+
+`/var/tmp/phase68-488189e-20270101/{660,1800}.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
+
 ## Phase 6.7 · 660 seconds on the same host
 
 B (`f591750`) ran first, followed by main A (`11050be`). In A → B order, unique throughput was **115.19 → 114.11/s (-0.94%)**. From the saved boundary nearest 120 seconds until the end, the rates were 119.01 → 119.10/s. Output per CPU second went from 126.84 to 132.43.

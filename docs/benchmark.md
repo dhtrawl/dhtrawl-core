@@ -104,6 +104,8 @@
 | 2027-01-01 | `11050be` | 660s | Phase 6.7 · 660-r2 A | **115.19/s** (76,028 unique) | 单轮对照 |
 | 2027-01-01 | `a943223` | 120s | Phase 6.8 · 120-r1 | 100.16/s (12039 unique) | switchback |
 | 2027-01-01 | `a943223` | 120s | Phase 6.8 · 120-r2 | 101.22/s (12151 unique) | switchback |
+| 2027-01-01 | `a943223` | 660s | Phase 6.8 · 660 | 116.61/s (76968 unique) | switchback |
+| 2027-01-01 | `a943223` | 1800s | Phase 6.8 · 1800 | 119.15/s (214471 unique) | switchback |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 
@@ -129,6 +131,17 @@
 | [120-r2](https://dhtrawl.github.io/page/#phase68-120-r2) | 92.95 / 109.42 | 12151 / 101.22 | 86.35 / 89.68 | 244.1 / 245.0 | 2049 / 931 | 11211 / 154710 / 10308 | 240992 / 12151 / 0 |
 
 `/var/tmp/phase68-488189e-20270101/120-r{1,2}.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
+
+## Phase 6.8 · 11 与 30 分钟对照
+
+每对相邻 30 秒窗口随机决定顺序。对照组使用主线评分，实验组只用首次调度的数据估计每 RPC 秒的新哈希收益。两种策略观察相同流量。分组均速按完整配对窗口的去重元数据交付时间计算，延迟可能使结果跨组。全程指标包含末尾零散时间，长期收益待验证。
+
+| Run | Control / candidate unique/s | Unique / rate | CPU mean / peak % | RSS end / peak MiB | Nodes / hashes | Sample OK / new / ignored | Get peers OK / metadata OK / queue drops |
+|---|---|---|---|---|---|---|---|
+| [660](https://dhtrawl.github.io/page/#phase68-660) | 117.03 / 116.16 | 76968 / 116.61 | 89.24 / 94.25 | 262.1 / 275.1 | 2048 / 1216 | 71731 / 840121 / 155956 | 1356133 / 76968 / 0 |
+| [1800](https://dhtrawl.github.io/page/#phase68-1800) | 119.42 / 118.88 | 214471 / 119.15 | 87.66 / 93.43 | 284.0 / 314.1 | 2050 / 1300 | 198351 / 2177475 / 520298 | 3580946 / 214471 / 0 |
+
+`/var/tmp/phase68-488189e-20270101/{660,1800}.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
 
 ## Phase 6.7 · 660 秒同机对照
 

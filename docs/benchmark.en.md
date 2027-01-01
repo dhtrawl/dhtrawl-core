@@ -104,6 +104,8 @@ This document records the conditions, methodology, results, and caveats for real
 | 2027-01-01 | `11050be` | 660s | Phase 6.7 · 660-r2 A | **115.19/s** (76,028 unique) | Single pair |
 | 2027-01-01 | `a943223` | 120s | Phase 6.8 · 120-r1 | 100.16/s (12039 unique) | switchback |
 | 2027-01-01 | `a943223` | 120s | Phase 6.8 · 120-r2 | 101.22/s (12151 unique) | switchback |
+| 2027-01-01 | `a943223` | 660s | Phase 6.8 · 660 | 116.61/s (76968 unique) | switchback |
+| 2027-01-01 | `a943223` | 1800s | Phase 6.8 · 1800 | 119.15/s (214471 unique) | switchback |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
 
@@ -129,6 +131,17 @@ Pairs of adjacent 30-second blocks use randomized order. Control uses the main s
 | [120-r2](https://dhtrawl.github.io/page/#phase68-120-r2) | 92.95 / 109.42 | 12151 / 101.22 | 86.35 / 89.68 | 244.1 / 245.0 | 2049 / 931 | 11211 / 154710 / 10308 | 240992 / 12151 / 0 |
 
 `/var/tmp/phase68-488189e-20270101/120-r{1,2}.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
+
+## Phase 6.8 · 11 and 30 minutes
+
+Pairs of adjacent 30-second blocks use randomized order. Control uses the main scoring rule. Treatment learns only from fresh dispatches and scores new hashes per RPC second. Both policies observe the same traffic. Rates by arm use unique metadata delivery time in the complete paired blocks. Delays can carry outcomes into the next block. Whole-run figures include the tail. Long-run yield requires later validation.
+
+| Run | Control / candidate unique/s | Unique / rate | CPU mean / peak % | RSS end / peak MiB | Nodes / hashes | Sample OK / new / ignored | Get peers OK / metadata OK / queue drops |
+|---|---|---|---|---|---|---|---|
+| [660](https://dhtrawl.github.io/page/#phase68-660) | 117.03 / 116.16 | 76968 / 116.61 | 89.24 / 94.25 | 262.1 / 275.1 | 2048 / 1216 | 71731 / 840121 / 155956 | 1356133 / 76968 / 0 |
+| [1800](https://dhtrawl.github.io/page/#phase68-1800) | 119.42 / 118.88 | 214471 / 119.15 | 87.66 / 93.43 | 284.0 / 314.1 | 2050 / 1300 | 198351 / 2177475 / 520298 | 3580946 / 214471 / 0 |
+
+`/var/tmp/phase68-488189e-20270101/{660,1800}.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
 
 ## Phase 6.7 · 660 seconds on the same host
 
