@@ -80,6 +80,8 @@ struct CrawlArgs {
     no_scrape: bool,
     #[arg(long, help = "Disable 96-bucket contextual Knapsack-Bandit frontier scheduling")]
     no_bandit: bool,
+    #[arg(long, conflicts_with_all = ["no_bandit", "legacy_ktable_mode"])]
+    novelty_trial: bool,
     #[arg(long, help = "Disable revisit opportunity-cost admission gate")]
     no_revisit_gate: bool,
     #[arg(long, help = "Passively sample 1/1024 hashes for delayed recovery diagnostics")]
@@ -648,6 +650,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
     if args.no_scrape {
         config.enable_scrape = false;
     }
+    config.novelty_trial = args.novelty_trial;
     if args.no_bandit {
         config.bandit_scheduling = false;
     }
@@ -766,7 +769,9 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             item = rx.recv() => {
                 let Some(torrent) = item else { break "output_closed" };
                 total_torrents += 1;
-                unique_hashes.insert(torrent.info_hash);
+                if unique_hashes.insert(torrent.info_hash) && args.novelty_trial {
+                    crawler.novelty_delivered();
+                }
                 total_files += torrent.meta_info.files.len() as u64;
                 total_meta_bytes += torrent.metadata_size as u128;
                 total_content_bytes += torrent.meta_info.total_length().max(0) as u128;
@@ -993,6 +998,9 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             "observability_final_window": observability_final_window,
         });
         value["observe_recovery"] = args.observe_recovery.into();
+        if let Some(blocks) = crawler.novelty_blocks() {
+            value["novelty_blocks"] = serde_json::json!(blocks);
+        }
         if let Some(path) = &args.windows_jsonl {
             value["windows_jsonl"] = serde_json::json!(path.display().to_string());
             value["stop_reason"] = serde_json::json!(stop_reason);

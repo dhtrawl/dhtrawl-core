@@ -989,6 +989,7 @@ struct Inner {
     adaptive_timeout: AdaptiveSampleTimeout,
     adaptive_get_peers_timeout: AdaptiveSampleTimeout,
     kanban: KanbanSampleController,
+    novelty: Option<super::novelty::NoveltyTrial>,
     bandit: BanditScheduler,
     sought_node_id: RwLock<Id>,
     started: AtomicBool,
@@ -1109,6 +1110,7 @@ impl Crawler {
             adaptive_timeout,
             adaptive_get_peers_timeout,
             kanban,
+            novelty: config.novelty_trial.then(super::novelty::NoveltyTrial::new),
             bandit: BanditScheduler::new(config.bandit_scheduling),
             sought_node_id: RwLock::new(Id::random()),
             started: AtomicBool::new(false),
@@ -1193,6 +1195,14 @@ impl Crawler {
 
     pub fn ktable(&self) -> Arc<KTable> {
         Arc::clone(&self.inner.ktable)
+    }
+
+    pub fn novelty_delivered(&self) {
+        if let Some(trial) = &self.inner.novelty { trial.delivered(); }
+    }
+
+    pub fn novelty_blocks(&self) -> Option<Vec<super::NoveltyBlock>> {
+        self.inner.novelty.as_ref().map(|t| t.snapshot())
     }
 
     pub fn counters(&self) -> Arc<CrawlerCounters> {
@@ -2030,7 +2040,7 @@ async fn sample_infohashes(inner: Arc<Inner>, node: NodeSnapshot, claimed_at: In
     }
 }
 
-async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
+async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode, block: usize) {
     if inner.is_paused() { return; }
     let is_v6 = node.addr.is_ipv6();
     if is_v6 {
@@ -2127,6 +2137,9 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
                 }
             }
             node_sample.finish_processing();
+            if let Some(trial) = &inner.novelty {
+                trial.completed(block, node.context_bucket, node.is_revisit, discovered_count as u64, request_elapsed.as_secs_f64());
+            }
             inner.bandit.record_sample(
                 node.context_bucket,
                 discovered_count as u64,
@@ -2242,6 +2255,9 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
         }
         Err(ClientError::Krpc(_)) => {
             inner.frontier.mark_dead_ip(node.addr.ip());
+            if let Some(trial) = &inner.novelty {
+                trial.completed(block, node.context_bucket, node.is_revisit, 0, request_elapsed.as_secs_f64());
+            }
             inner.bandit.record_sample(
                 node.context_bucket,
                 0,
@@ -2262,6 +2278,9 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode) {
         }
         Err(err) => {
             inner.frontier.mark_dead_ip(node.addr.ip());
+            if let Some(trial) = &inner.novelty {
+                trial.completed(block, node.context_bucket, node.is_revisit, 0, request_elapsed.as_secs_f64());
+            }
             inner.bandit.record_sample(
                 node.context_bucket,
                 0,
@@ -2372,9 +2391,14 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            let batch = inner
-                .frontier
-                .pop_batch_scored(batch_size, Some(&inner.bandit));
+            let (block, scheduler) = match &inner.novelty {
+                Some(trial) => {
+                    let (index, candidate) = trial.assignment();
+                    (index, if candidate { &trial.scheduler } else { &inner.bandit })
+                }
+                None => (0, &inner.bandit),
+            };
+            let batch = inner.frontier.pop_batch_scored(batch_size, Some(scheduler));
             inner.counters.sample_ticks.fetch_add(1, Ordering::Relaxed);
             inner
                 .counters
@@ -2414,7 +2438,7 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                 tokio::spawn(async move {
                     let _permit = permit;
                     inner.observations.stages[SAMPLE_WORK]
-                        .work(sample_infohashes_frontier(Arc::clone(&inner), node)).await;
+                        .work(sample_infohashes_frontier(Arc::clone(&inner), node, block)).await;
                 });
             }
         }

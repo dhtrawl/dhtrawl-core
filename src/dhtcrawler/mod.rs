@@ -6,6 +6,8 @@ pub mod crawler;
 pub mod frontier;
 pub mod ignore_hashes;
 pub mod observation;
+mod novelty;
+pub use novelty::Block as NoveltyBlock;
 mod recovery;
 pub use recovery::RecoveryStats;
 
