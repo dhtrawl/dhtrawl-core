@@ -47,6 +47,11 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 
 <div class="chart-grid" markdown="0">
   <div class="chart-card wide">
+    <h3>Phase 6.5 · HK 同机对照 / Same-host ABBA</h3>
+    <div class="chart-box"><canvas id="phase65hk"></canvas></div>
+    <p class="chart-note">A 基线 / baseline · B 配对实验 / paired trial · 24184 对 / pairs · 仅实验成功 / treatment only 4425 · 仅对照成功 / control only 4359 · <a href="https://dhtrawl.github.io/page/#phase65hk-120-r2">数据 / Data</a> · <a href="adaptive-peers.html">推导</a> · <a href="adaptive-peers.en.html">Proof</a></p>
+  </div>
+  <div class="chart-card wide">
     <h3>Phase 6.4 · HK 同机对照 / Same-host ABBA</h3>
     <div class="chart-box"><canvas id="phase64hk"></canvas></div>
     <p class="chart-note">A 基线 / baseline · B 配对实验 / paired trial · 466 对 / pairs · 仅实验成功 / treatment only 18 · 仅对照成功 / control only 0 · <a href="https://dhtrawl.github.io/page/#phase64hk-120-r2">数据 / Data</a> · <a href="peer-merge.html">推导</a> · <a href="peer-merge.en.html">Proof</a></p>
@@ -100,6 +105,13 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   Chart.defaults.borderColor = 'rgba(148,163,184,0.16)';
   const grid = 'rgba(148,163,184,0.16)';
   const text = '#cbd5e1';
+
+  new Chart(document.getElementById('phase65hk'), {
+    type:'bar',data:{labels:['A · R1','B · R2','B · R3','A · R4'],
+      datasets:[{label:'唯一产出 / Unique per second',data:[53.836, 61.892, 60.369, 75.693],
+        backgroundColor:['#60a5fa','#2dd4bf','#2dd4bf','#60a5fa']}]},
+    options:{responsive:true,maintainAspectRatio:false,scales:{y:{beginAtZero:true}}}
+  });
 
   new Chart(document.getElementById('phase64hk'), {
     type:'bar',data:{labels:['A · R1','B · R2','B · R3','A · R4'],

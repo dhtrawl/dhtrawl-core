@@ -41,6 +41,8 @@ nav:
       - Performance Testing (EN): benchmark.en.md
       - 优化历程 (中文): optimization-history.md
       - Optimization History (EN): optimization-history.en.md
+      - Peer 排序与双栈调度 (中文): adaptive-peers.md
+      - Adaptive Peer Scheduling (EN): adaptive-peers.en.md
       - 优化路线图 (中文): roadmap.md
       - Optimization Roadmap (EN): roadmap.en.md
   - 数学与观测 / Math & Observability:

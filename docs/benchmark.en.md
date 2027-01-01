@@ -77,8 +77,38 @@ This document records the conditions, methodology, results, and caveats for real
 | 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R2 · B | **46.17/s** (5,555 unique) | Paired trial |
 | 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R3 · B | **42.95/s** (5,172 unique) | Paired trial |
 | 2027-01-01 | `fcc598e` | 120s | Phase 6.4 HK · R4 · A | **63.78/s** (7,673 unique) | Same-host baseline |
+| 2027-01-01 | `60ac516` | 120s | Phase 6.5 HK · R1 · A | **53.84/s** (6,476 unique) | Same-host baseline |
+| 2027-01-01 | `60ac516` | 120s | Phase 6.5 HK · R2 · B | **61.89/s** (7,447 unique) | Paired trial |
+| 2027-01-01 | `60ac516` | 120s | Phase 6.5 HK · R3 · B | **60.37/s** (7,264 unique) | Paired trial |
+| 2027-01-01 | `60ac516` | 120s | Phase 6.5 HK · R4 · A | **75.69/s** (9,104 unique) | Same-host baseline |
 
 > Every future benchmark round must add a new row to this table and update the corresponding charts and `optimization-history` docs.
+
+## Phase 6.5 · Online ranking and dual-stack scheduling under a fixed cap
+
+[Proof, protocols, papers and reproduction](adaptive-peers.en.md) · [HK ABBA](https://dhtrawl.github.io/page/#phase65hk-120-r2)
+
+Both B runs together yielded 24,184 complete 20 s pairs. Scored ordering succeeded 6,207 times and original ordering succeeded 6,141 times. 4,425 pairs succeeded only with scoring and 4,359 only with original ordering. Paired difference **+0.27 percentage points**, two-sided exact p = 0.48798. Assuming independent pairs, the approximate 95% interval is [-0.49, +1.03] percentage points.
+
+Pooled unique rates were 64.76/s in baseline A and 61.13/s in experiment B (-5.61%). The equal-weight ABBA contrast was -3.63/s. Unique results per CPU second changed from 75.04 to 70.51.
+
+Both arms in B share the adaptive scheduler. Only treatment reorders and replaces. The paired contrast measures first-job success. Replacement wins include short follow-up and do not measure net gains. Network conditions affect the host comparison. The baselines differed by 21.86/s and observed host throughput did not improve. The ranking interval spans zero. Keep this opt-in and hold longer runs. Next, switch only the dual-stack scheduler while retaining original ordering and compare verified throughput and CPU cost across repeated blocks on the same host.
+
+Each run deduplicates independently. Total output equals the unique count. CPU shows mean and window peak. RSS shows final and peak values.
+
+| HK | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok | sample_hashes_new / ignored | get_peers_ok |
+|---|---|---|---|---|---|---|---|---|
+| R1 · A | 6,476 / 6,476 | 53.84 | 85.96 / 87.15 | 196.06 / 201.66 | 2,108 / 978 | 4,592 | 72,234 / 2,920 | 116,097 |
+| R2 · B | 7,447 / 7,447 | 61.89 | 87.16 / 91.25 | 199.60 / 199.60 | 2,095 / 587 | 4,080 | 71,867 / 5,409 | 129,673 |
+| R3 · B | 7,264 / 7,264 | 60.37 | 86.25 / 90.36 | 202.84 / 202.84 | 2,097 / 766 | 4,047 | 68,160 / 6,107 | 117,317 |
+| R4 · A | 9,104 / 9,104 | 75.69 | 86.65 / 89.22 | 197.98 / 199.65 | 2,078 / 724 | 4,234 | 71,311 / 8,061 | 120,623 |
+
+| Run | Assigned T/C | T TCP/cap | C TCP/cap | Pairs | T only/C only | Delta pp | Tail wins/picks | Late wins/picks |
+|---|---|---|---|---|---|---|---|---|
+| R2 · B | 14373 / 14371 | 34,841 / 36,737 | 35,033 / 36,519 | 12,280 | 2,266 / 2,261 | +0.04 | 17 / 57 | 1 / 9 |
+| R3 · B | 14576 / 14576 | 35,763 / 37,517 | 35,805 / 37,556 | 11,904 | 2,159 / 2,098 | +0.51 | 22 / 64 | 6 / 27 |
+
+Same binary. A uses the original path. B adds `--adaptive-peer-trial` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `/var/tmp/phase65hk-6a8ebbb-20270101/120-r{1,2,3,4}.{summary.json,jsonl}`
 
 ## Phase 6.4 · Merge duplicate replies during a live job
 
