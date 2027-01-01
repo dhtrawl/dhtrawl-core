@@ -1,6 +1,6 @@
 # AGENTS.md — Agent 工作准则
 
-> Key rule (English): Benchmark runs only on `bench-host`; builds happen on `build-host`; never run concurrent benches or kill a running 5h/24h bench; write every result into bilingual docs and charts; a new optimization must not regress the 30-minute benchmark below the current baseline, otherwise revert it.
+> Run benchmarks only on `bench-host` and build on `build-host`. Never run concurrent benchmarks. Protect ongoing runs unless the early-stop rule in §3.1 applies. Once continued deterioration is confirmed, stop promptly, preserve partial results and record the lesson in both languages. Document all runs and revert optimizations that fail the 30-minute baseline.
 
 ## 1. 测试与构建环境
 
@@ -11,7 +11,7 @@
 - **构建在 `build-host`（`<build-host>`）上进行**，编译完成后将 bench 二进制 scp 到 `bench-host:/tmp/bitmagnet-benchN`（按序号递增，例如 `bitmagnet-bench3`、`bitmagnet-bench4`）。
   - 不要覆盖正在运行的二进制文件。
   - 不要并发运行两个 bench；同一时间只允许一个性能测试占用 `bench-host`。
-  - 不要 kill 正在运行的 5 小时 / 24 小时 / 30 分钟 bench；如必须停完整实例，先确认没有正在跑的长测。
+  - 保护正在运行的 30 分钟、5 小时和 24 小时测试。达到第 3.1 节提前停止条件时按该节执行。停完整实例前先确认没有长测在运行。
 - 不要使用 root 跑无限制并发；不要操作其他主机、线上容器或无关服务。
 - 完整应用端到端测试如需临时启动，必须按 README/docker-compose 环境记录命令，并明确端口和清理方式。
 
@@ -43,6 +43,13 @@ bitmagnet-bench crawl \
   - 如有必要补充 `sample_fail`、`metadata_processed`、队列丢弃、`nodes_evicted` 等计数器。
 - 所有结果必须来自真实运行；**不得编造、估算或外推未实测数据**。尚未验证的结论必须标注“待验证 / pending validation”。
 
+### 3.1 明确持续退化时尽快停测并记录经验
+
+- **一旦有明确、可复核的证据确认继续运行或延长测试只会使目标指标进一步下降，立即停止本轮，取消同一方案尚未启动的更长测试。** 本条也适用于 30 分钟、5 小时和 24 小时测试，无需等到计划结束。
+- **判断依据**应包含本轮目标、相同条件和已运行时长的基线或同期对照、连续等长窗口的实测差值，以及为何后续无法恢复的证据，例如已确认的不可恢复故障或可证明的剩余产出上限。单个低谷、累计均速自然下降、短时网络波动、尚未到达恢复窗口或随访不足，均不能单独作为依据。证据不足时继续观测，注明下次检查点，禁止用趋势外推代替实测。
+- **停止范围**限于已核对主机、运行编号、二进制路径和 PID 的目标测试。先阻止该方案自动进入下一档，再优先使用支持落盘的正常终止方式，例如启用 JSONL 时向目标进程发送 SIGINT。确认进程退出并保留原始 JSONL、汇总和日志。若缺少最终记录，标明最后一个完整窗口。禁止批量杀进程、覆盖文件或影响其他任务。
+- **复盘与发布**按第 4 节同步中英文记录和图表，标注“提前停止 / stopped early”，写明版本、配置、计划与实际时长、停止时间、原始路径、实测指标、对照差值、停测依据、已知原因与待验证假设、经验和下一步改法。未完成轮次单列，不计入完整时长排名、稳定性结论或通过验收的记录。已触发回归门槛时仍按第 5 节回退。
+
 ## 4. 文档、图表与发布
 
 - **每一次测试结果都必须写入文档**：
@@ -69,7 +76,7 @@ bitmagnet-bench crawl \
 ## 6. 禁止事项
 
 - 禁止在非 `bench-host` 主机上运行 crawler/bench 性能测试。
-- 禁止覆盖或 kill 正在运行的 bench 二进制/进程（尤其是 5h/24h 长测）。
+- 禁止覆盖运行中的二进制文件，禁止在第 3.1 节规定之外擅自中断测试。
 - 禁止并发运行多个 bench 或对 `bench-host` 施加额外压测任务。
 - 禁止修改无关代码、线上容器或其他主机。
 - 禁止使用未经实测的数据、外推数据或把待验证结果写成已确认结论。
