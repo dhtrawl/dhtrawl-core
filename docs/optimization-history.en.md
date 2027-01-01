@@ -16,6 +16,17 @@ The quota was intentional. Without previous host events, CPU overload and OOM re
 
 `TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
 
+## Phase 6.8 · Fresh-node selection
+
+Pairs of adjacent 30-second blocks use randomized order. Control uses the main scoring rule. Treatment learns only from fresh dispatches and scores new hashes per RPC second. Both policies observe the same traffic. Rates by arm use unique metadata delivery time in the first four blocks. Delays can carry outcomes into the next block. Whole-run figures include the tail. Long-run yield requires later validation.
+
+| Run | Control / candidate unique/s | Unique / rate | CPU mean / peak % | RSS end / peak MiB | Nodes / hashes | Sample OK / new / ignored | Get peers OK / metadata OK / queue drops |
+|---|---|---|---|---|---|---|---|
+| [120-r1](https://dhtrawl.github.io/page/#phase68-120-r1) | 95.05 / 105.05 | 12039 / 100.16 | 86.20 / 92.89 | 239.7 / 241.8 | 2048 / 1091 | 11872 / 157473 / 10558 | 245692 / 12039 / 0 |
+| [120-r2](https://dhtrawl.github.io/page/#phase68-120-r2) | 92.95 / 109.42 | 12151 / 101.22 | 86.35 / 89.68 | 244.1 / 245.0 | 2049 / 931 | 11211 / 154710 / 10308 | 240992 / 12151 / 0 |
+
+`/var/tmp/phase68-488189e-20270101/120-r{1,2}.{jsonl,summary.json}` · `--novelty-trial --scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30`
+
 ## Phase 6.7 · 660 seconds on the same host
 
 B (`f591750`) ran first, followed by main A (`11050be`). In A → B order, unique throughput was **115.19 → 114.11/s (-0.94%)**. From the saved boundary nearest 120 seconds until the end, the rates were 119.01 → 119.10/s. Output per CPU second went from 126.84 to 132.43.
