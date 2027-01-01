@@ -16,6 +16,38 @@ The quota was intentional. Without previous host events, CPU overload and OOM re
 
 `TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
 
+## Phase 6.7 · Dual-stack scheduling and targeted recovery after PR #2
+
+The original host ran serial cold starts in ABBA order. A is merged main `11050be`, B is experiment `f591750`. Total unique counts divided by total elapsed seconds per arm give **99.43 → 99.71/s (+0.28%)**.
+
+The paired relative differences were −7.37% and +8.37%. Mean process CPU rose from 82.89% to 85.50%, and output per CPU second fell from 119.95 to 116.62. Neither a reproducible throughput gain nor improved efficiency is established. Both features remain opt-in on [the experiment branch](https://github.com/dhtrawl/dhtrawl-core/commit/f591750).
+
+Every 15 seconds B adjusts sampling weights from first verified credits and new hashes by discovery origin. History has a 60-second half-life. Weights stay within 0.75–1.25 and exploration remains at 5%. The 120-second runs end before the 300-second cooldown. They measure startup, scheduling and instrumentation only. Recovery requires 30 minutes of follow-up after assignment. The 30-minute gate, full day and replication at other times remain pending validation. The table shows mean and peak window process CPU, then final and peak RSS.
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [120-r1 A](https://dhtrawl.github.io/page/#phase67-120-r1) | 12,275 / 12,275 | 102.20 | 84.55 / 92.74 | 236.13 / 236.13 | 2,048 / 707 | 11,198 / 8,549 | 150,497 / 12,039 | 240,665 | 0 / 14,383 |
+| [120-r2 B](https://dhtrawl.github.io/page/#phase67-120-r2) | 11,368 / 11,368 | 94.67 | 83.82 / 91.00 | 234.37 / 234.37 | 2,048 / 750 | 11,496 / 8,649 | 155,558 / 12,114 | 238,976 | 0 / 15,615 |
+| [120-r3 B](https://dhtrawl.github.io/page/#phase67-120-r3) | 12,578 / 12,578 | 104.75 | 87.17 / 92.18 | 235.87 / 238.80 | 2,090 / 1,246 | 11,700 / 9,562 | 152,397 / 13,348 | 255,322 | 0 / 14,199 |
+| [120-r4 A](https://dhtrawl.github.io/page/#phase67-120-r4) | 11,607 / 11,607 | 96.65 | 81.23 / 86.20 | 252.64 / 252.64 | 2,062 / 824 | 10,765 / 10,036 | 131,929 / 13,639 | 245,273 | 0 / 8,360 |
+
+| B | Credit IPv4 / IPv6 | Favor IPv4 / IPv6 / neutral | Recovery TCP / verified |
+|---|---|---|---|
+| 120-r2 B | 10,419 / 372 | 6 / 0 / 6 | 0 / 0 |
+| 120-r3 B | 11,566 / 434 | 6 / 0 / 5 | 0 / 0 |
+
+`TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 120` · B `--adaptive-yield --recovery-trial` · `/var/tmp/phase67-c0b7e19-20270101/120-r{1,2,3,4}.{summary.json,jsonl}`
+
+### Why the two time scales matter
+
+[Phase 6.1 over 24 hours](https://dhtrawl.github.io/page/#phase61-24h) uses the closest saved windows to each four-hour boundary. From first to last segment, successful samples rose from 249.81 to 415.40/s while the share of new hashes fell from 19.55% to 4.90%. Completed metadata tasks went from 515.51 to 117.62/s and unique output from 95.07 to 14.34/s. This illustrates the limits of ranking sources by response volume alone. It cannot identify the network family as the cause.
+
+Keep the existing reward per sample slot-second and adjust it using first verified credits by discovery origin. For each family, decay previous new hashes N and credits C by `2^(-Δt/60)` before adding the current increments. The pooled rate is `p=(C4+C6)/(N4+N6)`. The regularized signals are `rᵢ=min(1,(Cᵢ+128p)/(Nᵢ+128))`. Delayed completions can cross windows, so these signals do not measure matched-cohort probabilities.
+
+Let `z=(r6−r4)/(r6+r4)`. Target zero when the absolute gap is below 0.03 and otherwise clip to ±0.25. Move by up to 0.08 from the previous tilt toward the target, producing x and weights `(1−x,1+x)`. This minimizes squared distance to the target within the permitted step. The loss decreases to the left of the target and increases to its right, so the nearest feasible point is optimal. This result applies only to that local objective. Changing supply, latency and queuing preclude a claim of optimal daily throughput.
+
+Return to neutral when either family has no new hashes this interval, either discounted new count falls below 128, combined credits are below 32, or queue pressure triggers the guard. Phase 6.1 samples 1/1024 of hashes, assigns randomized pairs within strata and attempts a single untried peer only with spare capacity. Unique output already includes direct recoveries. Evaluate recovery by the difference between fully followed arms, and scheduling by comparing early, final 12-hour and full-day rates at matched durations.
+
 ## PR #2 · 30-minute comparison on the original benchmark host
 
 On the original benchmark host, main A (`16ec5ef`) ran first, then the revised build B (`f9812e5`), for 30 minutes each. Unique rate **114.10 → 112.88/s (-1.07%)**. Mean CPU changed by -3.17 pp and peak RSS by -9.82 MiB. Unique results per CPU second changed from 123.87 to 126.91 (+2.45%).

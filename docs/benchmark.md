@@ -96,6 +96,10 @@
 | 2027-01-01 | `16ec5ef` | 1800s | PR #2 Bench · 1800-r1 A | **114.10/s** (205,409 unique) | 主线 |
 | 2027-01-01 | `f9812e5` | 1800s | PR #2 Bench · 1800-r2 B | **112.88/s** (203,214 unique) | 修订版 |
 | 2027-01-01 | `16ec5ef` | 1800s | HK CPU 40% · 1800 A | **21.61/s** (38,920 unique) | 限额诊断 |
+| 2027-01-01 | `11050be` | 120s | Phase 6.7 · 120-r1 A | **102.20/s** (12,275 unique) | 短测 |
+| 2027-01-01 | `f591750` | 120s | Phase 6.7 · 120-r2 B | **94.67/s** (11,368 unique) | 短测 |
+| 2027-01-01 | `f591750` | 120s | Phase 6.7 · 120-r3 B | **104.75/s** (12,578 unique) | 短测 |
+| 2027-01-01 | `11050be` | 120s | Phase 6.7 · 120-r4 A | **96.65/s** (11,607 unique) | 短测 |
 
 > 以后每轮测试都必须往这张表追加新行，并同步更新对应图表和 `optimization-history` 文档。
 
@@ -110,6 +114,28 @@
 | [1800 A](https://dhtrawl.github.io/page/#pr2diag-1800) | 38,920 / 38,920 | 21.61 | 38.15 / 41.23 | 187.05 / 190.48 | 2,048 / 842 | 25,424 / 23,025 | 386,586 / 60,567 | 693,447 | 0 / 0 |
 
 `TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
+
+## Phase 6.7 · 合并 PR #2 后的双栈调度与定向恢复
+
+原基准机按 ABBA 串行冷启动。A 为合并后的 `11050be`，B 为实验分支 `f591750`。按实际秒数合并去重均速 **99.43 → 99.71 条/秒（+0.28%）**。
+
+两组相邻对照的差值为 −7.37% 和 +8.37%。平均进程 CPU 从 82.89% 升到 85.50%，每 CPU 秒产出从 119.95 条降至 116.62 条。尚无可复现的提速或效率收益，两个开关仅在[实验分支](https://github.com/dhtrawl/dhtrawl-core/commit/f591750)提供，默认关闭。
+
+B 每 15 秒以发现来源的首次验证数和新哈希数调整采样权重。历史半衰期 60 秒，权重范围 0.75–1.25。保留 5% 探索。120 秒尚未到 300 秒恢复冷却期，仅测冷启动、调度及观测开销。恢复净增益须按入组后 30 分钟完整随访计算。30 分钟、全天及跨时段复现待验证。表内 CPU 为进程平均值和窗口峰值，RSS 为结束值和峰值。
+
+| Run | Total = unique / metadata_success | /s | CPU % | RSS MiB | KTable nodes / hashes | sample_ok / fail | sample_hashes_new / ignored | get_peers_ok | Hash drops / UDP errors |
+|---|---|---|---|---|---|---|---|---|---|
+| [120-r1 A](https://dhtrawl.github.io/page/#phase67-120-r1) | 12,275 / 12,275 | 102.20 | 84.55 / 92.74 | 236.13 / 236.13 | 2,048 / 707 | 11,198 / 8,549 | 150,497 / 12,039 | 240,665 | 0 / 14,383 |
+| [120-r2 B](https://dhtrawl.github.io/page/#phase67-120-r2) | 11,368 / 11,368 | 94.67 | 83.82 / 91.00 | 234.37 / 234.37 | 2,048 / 750 | 11,496 / 8,649 | 155,558 / 12,114 | 238,976 | 0 / 15,615 |
+| [120-r3 B](https://dhtrawl.github.io/page/#phase67-120-r3) | 12,578 / 12,578 | 104.75 | 87.17 / 92.18 | 235.87 / 238.80 | 2,090 / 1,246 | 11,700 / 9,562 | 152,397 / 13,348 | 255,322 | 0 / 14,199 |
+| [120-r4 A](https://dhtrawl.github.io/page/#phase67-120-r4) | 11,607 / 11,607 | 96.65 | 81.23 / 86.20 | 252.64 / 252.64 | 2,062 / 824 | 10,765 / 10,036 | 131,929 / 13,639 | 245,273 | 0 / 8,360 |
+
+| B | Credit IPv4 / IPv6 | Favor IPv4 / IPv6 / neutral | Recovery TCP / verified |
+|---|---|---|---|
+| 120-r2 B | 10,419 / 372 | 6 / 0 / 6 | 0 / 0 |
+| 120-r3 B | 11,566 / 434 | 6 / 0 / 5 | 0 / 0 |
+
+`TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 120` · B `--adaptive-yield --recovery-trial` · `/var/tmp/phase67-c0b7e19-20270101/120-r{1,2,3,4}.{summary.json,jsonl}`
 
 ## PR #2 · 原基准机 30 分钟复测
 
