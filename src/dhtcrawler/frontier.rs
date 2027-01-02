@@ -28,6 +28,7 @@ pub struct FrontierNode {
     pub id: Id,
     pub addr: SocketAddr,
     pub is_revisit: bool,
+    pub marginal: bool,
     /// Fresh admission time or scheduled revisit eligibility time.
     pub ready_at: Instant,
     /// Low-dimensional context bucket `(source, family, 3-bit ID prefix)` for Bandit scheduling.
@@ -299,6 +300,7 @@ impl FrontierInner {
             id: entry.id,
             addr: entry.addr,
             is_revisit: true,
+            marginal: false,
             ready_at: entry.next_sample_at,
             context_bucket: entry.context_bucket,
             zero_streak: entry.zero_streak,
@@ -585,6 +587,10 @@ impl SampleFrontier {
     }
 
     pub fn pop_batch_scored(&self, limit: usize, bandit: Option<&BanditScheduler>) -> PopBatch {
+        self.pop_budget_trial(limit, bandit, None)
+    }
+
+    pub(super) fn pop_budget_trial(&self, limit: usize, bandit: Option<&BanditScheduler>, treatment: Option<bool>) -> PopBatch {
         if limit == 0 {
             return PopBatch::default();
         }
@@ -609,6 +615,21 @@ impl SampleFrontier {
             };
             nodes.push(node);
             revisit += 1;
+        }
+
+        // Only compare the marginal slot when the ordinary allowance was consumed
+        // and the head of the revisit queue is already eligible.
+        let mut contested = false;
+        if treatment.is_some() && revisit == revisit_cap && revisit_cap < limit && inner.total_queued > 0 {
+            inner.clean_time_top();
+            contested = inner.revisit_by_time.peek().is_some_and(|Reverse((at, _))| *at <= now);
+            if contested && treatment == Some(true) {
+                if let Some(mut node) = inner.pop_due_revisit(now) {
+                    node.marginal = true;
+                    nodes.push(node);
+                    revisit += 1;
+                }
+            }
         }
 
         if inner.stratified {
@@ -656,6 +677,7 @@ impl SampleFrontier {
                     id,
                     addr,
                     is_revisit: false,
+                    marginal: false,
                     ready_at,
                     context_bucket: b_idx as u8,
                     zero_streak: 0,
@@ -688,12 +710,17 @@ impl SampleFrontier {
                     id,
                     addr,
                     is_revisit: false,
+                    marginal: false,
                     ready_at,
                     context_bucket: bucket,
                     zero_streak: 0,
                 });
                 fresh += 1;
             }
+        }
+
+        if contested && treatment == Some(false) && fresh > 0 {
+            nodes[revisit_cap].marginal = true;
         }
 
         // If fresh nodes ran short, fill any remaining batch capacity with additional due revisits.
@@ -933,6 +960,27 @@ mod tests {
         assert!(frontier.schedule_revisit(Id([1; 20]), addr(8, 8, 1, 1), Duration::from_secs(300)));
         assert!(!frontier.schedule_revisit(Id([2; 20]), addr(8, 8, 1, 2), Duration::from_secs(300)));
         assert_eq!(frontier.occupancy(), (0, 3, 1, 1));
+    }
+
+    #[test]
+    fn budget_trial_marks_one_competing_slot_without_growing_batch() {
+        for (arm, expected) in [(None, 3), (Some(false), 3), (Some(true), 4)] {
+            let now = Arc::new(Mutex::new(Instant::now()));
+            let clock = Arc::clone(&now);
+            let frontier = SampleFrontier::new(32, 16, 100, 0.001, Duration::from_secs(3600),
+                Box::new(move || *clock.lock().unwrap()));
+            for n in 1..=8 {
+                assert!(frontier.schedule_revisit(Id([n; 20]), addr(8, 8, 1, n), Duration::from_secs(300)));
+            }
+            *now.lock().unwrap() += Duration::from_secs(301);
+            frontier.push_discovered((1..=8).map(|n| (Id([n+8; 20]), addr(8, 8, 2, n))), false, |_| true);
+            let batch = frontier.pop_budget_trial(5, None, arm);
+            assert_eq!(batch.nodes.len(), 5);
+            assert_eq!(batch.revisit, expected);
+            let marked: Vec<_> = batch.nodes.iter().filter(|n| n.marginal).collect();
+            assert_eq!(marked.len(), usize::from(arm.is_some()));
+            if let Some(treatment) = arm { assert_eq!(marked[0].is_revisit, treatment); }
+        }
     }
 
     #[test]

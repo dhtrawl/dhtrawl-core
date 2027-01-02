@@ -16,17 +16,23 @@ pub struct Block {
     fresh: SampleTotals,
     revisit: SampleTotals,
     unique_at_delivery: u64,
+    marginal_dispatched: u64,
+    marginal_new: u64,
+    marginal_rpc_micros: u64,
+    marginal_verified: u64,
+    marginal_tracking_evictions: u64,
 }
 
 pub(super) struct NoveltyTrial {
     pub scheduler: BanditScheduler,
+    origins: Mutex<Vec<Option<(u64, usize)>>>,
     start: Instant,
     blocks: Mutex<Vec<Block>>,
 }
 
 impl NoveltyTrial {
     pub fn new() -> Self {
-        Self { scheduler: BanditScheduler::new(true), start: Instant::now(), blocks: Mutex::new(Vec::new()) }
+        Self { origins: Mutex::new(Vec::new()), scheduler: BanditScheduler::new(true), start: Instant::now(), blocks: Mutex::new(Vec::new()) }
     }
 
     fn current(&self, blocks: &mut Vec<Block>) -> usize {
@@ -44,16 +50,45 @@ impl NoveltyTrial {
         (index, blocks[index].candidate)
     }
 
-    pub fn completed(&self, index: usize, bucket: u8, revisit: bool, new: u64, seconds: f64) {
-        if !revisit {
+    pub fn completed(&self, index: usize, bucket: u8, revisit: bool, new: u64, seconds: f64, marginal: bool, learn: bool) {
+        if learn && !revisit {
             self.scheduler.record_sample(bucket, new, seconds, true);
         }
         let mut blocks = self.blocks.lock().unwrap();
         let block = &mut blocks[index];
+        if marginal {
+            block.marginal_new += new;
+            block.marginal_rpc_micros += (seconds * 1e6) as u64;
+        }
         let totals = if revisit { &mut block.revisit } else { &mut block.fresh };
         totals.completed += 1;
         totals.new_hashes += new;
         totals.rpc_micros += (seconds * 1e6) as u64;
+    }
+
+    pub fn dispatched(&self, index: usize) {
+        self.blocks.lock().unwrap()[index].marginal_dispatched += 1;
+    }
+
+    pub fn remember(&self, generation: u64, index: usize) {
+        let mut slots = self.origins.lock().unwrap();
+        if slots.is_empty() { slots.resize(32768, None); }
+        let i = generation as usize % slots.len();
+        if let Some((_, old)) = slots[i].replace((generation, index)) {
+            self.blocks.lock().unwrap()[old].marginal_tracking_evictions += 1;
+        }
+    }
+
+    pub fn verified(&self, generation: u64) {
+        let mut slots = self.origins.lock().unwrap();
+        if slots.is_empty() { return; }
+        let i = generation as usize % slots.len();
+        if let Some((g, block)) = slots[i] {
+            if g == generation {
+                slots[i] = None;
+                self.blocks.lock().unwrap()[block].marginal_verified += 1;
+            }
+        }
     }
 
     pub fn delivered(&self) {

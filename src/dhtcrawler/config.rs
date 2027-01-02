@@ -29,6 +29,7 @@ pub struct CrawlerConfig {
     pub kanban_sample_concurrency: bool,
     pub bandit_scheduling: bool,
     pub novelty_trial: bool,
+    pub revisit_budget_trial: bool,
     pub revisit_opportunity_gate: bool,
     /// Passively track delayed recovery for sampled hashes without scheduling retries.
     pub observe_recovery: bool,
@@ -63,6 +64,7 @@ impl Default for CrawlerConfig {
             kanban_sample_concurrency: true,
             bandit_scheduling: true,
             novelty_trial: false,
+            revisit_budget_trial: false,
             revisit_opportunity_gate: true,
             observe_recovery: false,
             get_peers_timeout: DEFAULT_GET_PEERS_TIMEOUT,

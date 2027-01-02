@@ -82,6 +82,8 @@ struct CrawlArgs {
     no_bandit: bool,
     #[arg(long, conflicts_with_all = ["no_bandit", "legacy_ktable_mode"])]
     novelty_trial: bool,
+    #[arg(long, conflicts_with_all = ["novelty_trial", "no_bandit", "legacy_ktable_mode"])]
+    revisit_budget_trial: bool,
     #[arg(long, help = "Disable revisit opportunity-cost admission gate")]
     no_revisit_gate: bool,
     #[arg(long, help = "Passively sample 1/1024 hashes for delayed recovery diagnostics")]
@@ -651,6 +653,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
         config.enable_scrape = false;
     }
     config.novelty_trial = args.novelty_trial;
+    config.revisit_budget_trial = args.revisit_budget_trial;
     if args.no_bandit {
         config.bandit_scheduling = false;
     }
@@ -769,7 +772,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
             item = rx.recv() => {
                 let Some(torrent) = item else { break "output_closed" };
                 total_torrents += 1;
-                if unique_hashes.insert(torrent.info_hash) && args.novelty_trial {
+                if unique_hashes.insert(torrent.info_hash) && (args.novelty_trial || args.revisit_budget_trial) {
                     crawler.novelty_delivered();
                 }
                 total_files += torrent.meta_info.files.len() as u64;
@@ -999,6 +1002,7 @@ async fn run_crawl(args: CrawlArgs) -> Result<(), String> {
         });
         value["observe_recovery"] = args.observe_recovery.into();
         if let Some(blocks) = crawler.novelty_blocks() {
+            value["revisit_budget_trial"] = args.revisit_budget_trial.into();
             value["novelty_blocks"] = serde_json::json!(blocks);
         }
         if let Some(path) = &args.windows_jsonl {

@@ -1110,7 +1110,7 @@ impl Crawler {
             adaptive_timeout,
             adaptive_get_peers_timeout,
             kanban,
-            novelty: config.novelty_trial.then(super::novelty::NoveltyTrial::new),
+            novelty: (config.novelty_trial || config.revisit_budget_trial).then(super::novelty::NoveltyTrial::new),
             bandit: BanditScheduler::new(config.bandit_scheduling),
             sought_node_id: RwLock::new(Id::random()),
             started: AtomicBool::new(false),
@@ -2108,6 +2108,11 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode, block
                     ],
                 ));
                 if !ignored {
+                    if node.marginal {
+                        if let (Some(trial), Some(generation)) = (&inner.novelty, source_generation) {
+                            trial.remember(generation, block);
+                        }
+                    }
                     discovered_count += 1;
                     bucket.new_hash();
                     node_sample.new_hash();
@@ -2138,7 +2143,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode, block
             }
             node_sample.finish_processing();
             if let Some(trial) = &inner.novelty {
-                trial.completed(block, node.context_bucket, node.is_revisit, discovered_count as u64, request_elapsed.as_secs_f64());
+                trial.completed(block, node.context_bucket, node.is_revisit, discovered_count as u64, request_elapsed.as_secs_f64(), node.marginal, inner.config.novelty_trial);
             }
             inner.bandit.record_sample(
                 node.context_bucket,
@@ -2256,7 +2261,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode, block
         Err(ClientError::Krpc(_)) => {
             inner.frontier.mark_dead_ip(node.addr.ip());
             if let Some(trial) = &inner.novelty {
-                trial.completed(block, node.context_bucket, node.is_revisit, 0, request_elapsed.as_secs_f64());
+                trial.completed(block, node.context_bucket, node.is_revisit, 0, request_elapsed.as_secs_f64(), node.marginal, inner.config.novelty_trial);
             }
             inner.bandit.record_sample(
                 node.context_bucket,
@@ -2279,7 +2284,7 @@ async fn sample_infohashes_frontier(inner: Arc<Inner>, node: FrontierNode, block
         Err(err) => {
             inner.frontier.mark_dead_ip(node.addr.ip());
             if let Some(trial) = &inner.novelty {
-                trial.completed(block, node.context_bucket, node.is_revisit, 0, request_elapsed.as_secs_f64());
+                trial.completed(block, node.context_bucket, node.is_revisit, 0, request_elapsed.as_secs_f64(), node.marginal, inner.config.novelty_trial);
             }
             inner.bandit.record_sample(
                 node.context_bucket,
@@ -2391,14 +2396,15 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            let (block, scheduler) = match &inner.novelty {
+            let (block, scheduler, budget) = match &inner.novelty {
                 Some(trial) => {
                     let (index, candidate) = trial.assignment();
-                    (index, if candidate { &trial.scheduler } else { &inner.bandit })
+                    (index, if candidate && inner.config.novelty_trial { &trial.scheduler } else { &inner.bandit },
+                     (inner.config.revisit_budget_trial && index >= 60).then_some(candidate))
                 }
-                None => (0, &inner.bandit),
+                None => (0, &inner.bandit, None),
             };
-            let batch = inner.frontier.pop_batch_scored(batch_size, Some(scheduler));
+            let batch = inner.frontier.pop_budget_trial(batch_size, Some(scheduler), budget);
             inner.counters.sample_ticks.fetch_add(1, Ordering::Relaxed);
             inner
                 .counters
@@ -2434,6 +2440,9 @@ async fn sample_infohashes_loop(inner: Arc<Inner>, shutdown: CancellationToken) 
                     .counters
                     .sample_dispatched_total
                     .fetch_add(1, Ordering::Relaxed);
+                if node.marginal {
+                    if let Some(trial) = &inner.novelty { trial.dispatched(block); }
+                }
                 let inner = Arc::clone(&inner);
                 tokio::spawn(async move {
                     let _permit = permit;
@@ -3169,6 +3178,11 @@ fn spawn_metadata_workers(
                             winning_peer,
                         ) {
                             inner.bandit.record_verified_bonus(origin_bucket);
+                            if inner.config.revisit_budget_trial {
+                                if let (Some(trial), Some(generation)) = (&inner.novelty, req.source_generation) {
+                                    trial.verified(generation);
+                                }
+                            }
                         }
                         inner.counters.metadata_success.fetch_add(1, Ordering::Relaxed);
                         if req.retries > 0 {
