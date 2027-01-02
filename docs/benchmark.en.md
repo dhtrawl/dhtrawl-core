@@ -1319,3 +1319,10 @@ cp target/release/dhtrawl-bench dist/dhtrawl-bench-linux-amd64
 - [Hacker News discussion](https://news.ycombinator.com/item?id=37777347)
 - [MagnetDB: arXiv 2501.09275](https://arxiv.org/abs/2501.09275)
 - [IEEE DSC 2016: A Measurement Study on Mainline DHT and Magnet Link](https://ieeexplore.ieee.org/document/7866102)
+
+
+## Continuous benchmark history
+
+| Run (UTC) | Profile | Seconds | State | Unique/s | CPU % | Peak MiB |
+|---|---|---:|---|---:|---:|---:|
+| [20270102T113507Z-372ea303](https://dhtrawl.github.io/page/continuous/20270102T113507Z-372ea303.json) | baseline | 120 | complete | 95.87 | 88.95 | 239.96 |

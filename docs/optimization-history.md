@@ -659,3 +659,10 @@ timestamp,elapsed_s,rss_kb,cpu_percent,fd_count,net_rx_bytes,net_tx_bytes,net_rx
 ## Phase 6.9 · 660 秒
 
 已校验 [77,706 unique · 117.71/s](https://dhtrawl.github.io/page/continuous/#experiment)
+
+
+## 持续基准测试记录
+
+| Run (UTC) | Profile | Seconds | State | Unique/s | CPU % | Peak MiB |
+|---|---|---:|---|---:|---:|---:|
+| [20270102T113507Z-372ea303](https://dhtrawl.github.io/page/continuous/20270102T113507Z-372ea303.json) | baseline | 120 | complete | 95.87 | 88.95 | 239.96 |
