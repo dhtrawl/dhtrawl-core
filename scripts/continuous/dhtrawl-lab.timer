@@ -1,0 +1,8 @@
+[Unit]
+Description=Continue the DHT experiment schedule when the benchmark host is free
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=60s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

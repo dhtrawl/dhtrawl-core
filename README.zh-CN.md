@@ -37,6 +37,7 @@ docker compose up -d
 
 - Core 仓库：https://github.com/dhtrawl/dhtrawl-core
 - Web UI 仓库：https://github.com/dhtrawl/dhtrawl-web
+- [无人值守长期测试框架](./scripts/continuous/README.md)
 - [文档首页（GitHub Pages）](https://zerokaze420.github.io/bitmagnet-rs/)
 - [性能测试](./docs/benchmark.md)
 - [优化历程](./docs/optimization-history.md)

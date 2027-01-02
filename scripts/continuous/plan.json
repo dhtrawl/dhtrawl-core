@@ -1,0 +1,14 @@
+{
+  "version": "2027-01-02-main-vs-revisit-1",
+  "host": "vps164985-7yd",
+  "store": "/var/lib/dhtrawl-lab/runs",
+  "binary": "/opt/dhtrawl-lab/bench",
+  "sha256": "bcb53936d4e5b786d39c3a8b139edba5f5f5a69b24e97623c955f18ed5c888c0",
+  "commit": "cfa3e58",
+  "profiles": {"baseline": [], "revisit-budget": ["--revisit-budget-trial"]},
+  "qualification": [120, 120, 660, 1800],
+  "durations": [18000, 86400],
+  "floor": 22.12,
+  "reserve_mib": 640,
+  "bytes_per_second": 26000
+}

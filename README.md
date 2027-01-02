@@ -37,6 +37,7 @@ Run `dhtrawl worker run --start-paused` or set `DHTRAWL_START_PAUSED=true` to st
 
 - Core repository: https://github.com/dhtrawl/dhtrawl-core
 - Web UI repository: https://github.com/dhtrawl/dhtrawl-web
+- [Unattended benchmark runner](./scripts/continuous/README.en.md)
 - [Documentation home](https://zerokaze420.github.io/bitmagnet-rs/)
 - [Performance testing](./docs/benchmark.en.md)
 - [Optimization history](./docs/optimization-history.en.md)

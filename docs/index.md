@@ -46,6 +46,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 [完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-24h)
 
 <div class="chart-grid" markdown="0">
+  <div class="chart-card wide"><h3>持续实测 / Continuous benchmarks</h3><a href="https://dhtrawl.github.io/page/continuous/">运行历史与逐小时曲线 / Runs and hourly curves</a></div>
   <div class="chart-card wide"><h3>6.9 · 120 s × 2</h3><div class="chart-box"><canvas id="phase69"></canvas></div><a href="https://dhtrawl.github.io/page/#phase69-120-r2">数据 / Data</a></div>
   <div class="chart-card wide"><h3>6.8 · 6h</h3><div class="chart-box"><canvas id="phase68six"></canvas></div><a href="https://dhtrawl.github.io/page/#phase68-21600">数据 / Data</a></div>
   <div class="chart-card wide"><h3>6.8 · 660 / 1800s</h3><div class="chart-box"><canvas id="phase68medium"></canvas></div><a href="https://dhtrawl.github.io/page/#phase68-1800">数据 / Data</a></div>
