@@ -16,6 +16,17 @@
 
 `TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
 
+## Phase 6.9 · 启动验证
+
+两轮 120 秒串行启动测试全程使用主线选择规则。预热 30 分钟后，相邻 30 秒窗口按对随机分组。在常规重访名额已用满、有重访到期且有新节点排队时，实验组再提供一个重访名额。两组首次调度均使用主线评分。
+
+| Run | Total / unique | Unique/s | CPU mean / peak % | RSS end / peak MiB | KTable nodes / hashes | Sample OK / new / ignored | Get peers OK / metadata OK / drops | Marked dispatches |
+|---|---|---|---|---|---|---|---|---|
+| [120-r1](https://dhtrawl.github.io/page/#phase69-120-r1) | 11897 / 11897 | 99.06 | 78.26 / 88.80 | 231.38 / 236.92 | 2048 / 873 | 11172 / 150719 / 12701 | 248446 / 11897 / 0 | 0 |
+| [120-r2](https://dhtrawl.github.io/page/#phase69-120-r2) | 12598 / 12598 | 104.96 | 78.84 / 85.69 | 238.61 / 238.61 | 2050 / 762 | 12056 / 165518 / 12516 | 271672 / 12598 / 0 | 0 |
+
+`/var/tmp/phase69-256d83a-20270102/120-r{1,2}.{summary.json,jsonl}` · `--revisit-budget-trial --allow-ipv6 --scaling-factor 10 --get-peers-timeout-ms 2000 --report-interval-secs 30`
+
 ## Phase 6.8 · 首次调度节点选择
 
 每对相邻 30 秒窗口随机决定顺序。对照组使用主线评分，实验组只用首次调度的数据估计每 RPC 秒的新哈希收益。两种策略观察相同流量。分组均速按前四个窗口的去重元数据交付时间计算，延迟可能使结果跨组。全程指标包含末尾零散时间，长期收益待验证。

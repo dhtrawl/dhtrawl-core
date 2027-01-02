@@ -46,6 +46,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
 [完整窗口、对照分组和离线下载 / Full windows, trial strata and offline dashboard](https://dhtrawl.github.io/page/#phase62-24h)
 
 <div class="chart-grid" markdown="0">
+  <div class="chart-card wide"><h3>6.9 · 120 s × 2</h3><div class="chart-box"><canvas id="phase69"></canvas></div><a href="https://dhtrawl.github.io/page/#phase69-120-r2">数据 / Data</a></div>
   <div class="chart-card wide"><h3>6.8 · 6h</h3><div class="chart-box"><canvas id="phase68six"></canvas></div><a href="https://dhtrawl.github.io/page/#phase68-21600">数据 / Data</a></div>
   <div class="chart-card wide"><h3>6.8 · 660 / 1800s</h3><div class="chart-box"><canvas id="phase68medium"></canvas></div><a href="https://dhtrawl.github.io/page/#phase68-1800">数据 / Data</a></div>
   <div class="chart-card wide"><h3>6.8 · 120s × 2</h3><div class="chart-box"><canvas id="phase68"></canvas></div><a href="https://dhtrawl.github.io/page/#phase68-120-r2">数据 / Data</a></div>
@@ -149,6 +150,7 @@ High-performance Rust DHT crawler and raw data core: DHT crawler, BEP 9 metadata
   const grid = 'rgba(148,163,184,0.16)';
   const text = '#cbd5e1';
 
+  new Chart(document.getElementById('phase69'), {"type": "bar", "data": {"labels": ["R1", "R2"], "datasets": [{"label": "Unique/s", "data": [99.063, 104.963]}]}, "options": {"maintainAspectRatio": false}});
   new Chart(document.getElementById('phase68six'), {"type": "bar", "data": {"labels": ["6 h"], "datasets": [{"label": "Control unique/s", "data": [78.24962962962962]}, {"label": "Candidate unique/s", "data": [76.74722222222222]}]}, "options": {"maintainAspectRatio": false}});
   new Chart(document.getElementById('phase68medium'), {"type": "bar", "data": {"labels": ["660 s", "1800 s"], "datasets": [{"label": "Control unique/s", "data": [117.02727272727273, 119.42111111111112]}, {"label": "Candidate unique/s", "data": [116.16363636363636, 118.87777777777778]}]}, "options": {"maintainAspectRatio": false}});
   new Chart(document.getElementById('phase68'), {"type": "bar", "data": {"labels": ["R1", "R2"], "datasets": [{"label": "Control unique/s", "data": [95.05, 92.95]}, {"label": "Candidate unique/s", "data": [105.05, 109.41666666666667]}]}, "options": {"maintainAspectRatio": false}});

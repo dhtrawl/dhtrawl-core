@@ -16,6 +16,17 @@ The quota was intentional. Without previous host events, CPU overload and OOM re
 
 `TOKIO_WORKER_THREADS=1` · `--scaling-factor 10 --allow-ipv6 --get-peers-timeout-ms 2000 --report-interval-secs 30` · `--duration-secs 1800` · `CPUQuota=40%` · `/var/tmp/pr2diag-16ec5ef-20270101/1800.{summary.json,jsonl}` · `resources.csv` · `quota.log` · `lifecycle.log`
 
+## Phase 6.9 · Startup checks
+
+Two serial 120-second runs used the main selection rule. The first 30 minutes are warm-up. After warm-up, adjacent 30-second blocks randomize whether to offer one additional slot to an eligible revisit when the usual cap is reached and fresh nodes are queued. The fresh frontier uses the main scheduler in both arms.
+
+| Run | Total / unique | Unique/s | CPU mean / peak % | RSS end / peak MiB | KTable nodes / hashes | Sample OK / new / ignored | Get peers OK / metadata OK / drops | Marked dispatches |
+|---|---|---|---|---|---|---|---|---|
+| [120-r1](https://dhtrawl.github.io/page/#phase69-120-r1) | 11897 / 11897 | 99.06 | 78.26 / 88.80 | 231.38 / 236.92 | 2048 / 873 | 11172 / 150719 / 12701 | 248446 / 11897 / 0 | 0 |
+| [120-r2](https://dhtrawl.github.io/page/#phase69-120-r2) | 12598 / 12598 | 104.96 | 78.84 / 85.69 | 238.61 / 238.61 | 2050 / 762 | 12056 / 165518 / 12516 | 271672 / 12598 / 0 | 0 |
+
+`/var/tmp/phase69-256d83a-20270102/120-r{1,2}.{summary.json,jsonl}` · `--revisit-budget-trial --allow-ipv6 --scaling-factor 10 --get-peers-timeout-ms 2000 --report-interval-secs 30`
+
 ## Phase 6.8 · Fresh-node selection
 
 Pairs of adjacent 30-second blocks use randomized order. Control uses the main scoring rule. Treatment learns only from fresh dispatches and scores new hashes per RPC second. Both policies observe the same traffic. Rates by arm use unique metadata delivery time in the first four blocks. Delays can carry outcomes into the next block. Whole-run figures include the tail. Long-run yield requires later validation.
