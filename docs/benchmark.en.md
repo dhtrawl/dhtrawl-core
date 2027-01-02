@@ -107,7 +107,7 @@ This document records the conditions, methodology, results, and caveats for real
 | 2027-01-01 | `a943223` | 660s | Phase 6.8 · 660 | 116.61/s (76968 unique) | switchback |
 | 2027-01-01 | `a943223` | 1800s | Phase 6.8 · 1800 | 119.15/s (214471 unique) | switchback |
 | 2027-01-02 | `a943223` | 21600s | Phase 6.8 · 21600 | 77.50/s (1673970 unique) | switchback |
-| 2027-01-02 | `cfa3e58` | 660s | [77,706 unique · 117.71/s](https://dhtrawl.github.io/page/continuous/phase69.json) | CPU 78.86% / 90.82%, RSS 280.34 / 295.30 MiB | warm-up |
+| 2027-01-02 | `cfa3e58` | 660s | [77,706 unique · 117.71/s](https://dhtrawl.github.io/page/continuous/#experiment) | CPU 78.86% / 90.82%, RSS 280.34 / 295.30 MiB | warm-up |
 | 2027-01-02 | `cfa3e58` | 120s | Phase 6.9 · 120-r1 | 99.06/s (11897 unique) | warm-up |
 | 2027-01-02 | `cfa3e58` | 120s | Phase 6.9 · 120-r2 | 104.96/s (12598 unique) | warm-up |
 

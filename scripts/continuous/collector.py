@@ -1,5 +1,7 @@
 """Pull private archives over SSH, publish whitelisted metrics, then acknowledge backup."""
 import argparse
+import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -225,6 +227,20 @@ def phase69_snapshot(folder, plan):
     return dict(experiment=folder.name, runs=results)
 
 
+def snapshot_paths(public):
+    return public / "phase69.json", public / "phase69.json.gz"
+
+
+def snapshot_payload(snapshot, threshold):
+    raw = json.dumps(snapshot, allow_nan=False, separators=(",", ":")).encode()
+    if len(raw) <= threshold:
+        return raw, False
+    payload = gzip.compress(raw, compresslevel=6, mtime=0)
+    if gzip.decompress(payload) != raw:
+        raise ValueError("gzip round-trip verification failed")
+    return payload, True
+
+
 def publish_phase69(config):
     folder = Path(config["backup"]) / "imports/phase69-256d83a-20270102"
     if not (folder / "progress.log").exists():
@@ -234,19 +250,31 @@ def publish_phase69(config):
     public = repo / "public/continuous"
     plan = json.loads((public / "config.json").read_text())
     snapshot = phase69_snapshot(folder, plan)
-    target = public / "phase69.json"
-    if target.exists():
-        old = json.loads(target.read_text())
+    plain, compressed = snapshot_paths(public)
+    threshold = plan["gzip_above_bytes"]
+    if type(threshold) is not int or threshold < 1:
+        raise ValueError("invalid compression threshold")
+    payload, zipped = snapshot_payload(snapshot, threshold)
+    target, obsolete = (compressed, plain) if zipped else (plain, compressed)
+    raw = gzip.decompress(payload) if zipped else payload
+    manifest = {"file": target.name, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+    manifest_path = public / "phase69-file.json"
+    if compressed.exists() or plain.exists():
+        old = json.loads(gzip.decompress(compressed.read_bytes()) if compressed.exists() else plain.read_bytes())
         for name, stage in old["runs"].items():
             current = snapshot["runs"][name]
             for field in ("start", "complete", "sha256"):
                 if field in stage and current.get(field) != stage[field]:
                     raise ValueError("previously published evidence changed: " + name)
-        if old == snapshot and not command(["git", "status", "--porcelain"], repo):
+        if old == snapshot and manifest_path.exists() and json.loads(manifest_path.read_text()) == manifest and target.exists() and not obsolete.exists() and not command(["git", "status", "--porcelain"], repo):
             if command(["git", "rev-parse", "HEAD"], repo) == command(["git", "rev-parse", "origin/main"], repo):
                 return
-    save(target, snapshot)
-    publish(repo, ["public/continuous/phase69.json"], folder.name)
+    tmp = target.with_suffix(".pending")
+    tmp.write_bytes(payload)
+    tmp.replace(target)
+    save(manifest_path, manifest)
+    obsolete.unlink(missing_ok=True)
+    publish(repo, ["public/continuous"], folder.name)
 
 
 def collect(config):

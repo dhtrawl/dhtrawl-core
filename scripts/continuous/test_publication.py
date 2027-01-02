@@ -11,6 +11,16 @@ import runner
 
 
 class PublicationTest(unittest.TestCase):
+    def test_compression_threshold_and_round_trip(self):
+        import gzip
+        sample = {"windows": list(range(80))}
+        raw, zipped = collector.snapshot_payload(sample, 1000)
+        self.assertFalse(zipped)
+        packed, zipped = collector.snapshot_payload(sample, len(raw)-1)
+        self.assertTrue(zipped)
+        self.assertEqual(gzip.decompress(packed), raw)
+        self.assertEqual(collector.snapshot_payload(sample, len(raw)-1)[0], packed)
+
     def test_backup_publish_and_retry(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp)

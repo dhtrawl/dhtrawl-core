@@ -658,4 +658,4 @@ timestamp,elapsed_s,rss_kb,cpu_percent,fd_count,net_rx_bytes,net_tx_bytes,net_rx
 
 ## Phase 6.9 · 660 秒
 
-已校验 [77,706 unique · 117.71/s](https://dhtrawl.github.io/page/continuous/phase69.json)
+已校验 [77,706 unique · 117.71/s](https://dhtrawl.github.io/page/continuous/#experiment)
