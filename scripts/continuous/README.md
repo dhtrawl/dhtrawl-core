@@ -19,3 +19,5 @@
 - 添加配置时先在构建机编译，核实提交和二进制摘要，在测试机部署新文件并更新 `/etc/dhtrawl-lab/plan.json`。修改计划后生成新的配置指纹并重新取得资格数据。保留旧二进制以便复现。
 - [持续测试页面](https://dhtrawl.github.io/page/continuous/) 展示已发布的完整及中断轮次，每轮链接包含数值窗口、实验分组和小时统计。网络端点和资源名称仅在私有记录中。
 - 安装测试端时由有权限的管理员在此目录运行 `bash install-host.sh /path/to/tested-bench`；归档端使用有 SSH 访问和两个 Git 仓库推送权限的账号运行 `bash install-collector.sh`，保持用户定时器可在登出后运行。离线验证使用 `python3 -B -m unittest discover -p 'test*.py'`。
+
+本机定时器在上一轮归档结束十分钟后再拉取。它优先复用上次成功的线路，连接故障时依次尝试配置中的直连、本地 HTTP CONNECT 代理和 SSH 跳板。每条线路都校验 SSH 主机密钥和测试机主机名。可在 `~/.local/share/dhtrawl-lab/collector.json` 的 `routes` 中调整已授权节点，跳板须支持免交互认证。最近一次成功归档的时间和线路见同目录的 `route.json`。启用 `import_phase69` 后也会保存该实验的进度日志和已完成各轮的原始文件及 SHA-256。使用 `bash install-collector.sh --provision-host` 可让首次成功连接时安装固定版本的测试端并检查其定时器。

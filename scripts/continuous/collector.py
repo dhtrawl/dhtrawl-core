@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
+import tempfile
+from routes import try_routes
 from runner import digest, save
 
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}")
@@ -127,11 +130,67 @@ def publish_run(config, result):
     publish(core, paths, identifier)
 
 
+def import_phase69(ssh, root):
+    experiment = "phase69-256d83a-20270102"
+    directory = "/var/tmp/" + experiment
+    log = command([*ssh, f"if test -f {directory}/progress.log; then cat {directory}/progress.log; fi"])
+    if not log:
+        return
+    folder = root / "imports" / experiment
+    folder.mkdir(parents=True, exist_ok=True)
+    progress = folder / "progress.tmp"
+    progress.write_text(log + "\n")
+    progress.replace(folder / "progress.log")
+    for run in re.findall(r"^\S+ complete (120-r[12]|660|1800|21600)$", log, re.M):
+        marker = folder / (run + ".sha256")
+        if marker.exists():
+            continue
+        names = [run + suffix for suffix in (".summary.json", ".jsonl", ".err")]
+        sums = command([*ssh, f"cd {directory} && sha256sum " + " ".join(names)])
+        entries = dict(line.split(maxsplit=1)[::-1] for line in sums.splitlines())
+        if set(entries) != set(names):
+            raise ValueError("incomplete historical run manifest")
+        for name in names:
+            fetch(ssh, directory + "/" + name, folder / name)
+            if digest(folder / name) != entries[name]:
+                raise ValueError("historical run checksum mismatch")
+        tmp = marker.with_suffix(".tmp")
+        tmp.write_text(sums + "\n")
+        tmp.replace(marker)
+
+
 def collect(config):
     root = Path(config["backup"])
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    ssh = ["ssh","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=15",
-           "-o","ServerAliveInterval=15","-o","ServerAliveCountMax=3","-p",str(config["port"]),config["host"]]
+    def transfer(ssh):
+        if config.get("import_phase69"):
+            import_phase69(ssh, root)
+        if config.get("install_once") and not (root.parent/"provisioned").exists():
+            provision(config, ssh)
+            (root.parent/"provisioned").touch()
+        collect_connected(config, ssh, root)
+    try_routes(config, transfer)
+
+
+def provision(config, ssh):
+    # Explicit first-install opt-in. Use only the immutable checked-out install
+    # bundle and the previously pinned artifact on the authorized host.
+    bundle=Path(config["install_bundle"])
+    names=["runner.py","status.py","plan.json","install-host.sh","dhtrawl-lab.service","dhtrawl-lab.timer"]
+    with tempfile.TemporaryFile() as f:
+        with tarfile.open(fileobj=f,mode="w") as tar:
+            for name in names:
+                tar.add(bundle/name,arcname=name,recursive=False)
+        f.seek(0)
+        script=("set -eu; if ! test -f /etc/dhtrawl-lab/installed; then "
+                "d=$(mktemp -d /var/tmp/dhtrawl-lab-install.XXXXXXXX); cd \"$d\"; "
+                "tar xf -; bash install-host.sh /tmp/bitmagnet-bench13; "
+                "touch /etc/dhtrawl-lab/installed; else cat >/dev/null; fi; "
+                "systemctl is-enabled dhtrawl-lab.timer; systemctl is-active dhtrawl-lab.timer")
+        subprocess.run(ssh+[script],stdin=f,check=True,timeout=90)
+
+
+def collect_connected(config, ssh, root):
     listing = command([*ssh, f"find {REMOTE} -mindepth 2 -maxdepth 2 -name ready.json -printf '%h\\n'"])
     for remote in sorted(listing.splitlines()):
         identifier = Path(remote).name

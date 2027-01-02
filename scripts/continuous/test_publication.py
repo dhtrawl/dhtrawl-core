@@ -40,9 +40,10 @@ class PublicationTest(unittest.TestCase):
                 git(["-c","user.name=test","-c","user.email=test@localhost","commit","-m","fixture"],clone)
                 git(["push","origin","HEAD:main"],clone)
                 cfg[repo+"_clone"]=str(clone)
+            Path(cfg["backup"]).mkdir()
             with patch.object(collector,"REMOTE",str(remote)),patch.dict(os.environ,PATH=str(base)+":"+os.environ["PATH"]):
-                collector.collect(cfg)
-                collector.collect(cfg)
+                collector.collect_connected(cfg,["ssh","fixture"],Path(cfg["backup"]))
+                collector.collect_connected(cfg,["ssh","fixture"],Path(cfg["backup"]))
             self.assertTrue((base/"backup"/name/"stderr.log.gz").exists())
             self.assertTrue((folder/"backed-up").exists())
             self.assertFalse((folder/"stderr.log.gz").exists())
