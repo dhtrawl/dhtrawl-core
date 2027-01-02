@@ -8,7 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 from routes import try_routes
-from runner import digest, save
+from runner import COUNTERS, FIELDS, TOTALS, digest, numbers, save
 
 RUN_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}")
 FILES = {"result.json", "summary.json.gz", "stderr.log.gz", "windows.jsonl.gz"}
@@ -143,9 +143,12 @@ def import_phase69(ssh, root):
     progress.replace(folder / "progress.log")
     for run in re.findall(r"^\S+ complete (120-r[12]|660|1800|21600)$", log, re.M):
         marker = folder / (run + ".sha256")
-        if marker.exists():
-            continue
         names = [run + suffix for suffix in (".summary.json", ".jsonl", ".err")]
+        if marker.exists():
+            known = dict(line.split(maxsplit=1)[::-1] for line in marker.read_text().splitlines())
+            if set(known) == set(names) and all((folder / n).is_file() and
+                    digest(folder / n) == known[n] for n in names):
+                continue
         sums = command([*ssh, f"cd {directory} && sha256sum " + " ".join(names)])
         entries = dict(line.split(maxsplit=1)[::-1] for line in sums.splitlines())
         if set(entries) != set(names):
@@ -159,12 +162,100 @@ def import_phase69(ssh, root):
         tmp.replace(marker)
 
 
+def phase69_snapshot(folder, plan):
+    if (plan["schema"] != 1 or plan["experiment"] != folder.name
+            or plan["report_interval_seconds"] != 30):
+        raise ValueError("unknown Pages experiment configuration")
+    runs = plan["runs"]
+    if len(set(runs)) != len(runs) or set(runs) != {"120-r1", "120-r2", "660", "1800", "21600"}:
+        raise ValueError("invalid Phase 6.9 stage list")
+    log = (folder / "progress.log").read_text().splitlines()
+    events = {}
+    for line in log:
+        match = re.fullmatch(r"(\S+) (start|complete) (\S+)", line)
+        if match and match[3] in runs:
+            events.setdefault(match[3], {})[match[2]] = match[1]
+    results = {}
+    for name in runs:
+        stage = dict(events.get(name, {}))
+        results[name] = stage
+        marker = folder / (name + ".sha256")
+        if "complete" not in stage or not marker.exists():
+            continue
+        hashes = dict(line.split(maxsplit=1)[::-1] for line in marker.read_text().splitlines())
+        if set(hashes) != {name + ext for ext in (".jsonl", ".summary.json", ".err")}:
+            raise ValueError("incomplete archive")
+        if any(digest(folder / f) != h for f, h in hashes.items()):
+            raise ValueError("archive checksum mismatch")
+        summary = json.loads((folder / (name + ".summary.json")).read_text())
+        rows = []
+        with (folder / (name + ".jsonl")).open() as stream:
+            header = json.loads(next(stream))
+            if header["record_type"] != "header" or header["config"]["report_interval_secs"] != 30:
+                raise ValueError("unexpected recording configuration")
+            final = None
+            for line in stream:
+                item = json.loads(line)
+                if final or item["record_type"] not in ("final", "window"):
+                    raise ValueError("unexpected window sequence")
+                row = numbers(item, FIELDS)
+                row.update(numbers(item["crawl_stats"], COUNTERS))
+                if rows and row["elapsed_s"] <= rows[-1]["elapsed_s"]:
+                    raise ValueError("unordered windows")
+                rows.append(row)
+                if item["record_type"] == "final":
+                    final = item
+        if (not final or final["stop_reason"] != "duration_elapsed" or
+                summary["stop_reason"] != "duration_elapsed" or
+                final["unique_torrents"] != summary["unique_torrents"] or
+                summary["duration_secs"] != int(name.split("-")[0])):
+            raise ValueError("inconsistent run totals or duration")
+        blocks = []
+        for block in summary["novelty_blocks"]:
+            row = numbers(block, ("unique_at_delivery", "marginal_dispatched", "marginal_new",
+                                  "marginal_rpc_micros", "marginal_verified", "marginal_tracking_evictions"))
+            row["candidate"] = bool(block["candidate"])
+            for kind in ("fresh", "revisit"):
+                row[kind] = numbers(block[kind], ("completed", "new_hashes", "rpc_micros"))
+            blocks.append(row)
+        if sum(b["unique_at_delivery"] for b in blocks) != summary["unique_torrents"]:
+            raise ValueError("experiment block counts disagree")
+        stage.update(sha256=hashes, blocks=blocks, summary=numbers(summary, TOTALS),
+                     counters=numbers(summary["crawl_stats"], COUNTERS), windows=rows)
+    return dict(experiment=folder.name, runs=results)
+
+
+def publish_phase69(config):
+    folder = Path(config["backup"]) / "imports/phase69-256d83a-20270102"
+    if not (folder / "progress.log").exists():
+        return
+    repo = Path(config["page_clone"])
+    refresh(repo)
+    public = repo / "public/continuous"
+    plan = json.loads((public / "config.json").read_text())
+    snapshot = phase69_snapshot(folder, plan)
+    target = public / "phase69.json"
+    if target.exists():
+        old = json.loads(target.read_text())
+        for name, stage in old["runs"].items():
+            current = snapshot["runs"][name]
+            for field in ("start", "complete", "sha256"):
+                if field in stage and current.get(field) != stage[field]:
+                    raise ValueError("previously published evidence changed: " + name)
+        if old == snapshot and not command(["git", "status", "--porcelain"], repo):
+            if command(["git", "rev-parse", "HEAD"], repo) == command(["git", "rev-parse", "origin/main"], repo):
+                return
+    save(target, snapshot)
+    publish(repo, ["public/continuous/phase69.json"], folder.name)
+
+
 def collect(config):
     root = Path(config["backup"])
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     def transfer(ssh):
         if config.get("import_phase69"):
             import_phase69(ssh, root)
+            publish_phase69(config)
         if config.get("install_once") and not (root.parent/"provisioned").exists():
             provision(config, ssh)
             (root.parent/"provisioned").touch()

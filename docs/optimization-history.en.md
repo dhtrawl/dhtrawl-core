@@ -654,3 +654,8 @@ timestamp,elapsed_s,rss_kb,cpu_percent,fd_count,net_rx_bytes,net_tx_bytes,net_rx
 ```
 
 Notes: CPU uses utime+stime deltas from `/proc/<pid>/stat`; RSS comes from `VmRSS` in `/proc/<pid>/status`; fd count counts entries in `/proc/<pid>/fd`; network bytes are summed over non-loopback interfaces in `/proc/<pid>/net/dev` (network-namespace totals, not strictly per-process traffic).
+
+
+## Phase 6.9 · 660 seconds
+
+Verified [77,706 unique · 117.71/s](https://dhtrawl.github.io/page/continuous/phase69.json)

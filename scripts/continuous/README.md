@@ -21,3 +21,5 @@
 - 安装测试端时由有权限的管理员在此目录运行 `bash install-host.sh /path/to/tested-bench`；归档端使用有 SSH 访问和两个 Git 仓库推送权限的账号运行 `bash install-collector.sh`，保持用户定时器可在登出后运行。离线验证使用 `python3 -B -m unittest discover -p 'test*.py'`。
 
 本机定时器在上一轮归档结束十分钟后再拉取。它优先复用上次成功的线路，连接故障时依次尝试配置中的直连、本地 HTTP CONNECT 代理和 SSH 跳板。每条线路都校验 SSH 主机密钥和测试机主机名。可在 `~/.local/share/dhtrawl-lab/collector.json` 的 `routes` 中调整已授权节点，跳板须支持免交互认证。最近一次成功归档的时间和线路见同目录的 `route.json`。启用 `import_phase69` 后也会保存该实验的进度日志和已完成各轮的原始文件及 SHA-256。使用 `bash install-collector.sh --provision-host` 可让首次成功连接时安装固定版本的测试端并检查其定时器。
+
+归档程序和页面共同读取 Pages 仓库中的 Phase 6.9 轮次配置。页面展示逐窗口计数、实验分组和原始文件摘要，并区分最近一次观测到的启动和已经校验的完成记录。
