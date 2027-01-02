@@ -665,6 +665,7 @@ timestamp,elapsed_s,rss_kb,cpu_percent,fd_count,net_rx_bytes,net_tx_bytes,net_rx
 
 | Run (UTC) | Profile | Seconds | State | Unique/s | CPU % | Peak MiB |
 |---|---|---:|---|---:|---:|---:|
+| [20270102T114422Z-1e7eaaa9](https://dhtrawl.github.io/page/continuous/20270102T114422Z-1e7eaaa9.json) | revisit-budget | 120 | complete | 96.98 | 89.36 | 247.19 |
 | [20270102T114118Z-2719a702](https://dhtrawl.github.io/page/continuous/20270102T114118Z-2719a702.json) | revisit-budget | 120 | complete | 91.81 | 88.98 | 249.39 |
 | [20270102T113812Z-dbbfa7f6](https://dhtrawl.github.io/page/continuous/20270102T113812Z-dbbfa7f6.json) | baseline | 120 | complete | 83.02 | 82.30 | 241.87 |
 | [20270102T113507Z-372ea303](https://dhtrawl.github.io/page/continuous/20270102T113507Z-372ea303.json) | baseline | 120 | complete | 95.87 | 88.95 | 239.96 |
