@@ -665,6 +665,7 @@ Verified [77,706 unique · 117.71/s](https://dhtrawl.github.io/page/continuous/#
 
 | Run (UTC) | Profile | Seconds | State | Unique/s | CPU % | Peak MiB |
 |---|---|---:|---|---:|---:|---:|
+| [20270102T115932Z-09250ed4](https://dhtrawl.github.io/page/continuous/20270102T115932Z-09250ed4.json) | revisit-budget | 660 | complete | 107.47 | 89.38 | 272.61 |
 | [20270102T114728Z-31dd11d8](https://dhtrawl.github.io/page/continuous/20270102T114728Z-31dd11d8.json) | baseline | 660 | complete | 102.78 | 87.83 | 280.98 |
 | [20270102T114422Z-1e7eaaa9](https://dhtrawl.github.io/page/continuous/20270102T114422Z-1e7eaaa9.json) | revisit-budget | 120 | complete | 96.98 | 89.36 | 247.19 |
 | [20270102T114118Z-2719a702](https://dhtrawl.github.io/page/continuous/20270102T114118Z-2719a702.json) | revisit-budget | 120 | complete | 91.81 | 88.98 | 249.39 |
