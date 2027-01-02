@@ -1325,6 +1325,7 @@ cp target/release/dhtrawl-bench dist/dhtrawl-bench-linux-amd64
 
 | Run (UTC) | Profile | Seconds | State | Unique/s | CPU % | Peak MiB |
 |---|---|---:|---|---:|---:|---:|
+| [20270102T121138Z-151be088](https://dhtrawl.github.io/page/continuous/20270102T121138Z-151be088.json) | baseline | 1800 | complete | 113.35 | 86.84 | 307.39 |
 | [20270102T115932Z-09250ed4](https://dhtrawl.github.io/page/continuous/20270102T115932Z-09250ed4.json) | revisit-budget | 660 | complete | 107.47 | 89.38 | 272.61 |
 | [20270102T114728Z-31dd11d8](https://dhtrawl.github.io/page/continuous/20270102T114728Z-31dd11d8.json) | baseline | 660 | complete | 102.78 | 87.83 | 280.98 |
 | [20270102T114422Z-1e7eaaa9](https://dhtrawl.github.io/page/continuous/20270102T114422Z-1e7eaaa9.json) | revisit-budget | 120 | complete | 96.98 | 89.36 | 247.19 |
